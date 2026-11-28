@@ -164,6 +164,57 @@ def test_null_status_in_plan_becomes_pending():
     assert plan.tasks[0].status == "pending"
 
 
+def test_unknown_status_normalizes_to_pending_with_warning(caplog):
+    import logging
+
+    from furrow.logging import configure_logging
+
+    configure_logging("WARNING")
+    caplog.set_level(logging.WARNING)
+    t = TaskModel(id="task-123", description="d", status="comleted")
+    assert t.status == "pending"
+    assert t.id == "task-123"
+    # Check that a warning was logged with the offending value and task id
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.WARNING
+    assert "comleted" in record.message
+    assert "pending" in record.message
+    assert "task-123" in record.message
+
+
+def test_known_status_preserved_no_warning(caplog):
+    import logging
+
+    from furrow.logging import configure_logging
+
+    configure_logging("WARNING")
+    caplog.set_level(logging.WARNING)
+    for status in ["pending", "running", "completed", "failed", "blocked", "skipped"]:
+        caplog.clear()
+        t = TaskModel(id="task-1", description="d", status=status)
+        assert t.status == status
+        assert len(caplog.records) == 0
+
+
+def test_unknown_status_case_insensitive_normalizes_to_pending(caplog):
+    import logging
+
+    from furrow.logging import configure_logging
+
+    configure_logging("WARNING")
+    caplog.set_level(logging.WARNING)
+    t = TaskModel(id="task-2", description="d", status="  Completed  ")
+    assert t.status == "completed"  # known status with whitespace/case variation
+    assert len(caplog.records) == 0
+
+    caplog.clear()
+    t = TaskModel(id="task-3", description="d", status="  UNKNWN  ")
+    assert t.status == "pending"
+    assert len(caplog.records) == 1
+    assert "unknwn" in caplog.records[0].message.lower()
+
+
 def test_numeric_settings_reject_invalid_values():
     from pydantic import ValidationError
 

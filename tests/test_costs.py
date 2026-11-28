@@ -166,3 +166,36 @@ def test_estimate_cost_never_raises() -> None:
 
     assert estimate_cost("gpt-4o", _Weird()) == 0.0
     assert estimate_cost("gpt-4o", None) == 0.0  # type: ignore[arg-type]
+
+
+def test_price_for_model_partial_override_falls_back_to_builtin() -> None:
+    # Only input_per_million provided; output should fall back to built-in.
+    overrides = {"gpt-4o-mini": {"input_per_million": 1.0}}
+    price = price_for_model("gpt-4o-mini", overrides)
+    assert price is not None
+    assert price.input_per_million == 1.0
+    assert price.output_per_million == 0.60
+
+
+def test_price_for_model_partial_override_new_model_defaults_missing() -> None:
+    overrides = {"my-model": {"input_per_million": 1.0}}
+    price = price_for_model("my-model", overrides)
+    assert price is not None
+    assert price.input_per_million == 1.0
+    assert price.output_per_million == 0.0
+
+
+def test_price_for_model_invalid_override_value_is_ignored() -> None:
+    # Non-numeric value for an existing model: built-in price is used.
+    overrides = {"gpt-4o-mini": {"input_per_million": "not-a-number", "output_per_million": 2.0}}
+    price = price_for_model("gpt-4o-mini", overrides)
+    assert price is not None
+    assert price.input_per_million == 0.15
+    assert price.output_per_million == 2.0
+
+    # Completely invalid override entry is skipped.
+    overrides2 = {"gpt-4o-mini": "not-a-price"}
+    price2 = price_for_model("gpt-4o-mini", overrides2)
+    assert price2 is not None
+    assert price2.input_per_million == 0.15
+    assert price2.output_per_million == 0.60

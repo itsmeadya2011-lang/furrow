@@ -5,9 +5,15 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+from pydantic_core import core_schema
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
+
+KNOWN_TASK_STATUSES = {"pending", "running", "completed", "failed", "blocked", "skipped"}
 
 
 class Provider(str, Enum):
@@ -40,13 +46,18 @@ class TaskModel(BaseModel):
 
     @field_validator("status", mode="before")
     @classmethod
-    def _normalize_status(cls, v: Any) -> str:
+    def _normalize_status(cls, v: Any, info: core_schema.ValidationInfo) -> str:
         if not isinstance(v, str):
             return "pending"
-        known = {"pending", "running", "completed", "failed", "blocked", "skipped"}
         s = v.strip().lower()
-        if s in known:
+        if s in KNOWN_TASK_STATUSES:
             return s
+        # Unknown status - normalize to pending but warn for observability
+        # Try to get task id from input data if available
+        task_id = None
+        if info.data and isinstance(info.data, dict):
+            task_id = info.data.get("id")
+        logger.warning("Unknown task status %r normalized to 'pending'", s, task_id=task_id)
         return "pending"
 
 

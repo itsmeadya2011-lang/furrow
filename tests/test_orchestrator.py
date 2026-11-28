@@ -1268,3 +1268,55 @@ async def test_usage_recorded_when_planner_raises(tmp_path, monkeypatch):
     assert result.usage.calls == 1
     assert result.usage.input_tokens == 10
     assert result.usage.output_tokens == 20
+
+
+@pytest.mark.asyncio
+async def test_planner_failure_counts_the_attempted_cycle(tmp_path, monkeypatch):
+    """A planner failure on cycle 1 must still report one attempted cycle."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(raise_valueerror=True)
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    # The cycle was attempted before the planner raised, so it stays counted
+    # (it used to be rolled back to 0, which was misleading).
+    assert result.cycles == 1
+    assert orch.cycles == 1
+    assert result.stopped_reason.startswith("planner failed")
+    events = drain(q)
+    assert any(e.type == EventType.ERROR for e in events)
+
+
+@pytest.mark.asyncio
+async def test_wave_level_run_retries_requeues_pending_task(tmp_path, monkeypatch):
+    """A task still pending after a wave is re-queued and retried in that wave."""
+    calls = []
+
+    class FlakyWorker:
+        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+            self.task = task
+
+        async def run(self):
+            calls.append(self.task.id)
+            if len(calls) == 1:
+                # First attempt fails but leaves the task retry-eligible.
+                return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FlakyWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    task = orch.tasks[0]
+    # The retry happened within the single wave/cycle, not in a later cycle.
+    assert calls == ["t1", "t1"]
+    assert task.status == "completed"
+    assert task.attempts == 2
+    assert result.cycles == 1
+    assert result.tasks_completed == 1

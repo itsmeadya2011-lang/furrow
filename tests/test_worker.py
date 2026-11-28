@@ -1534,3 +1534,158 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_search_caps_at_max_results(tmp_path, monkeypatch):
+    """The search tool stops at MAX_SEARCH_RESULTS and flags truncation."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_RESULTS", 3)
+    (tmp_path / "many.txt").write_text("hit\n" * 50)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("hit", ".")
+
+    lines = out.splitlines()
+    # Exactly MAX_SEARCH_RESULTS match lines plus the truncation note.
+    assert len(lines) == 4
+    assert lines[-1].startswith("[... more matches not shown;")
+    assert "3 shown" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_search_skips_large_file(tmp_path, monkeypatch):
+    """Files larger than MAX_SEARCH_FILE_BYTES are skipped entirely."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_FILE_BYTES", 10)
+    (tmp_path / "big.txt").write_text("needle\n" + "x" * 100)
+    (tmp_path / "small.txt").write_text("needle\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("needle", ".")
+
+    assert "small.txt" in out
+    assert "big.txt" not in out
+
+
+@pytest.mark.asyncio
+async def test_search_truncates_long_line(tmp_path, monkeypatch):
+    """A matching line is truncated to MAX_SEARCH_LINE_CHARS characters."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_LINE_CHARS", 5)
+    (tmp_path / "long.txt").write_text("needle" + "y" * 100 + "\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("needle", ".")
+
+    # The reported line text is the first MAX_SEARCH_LINE_CHARS chars only.
+    assert "long.txt:1: nee" in out
+    assert "yyyy" not in out
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_search_path_escape_excluded_from_results(tmp_path):
+    """A candidate whose resolved path escapes the workspace is not searched."""
+    from furrow.config import TaskModel
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("ESCAPED_MATCH\n")
+    (ws / "link.txt").symlink_to(secret)
+    (ws / "inside.txt").write_text("ESCAPED_MATCH inside\n")
+    settings = make_settings(ws)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+
+    out = await agent._search("ESCAPED_MATCH", ".")
+
+    assert "inside.txt" in out
+    assert "link.txt" not in out
+    assert out.count("ESCAPED_MATCH") == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_file_rejects_directory(tmp_path):
+    """Deleting a directory is rejected with an error, not performed."""
+    from furrow.config import TaskModel
+
+    target = tmp_path / "adir"
+    target.mkdir()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._delete_file("adir")
+
+    assert out == "error: path is a directory"
+    assert target.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_delete_file_symlink_escape_rejected(tmp_path):
+    """A symlink pointing outside the workspace cannot be deleted through."""
+    from furrow.config import TaskModel
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    link = ws / "link.txt"
+    link.symlink_to(outside)
+    settings = make_settings(ws)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+
+    out = await agent._delete_file("link.txt")
+
+    assert out == "error: path escapes workspace"
+    # Both the symlink and its target survive.
+    assert link.is_symlink()
+    assert outside.exists()
+
+
+class _ListFilesBoomError(Exception):
+    """Custom error type not caught by the list_files error handling."""
+
+
+@pytest.mark.asyncio
+async def test_list_files_thread_exception_propagates(tmp_path):
+    """An exception raised inside the list_files thread offload propagates."""
+    from furrow.config import TaskModel
+
+    class BoomClient(FakeLLMClient):
+        def list_files(self, directory):
+            raise _ListFilesBoomError("boom in thread")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(
+        task=task, client=BoomClient([]), settings=settings, workspace=tmp_path
+    )
+
+    with pytest.raises(_ListFilesBoomError):
+        await agent._list_files(".")

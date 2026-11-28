@@ -259,6 +259,33 @@ class LLMClient:
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
 
+    def _validate_credentials(self) -> None:
+        """Fail fast if the active provider lacks a required credential.
+
+        Anthropic requires ``ANTHROPIC_API_KEY`` and OpenAI requires
+        ``OPENAI_API_KEY``; Ollama needs no API key (only a base URL). A
+        provider client that has already been injected -- for example a test
+        fake -- is honored and skips validation, so offline tests keep working.
+        """
+        provider = self.settings.provider
+        if provider == Provider.ANTHROPIC and self._anthropic is None and not (
+            self.settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
+        ):
+            raise ValueError(
+                "ANTHROPIC_API_KEY is not set: the 'anthropic' provider "
+                "requires an API key. Set the ANTHROPIC_API_KEY environment "
+                "variable (or FURROW_ANTHROPIC_API_KEY)."
+            )
+        elif provider == Provider.OPENAI and self._openai is None and not (
+            self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")
+        ):
+            raise ValueError(
+                "OPENAI_API_KEY is not set: the 'openai' provider requires "
+                "an API key. Set the OPENAI_API_KEY environment variable "
+                "(or FURROW_OPENAI_API_KEY)."
+            )
+        # Ollama needs no API key, only a base URL.
+
     @property
     def anthropic(self) -> AsyncAnthropic:
         if self._anthropic is None:
@@ -349,6 +376,7 @@ class LLMClient:
         provider = self.settings.provider
 
         async def call() -> str:
+            self._validate_credentials()
             if provider == Provider.ANTHROPIC:
                 response = await self._complete_anthropic(prompt, system, model)
             elif provider == Provider.OPENAI:
@@ -372,6 +400,7 @@ class LLMClient:
         provider = self.settings.provider
 
         async def call() -> LLMResponse:
+            self._validate_credentials()
             if provider == Provider.ANTHROPIC:
                 return await self._chat_anthropic(messages, tools, system, model)
             elif provider == Provider.OPENAI:

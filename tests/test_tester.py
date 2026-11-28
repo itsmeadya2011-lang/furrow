@@ -82,6 +82,62 @@ def test_detect_command_valid_package_json_with_test_script(tmp_path):
     assert cmd == ["npm", "test", "--silent"]
 
 
+def test_detect_command_pnpm_lockfile_with_readable_package_json(tmp_path):
+    """pnpm-lock.yaml with a readable package.json returns pnpm test."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_command_yarn_lockfile_with_readable_package_json(tmp_path):
+    """yarn.lock with a readable package.json returns yarn test."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "yarn.lock").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
+def test_detect_command_pnpm_lockfile_with_unreadable_package_json(tmp_path):
+    """pnpm-lock.yaml with an unreadable package.json returns pnpm test."""
+    (tmp_path / "package.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_command_yarn_lockfile_with_unreadable_package_json(tmp_path):
+    """yarn.lock with an unreadable package.json returns yarn test."""
+    (tmp_path / "package.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "yarn.lock").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
+def test_detect_command_pnpm_lockfile_with_jest_config(tmp_path):
+    """pnpm-lock.yaml with jest config returns pnpm test (package.json not read)."""
+    (tmp_path / "package.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "jest.config.js").write_text("module.exports = {}")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_command_yarn_lockfile_with_vitest_config(tmp_path):
+    """yarn.lock with vitest config returns yarn test (package.json not read)."""
+    (tmp_path / "package.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "vitest.config.ts").write_text("export default {}")
+    (tmp_path / "yarn.lock").write_text("lockfile content")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
 def test_detect_cargo(tmp_path):
     (tmp_path / "Cargo.toml").write_text("[package]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
@@ -367,6 +423,40 @@ def test_green_command_with_failing_verdict_is_not_passed(tmp_path, monkeypatch)
 
     assert res.passed is False
     assert "did not run" in res.summary.lower()
+
+
+def test_failed_command_with_skipped_verdict_is_skipped(tmp_path, monkeypatch):
+    """A non-zero exit status with an LLM 'skipped' verdict is reported as skipped.
+
+    This handles cases like pytest exit code 5 ("no tests collected") where the
+    command technically fails but no tests were actually executed. The LLM
+    verdict of 'skipped' takes precedence over the exit code.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    # Simulate pytest "no tests collected" output with exit code 5
+    stderr_text = "=========================== no tests ran in 0.12s ===========================\n"
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=5, stderr=stderr_text.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    # LLM classifies this as skipped (no tests executed)
+    llm_resp = '{"passed": true, "skipped": true, "summary": "no tests collected", "failures": []}'
+    client = FakeLLMClient(response=llm_resp)
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is True
+    assert res.skipped is True
+    assert "no tests collected" in res.summary.lower()
+    assert res.failures == []
 
 
 def test_spawn_failure_is_reported_as_an_infrastructure_error(tmp_path, monkeypatch):

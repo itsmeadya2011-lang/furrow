@@ -172,7 +172,7 @@ class Orchestrator:
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
-            if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
+            if self.settings.max_cycles > 0 and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
@@ -185,7 +185,8 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
-                self.cycles -= 1
+                # The cycle was attempted, so it stays counted: rolling the
+                # counter back would report zero cycles for a run that did try.
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
@@ -309,7 +310,7 @@ class Orchestrator:
                 break
 
         if not self._stopped_reason:
-            if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
+            if self.settings.max_cycles > 0 and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
             else:
                 self._stopped_reason = "goal complete"

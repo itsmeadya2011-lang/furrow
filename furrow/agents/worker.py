@@ -836,18 +836,25 @@ class WorkerAgent:
         except re.error as exc:
             return f"error: invalid pattern: {exc}"
 
+        base = self.workspace.resolve()
+        # Build the candidate file list once. When the target is a directory the
+        # client's ``list_files`` walks the tree for us, so the entries are reused
+        # instead of walking the directory a second time.
+        if resolved.is_file():
+            candidates = [resolved]
+        else:
+            # Walk the tree once here and reuse the entries below instead of
+            # walking it again inside the scan. Any error propagates to the
+            # caller, exactly as it did when the walk happened in the thread.
+            entries = self.client.list_files(resolved)
+            candidates = [
+                Path(entry) if Path(entry).is_absolute() else resolved / entry
+                for entry in entries
+            ]
+
         def _scan() -> tuple[list[str], bool]:
-            if resolved.is_file():
-                files = [resolved]
-            else:
-                entries = self.client.list_files(resolved)
-                files = [
-                    Path(entry) if Path(entry).is_absolute() else resolved / entry
-                    for entry in entries
-                ]
-                files = [f for f in files if f.is_file()]
+            files = [f for f in candidates if f.is_file()]
             files.sort()
-            base = self.workspace.resolve()
             matches: list[str] = []
             truncated = False
             for file in files:

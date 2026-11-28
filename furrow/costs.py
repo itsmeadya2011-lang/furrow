@@ -17,6 +17,7 @@ circular.  Token counts are therefore read by duck typing instead.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -150,12 +151,27 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
     if not pricing:
         return table
     for key, value in pricing.items():
+        key_str = str(key)
         if not isinstance(value, ModelPricing):
+            if not isinstance(value, Mapping):
+                continue
+            raw = dict(value)
+            base = table.get(key_str)
+            fields: dict[str, float] = {}
+            for field_name in ("input_per_million", "output_per_million"):
+                if field_name in raw:
+                    with suppress(TypeError, ValueError):
+                        fields[field_name] = float(raw[field_name])
+            if base is not None:
+                if "input_per_million" not in fields:
+                    fields["input_per_million"] = base.input_per_million
+                if "output_per_million" not in fields:
+                    fields["output_per_million"] = base.output_per_million
             try:
-                value = ModelPricing.model_validate(value)
+                value = ModelPricing.model_validate(fields)
             except Exception:
                 continue
-        table[str(key)] = value
+        table[key_str] = value
     return table
 
 
@@ -185,13 +201,10 @@ def price_for_model(
                 return normalized[candidate]
         for candidate in reversed(normalized_candidates):
             best_key: str | None = None
-            for key in normalized:
-                if (
-                    candidate.startswith(key)
-                    and _has_prefix_boundary(candidate, key)
-                    and (best_key is None or len(key) > len(best_key))
-                ):
+            for key in sorted(normalized, key=len, reverse=True):
+                if candidate.startswith(key) and _has_prefix_boundary(candidate, key):
                     best_key = key
+                    break
             if best_key is not None:
                 return normalized[best_key]
         return None

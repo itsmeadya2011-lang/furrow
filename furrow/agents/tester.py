@@ -309,6 +309,9 @@ class TesterAgent:
           verdict against a zero exit code is kept (a green exit code with a
           "the suite did not run" report must not be silently promoted to a
           pass) and the disagreement is explained in the summary.
+        * the LLM classifies the run as skipped (no tests executed) -> the run
+          is reported as skipped, regardless of exit code (e.g. pytest exit 5
+          for "no tests collected").
         """
         if spawn_failed:
             # The runner never started: this is an infrastructure error, not a
@@ -339,6 +342,20 @@ class TesterAgent:
             failures = _extract_failures(combined)
             notes.append(combined[:500].strip())
         else:
+            # If the LLM classifies the run as skipped (no tests executed),
+            # report it as skipped regardless of exit code. This handles cases
+            # like pytest exiting with code 5 ("no tests collected").
+            if llm_result.skipped:
+                summary = " ".join(
+                    part for part in [status, llm_result.summary] if part
+                ).strip()
+                return TestResult(
+                    passed=True,
+                    skipped=True,
+                    summary=summary,
+                    failures=[],
+                )
+
             failures = list(llm_result.failures)
             if llm_result.passed and returncode != 0:
                 # The exit status wins: a failed run is never reported as a pass.

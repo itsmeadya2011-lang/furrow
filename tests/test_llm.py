@@ -38,6 +38,34 @@ def test_settings_instance_is_stored():
     assert client.settings.model == "gpt-4o-mini"
 
 
+def test_missing_anthropic_key_raises_fast():
+    """A run with provider=anthropic and no key fails fast, naming the env var."""
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        _ = client.anthropic
+
+
+def test_missing_openai_key_raises_fast():
+    """A run with provider=openai and no key fails fast, naming the env var."""
+    client = LLMClient(settings=Settings(provider=Provider.OPENAI))
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        _ = client.openai
+
+
+def test_ollama_requires_no_api_key():
+    """Ollama needs only a base URL, no API key, and constructs fine."""
+    client = LLMClient(settings=Settings(provider=Provider.OLLAMA))
+    assert client.ollama.base_url  # must not raise for a missing key
+
+
+def test_provider_with_key_constructs_fine():
+    """A provider with its key present constructs without error."""
+    anthropic_settings = Settings(provider=Provider.ANTHROPIC, anthropic_api_key="sk-test")
+    openai_settings = Settings(provider=Provider.OPENAI, openai_api_key="sk-test")
+    assert LLMClient(settings=anthropic_settings).settings.provider == Provider.ANTHROPIC
+    assert LLMClient(settings=openai_settings).settings.provider == Provider.OPENAI
+
+
 def test_tool_call_dataclass():
     tc = ToolCall(id="t1", name="read_file", arguments={"path": "x.py"})
     assert tc.id == "t1"
@@ -1103,6 +1131,111 @@ async def test_chat_anthropic_skips_malformed_tool_use_block():
 
     assert result.text == "working on it"
     assert result.tool_calls == []
+
+
+async def test_chat_anthropic_extracts_tool_use_block():
+    """A tool_use block with id/name/input is parsed into a tool call."""
+
+    class _TextBlock:
+        type = "text"
+        text = "I'll create the file for you."
+
+    class _ToolUseBlock:
+        type = "tool_use"
+        id = "t1"
+        name = "write_file"
+
+        def __init__(self) -> None:
+            self.input = {"path": "a.txt", "content": "hi"}
+
+    class _Resp:
+        usage = None
+        stop_reason = "tool_use"
+
+        def __init__(self) -> None:
+            self.content = [_TextBlock(), _ToolUseBlock()]
+
+    class _Msgs:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        messages = _Msgs()
+
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _Client()
+
+    result = await client.chat([{"role": "user", "content": "create a.txt"}])
+
+    assert result.text == "I'll create the file for you."
+    assert result.tool_calls == [
+        ToolCall(id="t1", name="write_file", arguments={"path": "a.txt", "content": "hi"})
+    ]
+    assert result.stop_reason == "tool_use"
+
+
+async def test_chat_ollama_extracts_tool_call():
+    """Ollama chat() parses assistant tool_calls into ToolCall objects."""
+
+    class _FakeFunction:
+        def __init__(self, name: str, arguments: str) -> None:
+            self.name = name
+            self.arguments = arguments
+
+    class _FakeToolCall:
+        def __init__(self, id: str, function: _FakeFunction) -> None:
+            self.id = id
+            self.function = function
+
+    class _FakeMessage:
+        def __init__(self) -> None:
+            self.content = "I will write the file."
+            self.tool_calls = [
+                _FakeToolCall(
+                    "t1", _FakeFunction("write_file", '{"path": "a.txt", "content": "hi"}')
+                )
+            ]
+
+    class _FakeChoice:
+        def __init__(self) -> None:
+            self.message = _FakeMessage()
+            self.finish_reason = "tool_calls"
+
+    class _FakeResponse:
+        def __init__(self) -> None:
+            self.choices = [_FakeChoice()]
+            self.usage = None
+
+    class _FakeCompletions:
+        def __init__(self) -> None:
+            self.last_kwargs: dict = {}
+
+        async def create(self, **kwargs):
+            self.last_kwargs = kwargs
+            return _FakeResponse()
+
+    class _FakeChat:
+        def __init__(self) -> None:
+            self.completions = _FakeCompletions()
+
+    class _FakeOpenAI:
+        def __init__(self) -> None:
+            self.chat = _FakeChat()
+
+    fake = _FakeOpenAI()
+    client = LLMClient(settings=Settings(provider=Provider.OLLAMA))
+    client._ollama = fake
+
+    result = await client.chat(
+        [{"role": "user", "content": "write a.txt"}],
+        tools=[{"name": "write_file", "description": "", "parameters": {}}],
+    )
+
+    assert result.text == "I will write the file."
+    assert result.tool_calls == [
+        ToolCall(id="t1", name="write_file", arguments={"path": "a.txt", "content": "hi"})
+    ]
+    assert result.stop_reason == "tool_calls"
 
 
 async def test_chat_openai_choice_without_finish_reason_yields_none():
