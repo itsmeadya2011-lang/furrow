@@ -378,14 +378,27 @@ async def test_assistant_turn_blocks(tmp_path):
 
 def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
-    assert sorted(names) == ["list_files", "read_file", "run_command", "write_file"]
-    assert len(WORKER_TOOLS) == 4
+    assert sorted(names) == [
+        "delete_file",
+        "list_files",
+        "read_file",
+        "run_command",
+        "search",
+        "write_file",
+    ]
+    assert len(WORKER_TOOLS) == 6
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
         assert p["type"] == "object"
         assert "properties" in p
         assert "required" in p
+
+
+def test_worker_tools_include_search_and_delete():
+    names = [t["name"] for t in WORKER_TOOLS]
+    assert "search" in names
+    assert "delete_file" in names
 
 
 def test_resolve_in_workspace():
@@ -1213,6 +1226,9 @@ async def test_run_command_stderr_newline_format(tmp_path):
                     found = True
     assert found
 
+
+@pytest.mark.asyncio
+async def test_list_files_runs_in_worker_thread(tmp_path):
     import threading
 
     for i in range(5):
@@ -1250,6 +1266,7 @@ async def test_run_command_stderr_newline_format(tmp_path):
     await t
     assert seen["tid"] != loop_thread
     assert progress["n"] > 0
+
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
 def test_resolve_in_workspace_rejects_symlink_escape(tmp_path):
@@ -1379,3 +1396,141 @@ async def test_read_file_reports_total_size(tmp_path):
 
     assert "[... output truncated ...]" in out
     assert "25000 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_search_finds_matches(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.py").write_text("hello world\nfoo bar\n")
+    (tmp_path / "b.py").write_text("nothing here\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("hello", ".")
+    assert "hello world" in out
+    assert "a.py" in out
+    assert "nothing here" not in out
+
+
+@pytest.mark.asyncio
+async def test_search_is_case_insensitive(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("HELLO\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("hello", ".")
+    assert "HELLO" in out
+
+
+@pytest.mark.asyncio
+async def test_search_reports_no_matches(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("zzz_not_present", ".")
+    assert out == "no matches"
+
+
+@pytest.mark.asyncio
+async def test_search_invalid_pattern_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("(", ".")
+    assert out.startswith("error:")
+
+
+@pytest.mark.asyncio
+async def test_search_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("x", "../etc")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_delete_file_removes_file(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "gone.txt").write_text("delete me")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._delete_file("gone.txt")
+    assert not (tmp_path / "gone.txt").exists()
+    assert out.startswith("deleted")
+
+
+@pytest.mark.asyncio
+async def test_delete_file_missing_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._delete_file("nope.txt")
+    assert out == "error: file not found"
+
+
+@pytest.mark.asyncio
+async def test_delete_file_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._delete_file("../x")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_search_skips_symlink_escape(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET_TOKEN\n")
+    link = ws / "link.txt"
+    link.symlink_to(secret)
+    (ws / "ok.txt").write_text("visible_match\n")
+
+    settings = make_settings(ws)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+
+    # Symlink target outside the workspace must not be read.
+    assert "TOPSECRET_TOKEN" not in await agent._search("TOPSECRET_TOKEN", ".")
+    # A normal match inside the workspace still works.
+    out = await agent._search("visible_match", ".")
+    assert "visible_match" in out
+    assert "ok.txt" in out

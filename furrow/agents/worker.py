@@ -54,6 +54,16 @@ MAX_LIST_ENTRIES = 500
 # Maximum number of characters returned by the ``read_file`` tool.
 MAX_READ_CHARS = 20000
 
+# Maximum number of matches returned by the ``search`` tool.
+MAX_SEARCH_RESULTS = 200
+
+# Maximum number of characters returned per matching line by the ``search``
+# tool.
+MAX_SEARCH_LINE_CHARS = 300
+
+# Files larger than this are skipped by the ``search`` tool.
+MAX_SEARCH_FILE_BYTES = 2_000_000
+
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment.
 _SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
@@ -733,6 +743,13 @@ class WorkerAgent:
             )
         if name == "run_command":
             return await self._run_command(str(args.get("command", "")))
+        if name == "search":
+            return await self._search(
+                str(args.get("pattern", "")),
+                str(args.get("path", "")) if args.get("path") is not None else ".",
+            )
+        if name == "delete_file":
+            return await self._delete_file(str(args.get("path", "")))
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -807,6 +824,84 @@ class WorkerAgent:
             note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
         return text
+
+    async def _search(self, pattern: str, path: str) -> str:
+        if not pattern.strip():
+            return "error: missing pattern"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        try:
+            regex = re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            return f"error: invalid pattern: {exc}"
+
+        def _scan() -> tuple[list[str], bool]:
+            if resolved.is_file():
+                files = [resolved]
+            else:
+                entries = self.client.list_files(resolved)
+                files = [
+                    Path(entry) if Path(entry).is_absolute() else resolved / entry
+                    for entry in entries
+                ]
+                files = [f for f in files if f.is_file()]
+            files.sort()
+            base = self.workspace.resolve()
+            matches: list[str] = []
+            truncated = False
+            for file in files:
+                # Re-sandbox each candidate: resolve symlinks and skip anything
+                # that escapes the workspace, mirroring read_file/write_file.
+                sandboxed = resolve_in_workspace(self.workspace, str(file))
+                if sandboxed is None:
+                    continue
+                try:
+                    if os.path.getsize(sandboxed) > MAX_SEARCH_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                try:
+                    with open(sandboxed, encoding="utf-8", errors="replace") as fh:
+                        for lineno, line in enumerate(fh, start=1):
+                            if regex.search(line):
+                                try:
+                                    rel = str(sandboxed.relative_to(base))
+                                except ValueError:
+                                    rel = str(sandboxed)
+                                matches.append(
+                                    f"{rel}:{lineno}: {line.strip()[:MAX_SEARCH_LINE_CHARS]}"
+                                )
+                                if len(matches) >= MAX_SEARCH_RESULTS:
+                                    truncated = True
+                                    return matches, truncated
+                except OSError:
+                    continue
+            return matches, truncated
+
+        matches, truncated = await asyncio.to_thread(_scan)
+        if not matches:
+            return "no matches"
+        text = "\n".join(matches)
+        if truncated:
+            text = f"{text}\n[... more matches not shown; {len(matches)} shown ...]"
+        return text
+
+    async def _delete_file(self, path: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            await asyncio.to_thread(resolved.unlink)
+        except OSError as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"deleted {path}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
