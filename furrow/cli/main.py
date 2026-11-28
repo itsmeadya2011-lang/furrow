@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
+import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,8 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    test_command: str | None = None,
+    max_task_retries: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -46,6 +50,10 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if test_command is not None:
+        updates["test_command"] = test_command
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -161,6 +169,9 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         state_store=store,
         resume=resume,
     )
+    pid_path = run_settings.workspace / ".furrow" / "run.pid"
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
+    pid_path.write_text(str(os.getpid()))
     try:
         result = asyncio.run(_run_and_release(orchestrator))
     except KeyboardInterrupt:
@@ -169,6 +180,11 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+    finally:
+        try:
+            pid_path.unlink()
+        except OSError:
+            pass
     _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
@@ -189,6 +205,17 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--test-command",
+    default=None,
+    help="Override the test command (e.g. 'pytest -q', 'npm test').",
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Max retry attempts for a failed task.",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -199,6 +226,8 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    test_command: str | None,
+    max_task_retries: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -208,7 +237,13 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        test_command=test_command,
+        max_task_retries=max_task_retries,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -255,10 +290,60 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def stop(workspace: Path | None) -> None:
+    """Stop a running Furrow run by sending SIGINT to its process."""
+    run_settings = _run_settings(workspace=workspace)
+    pid_path = run_settings.workspace / ".furrow" / "run.pid"
+    if not pid_path.is_file():
+        click.echo("No furrow run is in progress.")
+        return
+    try:
+        pid = int(pid_path.read_text().strip())
+    except (ValueError, OSError):
+        click.echo("Could not read the run PID file.")
+        return
+    try:
+        os.kill(pid, signal.SIGINT)
+        click.echo(f"Sent stop signal to furrow run (pid {pid}).")
+    except ProcessLookupError:
+        click.echo("No furrow run with that PID is running.")
+    except PermissionError as exc:
+        click.secho(f"Could not stop the run: {exc}", fg="red")
+        sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--test-command",
+    default=None,
+    help="Override the test command (e.g. 'pytest -q', 'npm test').",
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Max retry attempts for a failed task.",
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    test_command: str | None,
+    max_task_retries: int | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        workspace=workspace,
+        test_command=test_command,
+        max_task_retries=max_task_retries,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

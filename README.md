@@ -80,6 +80,16 @@ furrow resume --workspace /path/to/project --max-cycles 5
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
 
+### `furrow stop`
+Send a stop signal (`SIGINT`) to a running Furrow run so it exits gracefully.
+
+```bash
+furrow stop
+furrow stop --workspace /path/to/project
+```
+
+This reads the PID of the in-flight run from `.furrow/run.pid` and sends it `SIGINT`, which the CLI handles the same way as pressing Ctrl-C.
+
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
 
