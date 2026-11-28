@@ -186,6 +186,12 @@ def main() -> None:
 
 @main.command()
 @click.argument("goal", required=False)
+@click.option(
+    "--goal",
+    "goal_option",
+    default=None,
+    help="Goal for the run (alternative to positional argument).",
+)
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
@@ -197,12 +203,15 @@ def main() -> None:
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
 def start(
     goal: str | None,
+    goal_option: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
+    if goal_option is not None:
+        goal = goal_option
     if goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":

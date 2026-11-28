@@ -26,6 +26,16 @@ from pydantic import BaseModel, Field, ValidationError
 from furrow.config import TaskModel, Usage
 from furrow.logging import get_logger
 
+__all__ = [
+    "DEFAULT_STATE_RELATIVE_PATH",
+    "STATE_VERSION",
+    "HistoryEntry",
+    "RunState",
+    "StateStore",
+    "state_path_for",
+    "utcnow",
+]
+
 logger = get_logger(__name__)
 
 STATE_VERSION = 1

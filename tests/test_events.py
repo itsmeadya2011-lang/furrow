@@ -132,3 +132,21 @@ async def test_emit_async_delivers_event_to_subscribers() -> None:
     await bus.emit_async(event)
     got = await queue.get()
     assert got is event
+
+
+def test_eventtype_done_value() -> None:
+    assert EventType.DONE.value == "done"
+
+
+def test_done_event_serializes_and_roundtrips() -> None:
+    event = Event(
+        type=EventType.DONE,
+        message="goal complete",
+        data={"stopped_reason": "goal complete", "cycles": 3},
+    )
+    result = event.to_dict()
+    assert result["type"] == "done"
+    assert result["message"] == "goal complete"
+    assert result["data"]["stopped_reason"] == "goal complete"
+    assert result["data"]["cycles"] == 3
+    json.dumps(result)

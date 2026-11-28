@@ -315,6 +315,13 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        self.event_bus.emit(
+            Event(
+                type=EventType.DONE,
+                message=self._stopped_reason,
+                data={"stopped_reason": self._stopped_reason, "cycles": self.cycles},
+            )
+        )
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
@@ -361,7 +368,11 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # New work for a previously completed task: reset the
+                        # attempt counter so the retry budget applies to this
+                        # new task rather than carrying over from the old one.
                         pt.status = "pending"
+                        pt.attempts = 0
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"

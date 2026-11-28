@@ -9,6 +9,13 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
+__all__ = [
+    "MAX_QUEUE_SIZE",
+    "Event",
+    "EventBus",
+    "EventType",
+]
+
 #: Maximum number of events buffered for a single subscriber. A subscriber that
 #: stops draining loses its *oldest* events rather than growing without bound,
 #: so the queue always holds the most recent events. The value is far larger
@@ -30,6 +37,7 @@ class EventType(str, Enum):
     STATE_SAVED = "state_saved"
     LOG = "log"
     ERROR = "error"
+    DONE = "done"
 
 
 @dataclass
