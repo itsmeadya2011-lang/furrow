@@ -312,6 +312,19 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_timeout_returns_partial_output(tmp_path):
+    """A timed-out command still returns partial output produced before the kill."""
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 0.2})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command("echo partial; sleep 5")
+    assert "partial" in out
+    assert "timed out" in out
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")

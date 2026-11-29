@@ -947,17 +947,73 @@ class WorkerAgent:
                 )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            await self._kill_process_tree(proc, new_session)
-            return "command timed out"
+        async def _drain(stream: Any) -> bytes:
+            """Read a subprocess stream to EOF, returning whatever arrived."""
+            chunks: list[bytes] = []
+            try:
+                while True:
+                    chunk = await stream.read(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            except (OSError, ProcessLookupError):
+                pass
+            return b"".join(chunks)
+
+        stdout = b""
+        stderr = b""
+        stdout_stream = getattr(proc, "stdout", None)
+        stderr_stream = getattr(proc, "stderr", None)
+        drain_tasks: list[asyncio.Task[bytes]] = []
+        if stdout_stream is not None:
+            drain_tasks.append(asyncio.create_task(_drain(stdout_stream)))
+        if stderr_stream is not None:
+            drain_tasks.append(asyncio.create_task(_drain(stderr_stream)))
+
+        timed_out = False
+        wait_proc = getattr(proc, "wait", None)
+        if wait_proc is not None:
+            try:
+                await asyncio.wait_for(wait_proc(), timeout=timeout)
+            except asyncio.TimeoutError:
+                timed_out = True
+                await self._kill_process_tree(proc, new_session)
+            except (OSError, ProcessLookupError):
+                pass
+        else:
+            # Test doubles may only implement communicate().
+            try:
+                stdout, stderr = await proc.communicate()
+            except (OSError, ProcessLookupError):
+                stdout, stderr = b"", b""
+
+        if drain_tasks:
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*drain_tasks), timeout=5.0
+                )
+            except asyncio.TimeoutError:
+                results = []
+            for stream, data in zip(
+                [s for s in (stdout_stream, stderr_stream) if s is not None],
+                results,
+                strict=False,
+            ):
+                if stream is stdout_stream:
+                    stdout = data
+                else:
+                    stderr = data
+
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
         cap = 20000
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
+        if timed_out:
+            if combined:
+                return combined + "\n[command timed out]"
+            return "command timed out"
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
         return combined

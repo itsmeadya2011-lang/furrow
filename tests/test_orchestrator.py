@@ -329,6 +329,45 @@ async def test_status_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_status_includes_rich_metadata(tmp_path, monkeypatch):
+    class FW(FakeWorker):
+        async def run(self):
+            if self.task.id == "1":
+                return WorkerResult(summary="ok", success=True,
+                                    files_changed=["b.py", "a.py", "a.py"])
+            if self.task.id == "2":
+                return WorkerResult(summary="fail", success=False,
+                                    files_changed=["c.py"], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="1", description="one")
+    t2 = TaskModel(id="2", description="two")
+    t3 = TaskModel(id="3", description="three", dependencies=["2"])
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2, t3])
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+
+    status = orch.status()
+    # Existing fields are preserved.
+    assert set(status) >= {
+        "goal", "original_goal", "cycles", "stopped_reason", "tasks", "usage",
+    }
+    # New metadata fields are present and correct.
+    assert status["tasks_completed"] == 1
+    assert status["tasks_failed"] == 1
+    assert status["tasks_blocked"] == 1
+    assert status["files_changed"] == ["a.py", "b.py", "c.py"]
+    assert status["tests_run"] == 1
+    assert status["skipped"] is False
+    assert status["summary"] == f"stopped: {orch._stopped_reason}"
+    assert status["summary"].startswith("stopped: ")
+
+
+@pytest.mark.asyncio
 async def test_console_reports_progress(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

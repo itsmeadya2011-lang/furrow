@@ -18,6 +18,7 @@ from typing import Any
 
 import click
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -186,6 +187,11 @@ def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
 
+
+@main.command()
+def version() -> None:
+    """Print the Furrow version and exit."""
+    click.echo(f"furrow {__version__}")
 
 @main.command()
 @click.argument("goal", required=False)

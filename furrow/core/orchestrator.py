@@ -110,6 +110,11 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        stopped_reason = getattr(self, "_stopped_reason", "") or ""
+        tasks = list(getattr(self, "tasks", []) or [])
+        files_changed = sorted(
+            {f for t in tasks for f in (getattr(t, "files_changed", None) or [])}
+        )
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -117,6 +122,13 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            "skipped": bool(getattr(self, "_tests_skipped", False)),
+            "tasks_completed": sum(1 for t in tasks if getattr(t, "status", None) == "completed"),
+            "tasks_failed": sum(1 for t in tasks if getattr(t, "status", None) == "failed"),
+            "tasks_blocked": sum(1 for t in tasks if getattr(t, "status", None) == "blocked"),
+            "files_changed": files_changed,
+            "summary": f"stopped: {stopped_reason}",
         }
 
     def _console(self) -> Any:
@@ -557,7 +569,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
