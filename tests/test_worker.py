@@ -614,6 +614,90 @@ def test_new_command_guard_bypasses(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_reserved_words_and_grouping(tmp_path):
+    """Shell reserved words and grouping do not hide a destructive program.
+
+    ``(rm -rf /)``, ``{ rm -rf /; }``, ``time rm -rf /`` and
+    ``if true; then rm -rf /; fi`` all run a destructive ``rm`` but used to be
+    allowed because the first token was ``(rm``, ``{`` or ``then``. The guard
+    now skips reserved/grouping tokens and strips a glued leading ``(``/``{``.
+    """
+    denied_commands = [
+        "(rm -rf /)",
+        "{ rm -rf /; }",
+        "time rm -rf /",
+        "if true; then rm -rf /; fi",
+        "(dd if=/dev/zero of=/dev/sda)",
+        "{ fdisk /dev/sda; }",
+    ]
+    allowed_commands = [
+        "(pytest)",
+        "{ pytest; }",
+        "time pytest",
+        "if true; then pytest; fi",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_additional_wrappers(tmp_path):
+    """Wrappers such as timeout/nice/chroot/setsid do not hide a real program.
+
+    ``timeout`` consumes a positional duration and ``chroot`` a positional new
+    root before the real program, so the guard skips exactly one positional for
+    those wrappers. A harmless ``timeout 60 pytest`` must stay allowed.
+    """
+    denied_commands = [
+        "timeout 5 rm -rf /",
+        "timeout 5s rm -rf /",
+        "nice -n 10 rm -rf /",
+        "chroot / rm -rf /",
+        "setsid rm -rf /",
+        "stdbuf -o0 rm -rf /",
+        "stdbuf -o 0 rm -rf /",
+        "unshare rm -rf /",
+        "strace rm -rf /",
+        "busybox rm -rf /",
+        "sudo timeout 5 rm -rf /",
+        "timeout 5 chmod -R 777 /",
+    ]
+    allowed_commands = [
+        "timeout 60 pytest",
+        "nice pytest",
+        "chroot / pytest",
+        "stdbuf -o0 pytest",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_env_split_string(tmp_path):
+    """``env -S``/``--split-string`` payloads are inspected recursively.
+
+    GNU env's ``-S`` splits its string argument into argv and execs it, so
+    ``env -S "rm -rf /"`` runs rm but used to be allowed. A harmless split
+    string such as ``env -S "pytest -q"`` must stay allowed.
+    """
+    denied_commands = [
+        'env -S "rm -rf /"',
+        "env --split-string 'rm -rf /'",
+        'env -S "dd if=/dev/zero of=/dev/sda"',
+        'sudo env -S "fdisk /dev/sda"',
+    ]
+    allowed_commands = [
+        'env -S "pytest -q"',
+        "env -S 'echo hi'",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_checks_command_substitutions(tmp_path):
     """The text of a command substitution is checked with the same rules.
 

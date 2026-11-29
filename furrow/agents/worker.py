@@ -86,7 +86,64 @@ _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "command",
+        "env",
+        "nohup",
+        "exec",
+        "timeout",
+        "nice",
+        "ionice",
+        "stdbuf",
+        "setsid",
+        "chroot",
+        "unshare",
+        "strace",
+        "ltrace",
+        "busybox",
+    }
+)
+
+# Wrappers that consume a fixed number of positional arguments before the real
+# program: ``timeout`` takes a duration and ``chroot`` a new root. ``busybox``
+# runs the applet named by the next token, so it needs no extra skip.
+_WRAPPER_POSITIONAL_SKIP = {"timeout": 1, "chroot": 1}
+
+# Shell reserved words and grouping/negation tokens that may precede the real
+# program (``time rm``, ``{ rm; }``, ``(rm)``, ``if ...; then rm; fi``). They
+# carry no program of their own, so they are skipped before resolving one.
+_SHELL_RESERVED_WORDS = frozenset(
+    {
+        "{",
+        "}",
+        "(",
+        ")",
+        "!",
+        "time",
+        "if",
+        "then",
+        "else",
+        "elif",
+        "do",
+        "while",
+        "until",
+        "for",
+        "case",
+        "esac",
+        "fi",
+        "done",
+        "function",
+        "coproc",
+    }
+)
+
+# Grouping characters that may be glued to the front of the first token, as in
+# ``(rm`` or ``{rm``. They are stripped before the token is treated as a
+# program.
+_GROUPING_CHARS = "({"
 
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
@@ -144,20 +201,32 @@ def _shell_tokens(segment: str) -> list[str]:
 
 
 def _get_program_basename(segment: str) -> str | None:
-    """Get basename of first token in segment."""
-    tokens = _shell_tokens(segment.strip())
-    if not tokens:
-        return None
-    return os.path.basename(tokens[0])
+    """Get basename of the effective first program token in a segment.
+
+    Leading shell reserved words and grouping/negation tokens (``time``,
+    ``if``, ``{``, ``(``, ...) are skipped, and a leading grouping character
+    glued to the program (``(dd``, ``{rm``) is stripped, so the denied-program
+    check sees the real program rather than ``(dd`` or ``then``.
+    """
+    for token in _shell_tokens(segment.strip()):
+        stripped = token.lstrip(_GROUPING_CHARS)
+        if not stripped or stripped.lower() in _SHELL_RESERVED_WORDS:
+            continue
+        return os.path.basename(stripped)
+    return None
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     """Split a segment into the effective program and its argument tokens.
 
-    Leading variable assignments (``FOO=1``) and wrapper program names
-    (``sudo``, ``env``, ``nohup``, ...) are skipped so that the real program
-    that runs is reported, together with the remaining argument tokens.
-    Wrapper option flags are skipped too.
+    Leading shell reserved words and grouping/negation tokens (``time``,
+    ``if``, ``{``, ``(``, ...) are skipped, and a leading grouping character
+    glued to the program (``(rm``) is stripped. Leading variable assignments
+    (``FOO=1``) and wrapper program names (``sudo``, ``env``, ``timeout``,
+    ``nohup``, ...) are skipped so that the real program that runs is reported,
+    together with the remaining argument tokens. Wrapper option flags are
+    skipped too, and wrappers that take a leading positional argument
+    (``timeout <duration>``, ``chroot <newroot>``) consume it first.
     """
     tokens = _shell_tokens(segment.strip())
     if not tokens:
@@ -165,11 +234,27 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     VALUE_OPTS = {
         "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
-        "env": {"-u", "--unset", "-C", "--chdir"},
+        "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+        "timeout": {"-s", "--signal", "-k", "--kill-after"},
+        "nice": {"-n", "--adjustment"},
+        "ionice": {"-c", "-n", "--class", "--classdata"},
+        "stdbuf": {"-i", "-o", "-e"},
+        "chroot": {"--userspec", "--groups"},
+        "strace": {"-o", "-e", "-p"},
+        "ltrace": {"-o", "-e", "-p"},
     }
+    # Short options that take their value glued to the flag (``-o0``) rather
+    # than as a separate token. A cluster starting with one of these letters
+    # consumes the rest of the token as its value.
+    GLUED_VALUE_OPTS = {"stdbuf": "ioe"}
     i = 0
     while i < len(tokens):
-        token = tokens[i]
+        token = tokens[i].lstrip(_GROUPING_CHARS)
+        # Skip shell reserved words and grouping/negation tokens, and any token
+        # that is only grouping characters.
+        if not token or token.lower() in _SHELL_RESERVED_WORDS:
+            i += 1
+            continue
         if _ASSIGNMENT_RE.match(token):
             i += 1
             continue
@@ -177,6 +262,7 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         if base in _WRAPPER_PROGRAMS:
             i += 1
             value_opts = VALUE_OPTS.get(base, set())
+            glued = GLUED_VALUE_OPTS.get(base, "")
             while i < len(tokens):
                 t = tokens[i]
                 if t == "--":
@@ -198,14 +284,26 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
                     if t in value_opts:
                         i += 2
                         continue
+                    # A short cluster such as ``-o0`` carries its value.
+                    if glued and _is_short_flag_cluster(t) and t[1] in glued:
+                        i += 1
+                        continue
                     i += 1
                     continue
                 break
+            # Wrappers such as ``timeout`` and ``chroot`` take a positional
+            # argument (duration, new root) before the real program.
+            for _ in range(_WRAPPER_POSITIONAL_SKIP.get(base, 0)):
+                if i < len(tokens):
+                    i += 1
             continue
         break
     if i >= len(tokens):
         return None
-    return os.path.basename(tokens[i]).lower(), tokens[i + 1 :]
+    program_token = tokens[i].lstrip(_GROUPING_CHARS)
+    if not program_token:
+        return None
+    return os.path.basename(program_token).lower(), tokens[i + 1 :]
 
 
 def _is_short_flag_cluster(token: str) -> bool:
@@ -543,7 +641,54 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
-def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
+def _env_split_string_value(segment: str) -> str | None:
+    """Return the string passed to ``env -S``/``--split-string``, or ``None``.
+
+    GNU ``env`` with ``-S``/``--split-string`` splits its string argument into
+    argv and execs it, so that text runs as a command and must be inspected with
+    the same rules. Both ``-S <text>`` and ``--split-string=<text>`` are
+    recognised, and the ``env`` may itself sit behind another wrapper.
+    """
+    tokens = _shell_tokens(segment.strip())
+    i = 0
+    while i < len(tokens):
+        token = tokens[i].lstrip(_GROUPING_CHARS)
+        if not token or token.lower() in _SHELL_RESERVED_WORDS:
+            i += 1
+            continue
+        if _ASSIGNMENT_RE.match(token):
+            i += 1
+            continue
+        base = os.path.basename(token).lower()
+        if base != "env":
+            # Skip a leading wrapper to reach a possible ``env`` behind it.
+            if base in _WRAPPER_PROGRAMS:
+                i += 1
+                while i < len(tokens) and tokens[i].startswith("-"):
+                    i += 2 if tokens[i] in {"-u", "--unset", "-C", "--chdir"} else 1
+                continue
+            return None
+        i += 1
+        while i < len(tokens):
+            t = tokens[i]
+            if t == "--":
+                break
+            if t in ("-S", "--split-string"):
+                return tokens[i + 1] if i + 1 < len(tokens) else ""
+            if t.startswith("--split-string="):
+                return t[len("--split-string=") :]
+            if _ASSIGNMENT_RE.match(t):
+                i += 1
+                continue
+            if t.startswith("-"):
+                i += 2 if t in {"-u", "--unset", "-C", "--chdir"} else 1
+                continue
+            break
+        return None
+    return None
+
+
+def _is_dangerous_segment(segment: str, workspace: Path, depth: int = 0) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
     if not normalized:
@@ -582,7 +727,16 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     # DENY a redirection or a file-writing argument that escapes the workspace
     if _redirects_outside_workspace(segment, workspace):
         return True
-    return bool(_writes_outside_workspace(segment, workspace))
+    if _writes_outside_workspace(segment, workspace):
+        return True
+
+    # DENY an ``env -S``/``--split-string`` payload, which the shell runs as a
+    # command of its own.
+    if depth < _MAX_SUBSTITUTION_DEPTH:
+        split = _env_split_string_value(segment)
+        if split is not None and _text_is_denied(split, workspace, depth + 1):
+            return True
+    return False
 
 
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
@@ -595,7 +749,7 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
         return True
     # Every segment of the text is checked on its own.
     for segment in _split_command_segments(text):
-        if _is_dangerous_segment(segment, workspace):
+        if _is_dangerous_segment(segment, workspace, depth):
             return True
         # A shell invoked with ``-c`` runs its script argument, which is not a
         # separate segment: inspect it recursively with the same rules.
