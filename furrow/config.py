@@ -4,7 +4,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
@@ -140,6 +140,38 @@ class Settings(BaseSettings):
             return None
         return v
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            return "INFO"
+        valid = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        upper = v.strip().upper()
+        if upper in valid:
+            return upper
+        raise ValueError(f"Invalid log_level: {v}. Must be one of {sorted(valid)}")
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _validate_provider(cls, v: Any) -> Provider:
+        if isinstance(v, Provider):
+            return v
+        if not isinstance(v, str):
+            return Provider.ANTHROPIC
+        try:
+            return Provider(v.strip().lower())
+        except ValueError:
+            raise ValueError(f"Invalid provider: {v}. Must be one of {[p.value for p in Provider]}")
+
+    @field_validator("workspace", mode="before")
+    @classmethod
+    def _validate_workspace(cls, v: Any) -> Path:
+        if isinstance(v, Path):
+            return v
+        if isinstance(v, str):
+            return Path(v).expanduser().resolve()
+        return Path.cwd()
+
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
         base = Path(workspace) if workspace is not None else Path(self.workspace)
@@ -148,6 +180,97 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_api_keys(self) -> list[str]:
+        """Validate that required API keys are present for the configured provider.
+        
+        Returns a list of error messages (empty if valid).
+        """
+        errors = []
+        if self.provider == Provider.ANTHROPIC:
+            if not self.anthropic_api_key and not self._get_env("ANTHROPIC_API_KEY"):
+                errors.append("ANTHROPIC_API_KEY is not set (required for anthropic provider)")
+        elif self.provider == Provider.OPENAI:
+            if not self.openai_api_key and not self._get_env("OPENAI_API_KEY"):
+                errors.append("OPENAI_API_KEY is not set (required for openai provider)")
+        elif self.provider == Provider.OLLAMA:
+            # Ollama doesn't require an API key, but validate the base URL
+            try:
+                from urllib.parse import urlparse
+                parsed = urlparse(self.ollama_base_url)
+                if not parsed.scheme or not parsed.netloc:
+                    errors.append(f"Invalid ollama_base_url: {self.ollama_base_url}")
+            except Exception as e:
+                errors.append(f"Invalid ollama_base_url: {e}")
+        return errors
+
+    def _get_env(self, key: str) -> str | None:
+        import os
+        return os.getenv(key)
+
+    def check_model_availability(self) -> list[str]:
+        """Check if configured models are likely available.
+        
+        Returns a list of warnings (empty if no concerns).
+        """
+        warnings = []
+        # Common model patterns that might be deprecated or unavailable
+        deprecated_patterns = [
+            ("claude-3-opus", "Claude 3 Opus is deprecated, consider claude-3-5-sonnet or claude-sonnet-4"),
+            ("claude-3-sonnet", "Claude 3 Sonnet is deprecated, consider claude-3-5-sonnet or claude-sonnet-4"),
+            ("gpt-3.5-turbo", "GPT-3.5 Turbo is deprecated, consider gpt-4o or gpt-4o-mini"),
+            ("gpt-4", "GPT-4 is deprecated, consider gpt-4o or gpt-4-turbo"),
+        ]
+        for model_field in ("model", "planner_model", "worker_model", "tester_model"):
+            model = getattr(self, model_field, "")
+            for pattern, msg in deprecated_patterns:
+                if pattern in model.lower():
+                    warnings.append(f"{model_field}={model}: {msg}")
+        return warnings
+
+
+def validate_settings(settings: Settings) -> tuple[bool, list[str], list[str]]:
+    """Validate settings and return (is_valid, errors, warnings)."""
+    errors = []
+    warnings = []
+    
+    # Check API keys
+    errors.extend(settings.validate_api_keys())
+    
+    # Check model warnings
+    warnings.extend(settings.check_model_availability())
+    
+    # Check workspace exists
+    workspace = Path(settings.workspace)
+    if not workspace.exists():
+        warnings.append(f"Workspace does not exist: {workspace}")
+    elif not workspace.is_dir():
+        errors.append(f"Workspace is not a directory: {workspace}")
+    
+    # Check state file parent directory is writable
+    state_path = settings.state_path()
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        # Test write
+        test_file = state_path.parent / ".furrow_write_test"
+        test_file.write_text("test")
+        test_file.unlink()
+    except Exception as e:
+        errors.append(f"Cannot write to state directory {state_path.parent}: {e}")
+    
+    # Check timeouts are reasonable
+    if settings.request_timeout < 10:
+        warnings.append(f"request_timeout ({settings.request_timeout}s) is very low, may cause failures")
+    if settings.command_timeout < 30:
+        warnings.append(f"command_timeout ({settings.command_timeout}s) is very low, may cause failures")
+    if settings.test_timeout < 30:
+        warnings.append(f"test_timeout ({settings.test_timeout}s) is very low, may cause failures")
+    
+    # Check max_tokens
+    if settings.max_tokens < 100:
+        warnings.append(f"max_tokens ({settings.max_tokens}) is very low, may truncate responses")
+    
+    return len(errors) == 0, errors, warnings
 
 
 settings = Settings()

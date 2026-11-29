@@ -18,7 +18,7 @@ from typing import Any
 
 import click
 
-from furrow.config import RunResult, Settings, settings
+from furrow.config import RunResult, Settings, settings, validate_settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.logging import configure_logging
@@ -48,6 +48,16 @@ def _run_settings(
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
+
+
+def _validate_and_report(run_settings: Settings) -> bool:
+    """Validate settings and report errors/warnings. Returns True if valid."""
+    valid, errors, warnings = validate_settings(run_settings)
+    for warning in warnings:
+        click.secho(f"Warning: {warning}", fg="yellow", err=True)
+    for error in errors:
+        click.secho(f"Error: {error}", fg="red", err=True)
+    return valid
 
 
 def _result_line(passed: bool | None, skipped: bool, tests_run: int) -> tuple[str, str]:
@@ -157,6 +167,10 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
 
 def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     """Run the orchestrator and print the summary of the result."""
+    # Validate settings before running
+    if not _validate_and_report(run_settings):
+        sys.exit(1)
+    
     store = StateStore(run_settings.state_path())
     orchestrator = Orchestrator(
         goal=goal,

@@ -287,6 +287,129 @@ class TesterAgent:
 
         return None
 
+    def _build_incremental_command(
+        self, base_cmd: list[str], changed_files: list[str]
+    ) -> list[str]:
+        """Build an incremental test command based on changed files.
+        
+        Returns a modified command that targets tests related to the changed files.
+        Falls back to the base command if incremental testing is not supported
+        or if no changed files are provided.
+        """
+        if not changed_files:
+            return base_cmd
+        
+        # Filter changed files to only include test-relevant ones
+        test_relevant = self._filter_test_relevant_files(changed_files)
+        if not test_relevant:
+            return base_cmd
+        
+        # Detect test runner type from base command
+        cmd_str = " ".join(base_cmd)
+        
+        # pytest: use -k to select tests or pass test file paths
+        if "pytest" in cmd_str:
+            # Convert source files to test files
+            test_paths = self._source_to_test_paths(test_relevant)
+            if test_paths:
+                # Run only the test files that correspond to changed source files
+                return base_cmd + test_paths
+            # Fallback: use -k with file names
+            patterns = [Path(f).stem.replace("test_", "").replace("_test", "") for f in test_relevant]
+            if patterns:
+                return base_cmd + ["-k", " or ".join(patterns)]
+            return base_cmd
+        
+        # Jest/Vitest: use --testPathPattern or --testNamePattern
+        if any(runner in cmd_str for runner in ["jest", "vitest"]):
+            test_paths = self._source_to_test_paths(test_relevant)
+            if test_paths:
+                # Jest/Vitest accept file paths as arguments
+                return base_cmd + ["--", *test_paths]
+            return base_cmd
+        
+        # npm/yarn/pnpm test: pass through to underlying runner
+        if base_cmd[0] in ("npm", "yarn", "pnpm") and len(base_cmd) > 1 and base_cmd[1] == "test":
+            # For npm test, we can't easily pass patterns through
+            # Fall back to full test run
+            return base_cmd
+        
+        # Cargo: can run specific tests with cargo test <pattern>
+        if base_cmd[0] == "cargo" and len(base_cmd) > 1 and base_cmd[1] == "test":
+            patterns = [Path(f).stem for f in test_relevant]
+            if patterns:
+                return base_cmd + patterns
+            return base_cmd
+        
+        # Go: can run specific packages with go test ./path/...
+        if base_cmd[0] == "go" and len(base_cmd) > 1 and base_cmd[1] == "test":
+            # Convert to package paths
+            pkg_paths = set()
+            for f in test_relevant:
+                if f.endswith("_test.go") or f.endswith(".go"):
+                    pkg_dir = str(Path(f).parent)
+                    if pkg_dir != ".":
+                        pkg_paths.add(f"./{pkg_dir}/...")
+            if pkg_paths:
+                return base_cmd[:-1] + list(pkg_paths)  # Replace ./... with specific packages
+            return base_cmd
+        
+        # Default: run full test suite
+        return base_cmd
+
+    def _filter_test_relevant_files(self, files: list[str]) -> list[str]:
+        """Filter files to those that are likely to have corresponding tests."""
+        relevant = []
+        for f in files:
+            # Skip non-source files
+            if not any(f.endswith(ext) for ext in (".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".cpp", ".cc", ".c", ".h")):
+                continue
+            # Skip test files themselves (they'll be run directly)
+            if "test" in Path(f).name or f.endswith("_test.py") or f.endswith(".test.js") or f.endswith(".spec.ts"):
+                relevant.append(f)
+            else:
+                relevant.append(f)
+        return relevant
+
+    def _source_to_test_paths(self, files: list[str]) -> list[str]:
+        """Convert source file paths to likely test file paths."""
+        test_paths = []
+        for f in files:
+            path = Path(f)
+            stem = path.stem
+            suffix = path.suffix
+            parent = path.parent
+            
+            # Common test file patterns
+            if suffix == ".py":
+                # test_foo.py or foo_test.py in tests/ or same dir
+                test_paths.append(str(parent / f"test_{stem}.py"))
+                test_paths.append(str(parent / f"{stem}_test.py"))
+                test_paths.append(str(Path("tests") / f"test_{stem}.py"))
+                test_paths.append(str(Path("tests") / f"{stem}_test.py"))
+            elif suffix in (".js", ".ts", ".jsx", ".tsx"):
+                # foo.test.js, foo.spec.ts, __tests__/foo.test.js
+                test_paths.append(str(parent / f"{stem}.test{suffix}"))
+                test_paths.append(str(parent / f"{stem}.spec{suffix}"))
+                test_paths.append(str(parent / "__tests__" / f"{stem}.test{suffix}"))
+                test_paths.append(str(parent / "__tests__" / f"{stem}.spec{suffix}"))
+            elif suffix == ".go":
+                # foo_test.go in same package
+                test_paths.append(str(parent / f"{stem}_test.go"))
+            elif suffix == ".rs":
+                # tests/foo.rs or foo.rs with #[cfg(test)]
+                test_paths.append(str(Path("tests") / f"{stem}.rs"))
+                test_paths.append(f)  # Rust tests can be in same file
+            # Add more language patterns as needed
+        
+        # Filter to existing files
+        existing = []
+        for tp in test_paths:
+            full = self.workspace / tp
+            if full.exists():
+                existing.append(tp)
+        return existing
+
     def _finalize(
         self,
         *,
@@ -370,16 +493,22 @@ class TesterAgent:
         summary = " ".join(part for part in notes if part).strip()
         return TestResult(passed=passed, summary=summary, failures=failures)
 
-    async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+    async def run(
+        self, goal: str, tasks: list[TaskModel], changed_files: list[str] | None = None
+    ) -> TestResult:
         try:
-            cmd = await self.detect_command()
-            if cmd is None:
+            # Detect the base test command
+            base_cmd = await self.detect_command()
+            if base_cmd is None:
                 return TestResult(
                     passed=True,
                     skipped=True,
                     summary="No test runner detected for this project (tests skipped).",
                     failures=[],
                 )
+
+            # Build incremental test command if we have changed files
+            cmd = self._build_incremental_command(base_cmd, changed_files or [])
 
             # The test-suite timeout is a separate concern from the LLM request
             # timeout: `request_timeout` bounds a single API call, while a test

@@ -7,6 +7,9 @@ Break the user's goal into 1-5 parallelizable tasks. Each task must be:
 - Completable in 1-3 tool call rounds by a worker
 - Specific enough that a worker can implement it without ambiguity
 
+Available worker tools: read_file, write_file, patch_file (for surgical edits), list_files, search, run_command, delete_file.
+Prefer patch_file for small changes to existing files; use write_file for new files or large rewrites.
+
 Return JSON only (no markdown, no explanation) with this shape:
 {
   "tasks": [
@@ -41,10 +44,10 @@ You break the user's goal into a small set of parallelizable coding tasks,
 returned as JSON."""
 
 WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system.
-You implement the assigned task by reading, writing, searching, deleting, and
+You implement the assigned task by reading, writing, patching, searching, deleting, and
 running code in the workspace using the available tools. Make minimal,
-targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+targeted changes. Prefer `patch_file` over `write_file` for small edits to existing files.
+When done, respond with a concise summary and no further tool calls."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -69,6 +72,18 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "patch_file",
+        "description": "apply a unified diff patch to a file for surgical edits. Use this instead of write_file when making small changes to existing files.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "patch": {"type": "string", "description": "Unified diff format patch to apply"},
+            },
+            "required": ["path", "patch"],
         },
     },
     {

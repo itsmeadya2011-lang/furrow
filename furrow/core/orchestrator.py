@@ -12,6 +12,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger, log_cycle_event, log_task_event, trace_operation
 
 _UNSET = object()
 
@@ -44,12 +45,14 @@ class Orchestrator:
         self._resume = resume
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
+        self._last_test_summary: str = ""
         self._console_obj: Any = _UNSET
         self._resume_state_missing = False
         self._usage: Usage = Usage()
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._logger = get_logger("furrow.orchestrator")
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -81,6 +84,7 @@ class Orchestrator:
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
+                self._last_test_summary = getattr(st, "last_summary", "") or ""
             else:
                 self._resume_state_missing = True
 
@@ -169,6 +173,7 @@ class Orchestrator:
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
 
+        self._logger.info("run_started", goal=self.original_goal, resume=self._resume)
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
@@ -178,12 +183,23 @@ class Orchestrator:
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            log_cycle_event(self._logger, self.cycles, "started")
+            
             try:
-                plan = await self.planner.plan(self.goal, context=self._context())
+                with trace_operation("planner.plan", self._logger, {"cycle": self.cycles}):
+                    plan = await self.planner.plan(
+                        self.goal,
+                        context=self._context(),
+                        history=[h.model_dump() for h in self.history],
+                        recent_tasks=self.tasks,
+                        test_summary=self._last_test_summary if hasattr(self, '_last_test_summary') else None,
+                        files_changed=sorted({f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])}),
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self._logger.error("planner_failed", cycle=self.cycles, error=str(e))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -193,6 +209,7 @@ class Orchestrator:
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+            log_cycle_event(self._logger, self.cycles, "plan_created", tasks_planned=planned)
             if not plan.tasks:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
@@ -201,22 +218,29 @@ class Orchestrator:
                 break
             self._merge_plan(plan)
             try:
-                await self._execute(plan)
+                with trace_operation("orchestrator.execute", self._logger, {"cycle": self.cycles}):
+                    await self._execute(plan)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self._logger.error("execute_failed", cycle=self.cycles, error=str(e))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
+            log_cycle_event(self._logger, self.cycles, "test_started")
+            # Collect files changed in this cycle
+            changed_files = sorted({f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])})
             try:
-                test_result = await self.tester.run(self.original_goal, self.tasks)
+                with trace_operation("tester.run", self._logger, {"cycle": self.cycles}):
+                    test_result = await self.tester.run(self.original_goal, self.tasks, changed_files=changed_files)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self._logger.error("tester_failed", cycle=self.cycles, error=str(e))
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -224,11 +248,18 @@ class Orchestrator:
             skipped = bool(getattr(test_result, "skipped", False))
             if not skipped:
                 self._tests_run += 1
+            self._last_test_summary = test_result.summary
             self.event_bus.emit(
                 Event(
                     type=EventType.TEST_FINISHED,
                     data={"passed": test_result.passed, "summary": test_result.summary},
                 )
+            )
+            log_cycle_event(
+                self._logger, self.cycles, "test_finished",
+                tests_passed=test_result.passed,
+                tasks_completed=sum(1 for t in self.tasks if t.status == "completed"),
+                tasks_failed=sum(1 for t in self.tasks if t.status == "failed"),
             )
             summary = self._escape(self._one_line(test_result.summary))
             if test_result.passed:

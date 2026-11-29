@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import signal
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger, log_tool_call, trace_operation
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -647,11 +649,13 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._logger = get_logger("furrow.worker")
 
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
+            self._logger.error("worker_run_failed", task_id=self.task.id, error=str(exc))
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
     async def _run(self) -> WorkerResult:
@@ -665,9 +669,10 @@ class WorkerAgent:
         iterations = 0
         for i in range(max_iters):
             iterations = i + 1
-            response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
-            )
+            with trace_operation("worker.iteration", self._logger, {"task_id": self.task.id, "iteration": i + 1}):
+                response: LLMResponse = await self.client.chat(
+                    messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
+                )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
                 if response.stop_reason in TRUNCATED_STOP_REASONS:
@@ -728,29 +733,48 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
-        if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
-        if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
-        if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
-        if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
-        if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
-        if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
-        return f"unknown tool: {name}"
+        
+        start = time.perf_counter()
+        success = True
+        error = None
+        try:
+            if name == "read_file":
+                return await self._read_file(str(args.get("path", "")))
+            if name == "write_file":
+                if "content" not in args:
+                    return "error: missing content"
+                content = args["content"]
+                if not isinstance(content, str):
+                    return "error: invalid content (expected a string)"
+                return await self._write_file(str(args.get("path", "")), content)
+            if name == "patch_file":
+                if "patch" not in args:
+                    return "error: missing patch"
+                patch = args["patch"]
+                if not isinstance(patch, str):
+                    return "error: invalid patch (expected a string)"
+                return await self._patch_file(str(args.get("path", "")), patch)
+            if name == "list_files":
+                return await self._list_files(
+                    str(args.get("path", "")) if args.get("path") is not None else "."
+                )
+            if name == "run_command":
+                return await self._run_command(str(args.get("command", "")))
+            if name == "search":
+                return await self._search(
+                    str(args.get("pattern", "")),
+                    str(args.get("path", "")) if args.get("path") is not None else ".",
+                )
+            if name == "delete_file":
+                return await self._delete_file(str(args.get("path", "")))
+            return f"unknown tool: {name}"
+        except Exception as exc:
+            success = False
+            error = str(exc)
+            raise
+        finally:
+            duration = time.perf_counter() - start
+            log_tool_call(self._logger, name, duration, success, error, task_id=self.task.id)
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
@@ -798,6 +822,114 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
+
+    async def _patch_file(self, path: str, patch: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return f"error: file not found: {path}"
+        try:
+            original = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        try:
+            patched = self._apply_unified_diff(original, patch)
+        except ValueError as exc:
+            return f"error: invalid patch: {exc}"
+        try:
+            await self.client.write_file(resolved, patched)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"patched {path} ({len(patched.encode('utf-8'))} bytes)"
+
+    @staticmethod
+    def _apply_unified_diff(original: str, patch: str) -> str:
+        """Apply a unified diff patch to the original content.
+        
+        Supports standard unified diff format with context lines.
+        """
+        lines = original.splitlines(keepends=True)
+        patch_lines = patch.splitlines(keepends=True)
+        
+        # Parse the unified diff header
+        if len(patch_lines) < 3:
+            raise ValueError("patch too short")
+        
+        # Skip header lines (--- and +++)
+        i = 0
+        while i < len(patch_lines) and (patch_lines[i].startswith("---") or patch_lines[i].startswith("+++")):
+            i += 1
+        
+        if i >= len(patch_lines):
+            raise ValueError("no hunks in patch")
+        
+        # Process hunks
+        while i < len(patch_lines):
+            line = patch_lines[i]
+            if not line.startswith("@@"):
+                i += 1
+                continue
+            
+            # Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
+            try:
+                header = line.strip()
+                parts = header.split(" ")
+                old_info = parts[1][1:]  # remove leading -
+                new_info = parts[2][1:]  # remove leading +
+                old_start, old_count = map(int, old_info.split(","))
+                new_start, new_count = map(int, new_info.split(","))
+            except (IndexError, ValueError):
+                raise ValueError(f"invalid hunk header: {line}")
+            
+            # Convert to 0-based index
+            old_start -= 1
+            
+            # Read hunk lines
+            i += 1
+            hunk_lines = []
+            while i < len(patch_lines) and not patch_lines[i].startswith("@@"):
+                hunk_lines.append(patch_lines[i])
+                i += 1
+            
+            # Apply hunk
+            # Verify context matches
+            context_before = 0
+            for hunk_line in hunk_lines:
+                if hunk_line.startswith(" "):
+                    context_before += 1
+                else:
+                    break
+            
+            # Check that context matches
+            if old_start + context_before > len(lines):
+                raise ValueError("hunk context exceeds file length")
+            
+            for j in range(context_before):
+                if hunk_lines[j][1:] != lines[old_start + j]:
+                    raise ValueError(f"context mismatch at line {old_start + j + 1}")
+            
+            # Build new lines
+            new_lines = []
+            old_line_idx = old_start
+            for hunk_line in hunk_lines:
+                if hunk_line.startswith(" "):
+                    # Context line - keep as is
+                    new_lines.append(hunk_line[1:])
+                    old_line_idx += 1
+                elif hunk_line.startswith("-"):
+                    # Deleted line - skip
+                    old_line_idx += 1
+                elif hunk_line.startswith("+"):
+                    # Added line - insert
+                    new_lines.append(hunk_line[1:])
+            
+            # Replace in lines
+            lines[old_start:old_line_idx] = new_lines
+        
+        return "".join(lines)
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
