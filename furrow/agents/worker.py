@@ -678,11 +678,13 @@ class WorkerAgent:
                         iterations=iterations,
                         error=f"worker response truncated (stop_reason={response.stop_reason})",
                     )
+                failed = "fail" in summary.lower()
                 return WorkerResult(
                     summary=summary,
-                    success=True,
+                    success=not failed,
                     files_changed=sorted(self.files_changed),
                     iterations=iterations,
+                    error=summary if failed else None,
                 )
             # append assistant turn
             blocks: list[dict[str, Any]] = []
