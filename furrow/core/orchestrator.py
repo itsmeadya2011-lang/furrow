@@ -110,11 +110,19 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        completed = sum(1 for t in self.tasks if t.status == "completed")
+        failed = sum(1 for t in self.tasks if t.status == "failed")
+        blocked = sum(1 for t in self.tasks if t.status == "blocked")
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
             "cycles": self.cycles,
+            "max_cycles": self.settings.max_cycles,
             "stopped_reason": self._stopped_reason,
+            "tasks_completed": completed,
+            "tasks_failed": failed,
+            "tasks_blocked": blocked,
+            "tasks_total": len(self.tasks),
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
         }
@@ -353,6 +361,7 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
+                was_completed = old.status == "completed"
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
@@ -366,7 +375,18 @@ class Orchestrator:
                     if old.attempts <= max_retries:
                         pt.status = "pending"
                     else:
+                        # The retry budget is exhausted: the task stays failed and
+                        # is never executed again. Keep its original description,
+                        # files, dependencies, files_changed, result and error so
+                        # the persisted state reflects the work that was actually
+                        # attempted, not a re-plan that will never run.
+                        pt.description = old.description
+                        pt.files = list(old.files)
+                        pt.dependencies = list(old.dependencies)
                         pt.status = "failed"
+                        pt.files_changed = list(old.files_changed)
+                        pt.result = old.result
+                        pt.error = old.error
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
@@ -382,6 +402,16 @@ class Orchestrator:
                     old.result = pt.result
                 if pt.error is not None:
                     old.error = pt.error
+                # files_changed is only ever updated during task execution in
+                # _execute; the merge must not touch it, or a skipped completed
+                # task would lose its record of files it previously changed.
+                # A previously completed task being re-done with different work
+                # starts clean: drop stale files/result/error so the
+                # re-execution does not report obsolete state.
+                if was_completed and old.status == "pending":
+                    old.files_changed = []
+                    old.result = None
+                    old.error = None
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)
