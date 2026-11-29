@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from furrow.config import RunResult, Settings, settings
-from furrow.core.events import Event, EventBus
+from furrow.core.events import EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 
@@ -40,6 +40,7 @@ DEFAULT_CURRENT: dict[str, Any] = {
     "result": None,
     "task": None,
     "error": None,
+    "events": [],
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
@@ -442,7 +443,6 @@ def _reset_registry() -> None:
     _CURRENT.clear()
     _CURRENT.update(DEFAULT_CURRENT)
 
-
 def _state_store() -> StateStore:
     """Store for the persisted run state of the current settings."""
     return StateStore(settings.state_path())
@@ -507,12 +507,6 @@ def _cancel_run(task: asyncio.Task[RunResult]) -> None:
         _CURRENT["error"] = "run cancelled"
 
 
-async def _drain(queue: asyncio.Queue[Event]) -> None:
-    """Consume events so a background run does not fill its queue forever."""
-    while True:
-        await queue.get()
-
-
 async def _release_client(client: Any) -> None:
     """Release the HTTP resources of an LLM client, when it supports closing.
 
@@ -546,9 +540,22 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+    """Run an orchestrator in the background and record its recent events.
+
+    Events are appended to ``_CURRENT["events"]`` so that consumers of
+    ``GET /api/status`` (including runs started through ``POST /api/start``,
+    whose events are otherwise drained and discarded) can see recent progress.
+    """
     queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
+
+    async def _record() -> None:
+        while True:
+            event = await queue.get()
+            _CURRENT["events"].append(event.to_dict())
+            if len(_CURRENT["events"]) > 200:
+                del _CURRENT["events"][:-200]
+
+    drain = asyncio.create_task(_record())
     try:
         return await _run_orchestrator(orchestrator)
     finally:
@@ -605,6 +612,7 @@ async def api_status() -> dict[str, Any]:
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "events": list(_CURRENT.get("events") or []),
     }
 
 
@@ -650,6 +658,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             "result": None,
             "task": run_task,
             "error": None,
+            "events": [],
         }
     )
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
