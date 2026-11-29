@@ -313,6 +313,16 @@ class LLMClient:
             except Exception as exc:
                 logger.warning("Failed to close client %s: %s", attr, exc)
             setattr(self, attr, None)
+
+    async def __aenter__(self) -> LLMClient:
+        """Enter the async context manager."""
+        return self
+
+    async def __aexit__(self, exc_type: type[BaseException] | None,
+                        exc_val: BaseException | None,
+                        exc_tb: Any) -> None:
+        """Exit the async context manager, closing all provider clients."""
+        await self.aclose()
     async def _retry(self, call: Callable[[], Awaitable[T]]) -> T:
         """Run ``call`` and retry it while the error looks transient.
 

@@ -652,7 +652,7 @@ def test_is_command_denied_checks_process_substitutions(tmp_path):
 
 def test_extract_command_substitutions_includes_process_substitutions():
     """``_extract_command_substitutions`` returns process substitution text."""
-    from furrow.agents.worker import _extract_command_substitutions
+    from furrow.security import _extract_command_substitutions
 
     substitutions = _extract_command_substitutions("diff <(sort a) >(cat)")
     assert "sort a" in substitutions
