@@ -421,6 +421,8 @@ class Orchestrator:
 
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
+                self.event_bus.emit(Event(type=EventType.TASK_SKIPPED,
+                                        data={"task": task.id, "reason": "already completed"}))
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
                 return
@@ -478,6 +480,10 @@ class Orchestrator:
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
                     task.finished_at = datetime.now(timezone.utc).isoformat()
+                    # Track per-task LLM usage
+                    result_usage = getattr(result, "usage", None)
+                    if result_usage is not None:
+                        task.usage.add(result_usage)
                     if success:
                         task.status = "completed"
                     elif task.attempts <= max_retries:
@@ -557,7 +563,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
@@ -612,6 +618,10 @@ class Orchestrator:
                     continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
+                    self.event_bus.emit(Event(type=EventType.TASK_SKIPPED,
+                                            data={"task": t.id, "reason": "dependency failed"}))
+                    self.event_bus.emit(Event(type=EventType.LOG,
+                                            message=f"task {t.id} blocked - dependency failed"))
                     unavailable.add(t.id)
                     continue
                 runnable.append(t)

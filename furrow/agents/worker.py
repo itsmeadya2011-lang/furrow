@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
-from furrow.config import Settings, TaskModel, WorkerResult
+from furrow.config import Settings, TaskModel, Usage, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
@@ -663,11 +663,14 @@ class WorkerAgent:
             }
         ]
         iterations = 0
+        task_usage = Usage()
         for i in range(max_iters):
             iterations = i + 1
             response: LLMResponse = await self.client.chat(
                 messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
+            if response.usage:
+                task_usage.add(response.usage)
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
                 if response.stop_reason in TRUNCATED_STOP_REASONS:
@@ -677,12 +680,14 @@ class WorkerAgent:
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
                         error=f"worker response truncated (stop_reason={response.stop_reason})",
+                        usage=task_usage,
                     )
                 return WorkerResult(
                     summary=summary,
                     success=True,
                     files_changed=sorted(self.files_changed),
                     iterations=iterations,
+                    usage=task_usage,
                 )
             # append assistant turn
             blocks: list[dict[str, Any]] = []
@@ -712,6 +717,7 @@ class WorkerAgent:
             files_changed=sorted(self.files_changed),
             iterations=max_iters,
             error="worker iteration budget exhausted",
+            usage=task_usage,
         )
 
     def _initial_text(self) -> str:

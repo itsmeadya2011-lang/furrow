@@ -355,6 +355,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const ok = data.passed === true;
         line = (ok ? 'tests passed: ' : 'tests failed: ') + truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+      } else if (type === 'task_skipped') {
+        line = 'task ' + text(data.task) + ' skipped: ' + text(data.reason);
+        color = '#f0b367';
       } else if (type === 'state_saved') {
         line = 'state saved';
       } else if (type === 'log') {

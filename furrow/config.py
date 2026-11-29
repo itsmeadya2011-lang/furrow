@@ -25,6 +25,28 @@ class TaskStatus(str, Enum):
     SKIPPED = "skipped"
 
 
+class Usage(BaseModel):
+    """Token usage accumulated over one or more LLM calls."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    calls: int = 0
+    cost_usd: float = 0.0
+
+    @property
+    def total_tokens(self) -> int:
+        """Total tokens (input + output) across the counted calls."""
+        return self.input_tokens + self.output_tokens
+
+    def add(self, other: Usage) -> Usage:
+        """Accumulate *other* into this usage and return self."""
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.calls += other.calls
+        self.cost_usd += other.cost_usd
+        return self
+
+
 class TaskModel(BaseModel):
     id: str
     description: str
@@ -37,6 +59,7 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    usage: Usage = Field(default_factory=Usage)
 
     @field_validator("status", mode="before")
     @classmethod
@@ -69,28 +92,7 @@ class WorkerResult(BaseModel):
     files_changed: list[str] = Field(default_factory=list)
     error: str | None = None
     iterations: int = 0
-
-
-class Usage(BaseModel):
-    """Token usage accumulated over one or more LLM calls."""
-
-    input_tokens: int = 0
-    output_tokens: int = 0
-    calls: int = 0
-    cost_usd: float = 0.0
-
-    @property
-    def total_tokens(self) -> int:
-        """Total tokens (input + output) across the counted calls."""
-        return self.input_tokens + self.output_tokens
-
-    def add(self, other: Usage) -> Usage:
-        """Accumulate *other* into this usage and return self."""
-        self.input_tokens += other.input_tokens
-        self.output_tokens += other.output_tokens
-        self.calls += other.calls
-        self.cost_usd += other.cost_usd
-        return self
+    usage: Usage = Field(default_factory=Usage)
 
 
 class RunResult(BaseModel):

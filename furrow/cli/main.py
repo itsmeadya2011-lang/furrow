@@ -272,6 +272,48 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
 
 
 @main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def history(workspace: Path | None) -> None:
+    """Show the history of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if not state.history:
+        click.echo("No history available.")
+        return
+    click.echo(f"Furrow run history for: {state.original_goal}")
+    click.echo(f"Total cycles: {state.cycles}")
+    click.echo()
+    for entry in state.history:
+        click.echo(f"  Cycle {entry.cycle} ({entry.timestamp})")
+        click.echo(f"    Goal: {entry.goal}")
+        click.echo(f"    Plan: {entry.plan_rationale}")
+        click.echo(f"    Tests passed: {entry.tests_passed}")
+        click.echo(f"    Test summary: {entry.test_summary}")
+        if entry.task_summaries:
+            click.echo("    Tasks:")
+            for summary in entry.task_summaries:
+                click.echo(f"      {summary}")
+        if entry.usage and entry.usage.calls > 0:
+            click.echo(
+                f"    LLM usage: {entry.usage.calls} calls, {entry.usage.total_tokens} tokens "
+                f"(in {entry.usage.input_tokens} / out {entry.usage.output_tokens})"
+            )
+            cost = float(getattr(entry.usage, "cost_usd", 0.0) or 0.0)
+            if cost > 0:
+                click.echo(f"    LLM cost: ${cost:.6f}")
+        click.echo()
+
+
+@main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
 def web(host: str, port: int) -> None:
