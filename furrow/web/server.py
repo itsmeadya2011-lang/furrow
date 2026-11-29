@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import uvicorn
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05
+METRICS_INTERVAL = 5.0  # seconds between metrics updates
 
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
@@ -598,11 +600,21 @@ async def api_status() -> dict[str, Any]:
     """Status of the run that is currently active."""
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
+    
+    # Collect agent metrics if available
+    agent_metrics = {}
+    if orchestrator is not None:
+        for agent_name in ("planner", "worker", "tester"):
+            agent = getattr(orchestrator, agent_name, None)
+            if agent and hasattr(agent, "get_metrics"):
+                agent_metrics[agent_name] = agent.get_metrics()
+    
     return {
         "running": bool(_CURRENT.get("running")),
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "agent_metrics": agent_metrics,
     }
 
 
@@ -720,12 +732,30 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "error": None,
             }
         )
+        last_metrics_send = 0.0
         while True:
             if run_task.done() and queue.empty():
                 break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
+                # Send periodic metrics updates
+                now = asyncio.get_event_loop().time()
+                if now - last_metrics_send >= METRICS_INTERVAL:
+                    last_metrics_send = now
+                    metrics = {}
+                    for agent_name in ("planner", "worker", "tester"):
+                        agent = getattr(orchestrator, agent_name, None)
+                        if agent and hasattr(agent, "get_metrics"):
+                            metrics[agent_name] = agent.get_metrics()
+                    if metrics:
+                        await websocket.send_json(
+                            {
+                                "type": "metrics",
+                                "data": metrics,
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                            }
+                        )
                 continue
             await websocket.send_json(event.to_dict())
         if run_task is None:  # pragma: no cover - defensive

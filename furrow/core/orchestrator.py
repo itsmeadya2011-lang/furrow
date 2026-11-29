@@ -398,6 +398,8 @@ class Orchestrator:
                 for t in remaining:
                     t.status = "blocked"
                 break
+            # Sort by priority (highest first) within the wave for scheduling
+            wave.sort(key=lambda t: t.priority, reverse=True)
             waves.append(wave)
             for t in wave:
                 done.add(t.id)

@@ -11,10 +11,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from furrow.agents.base import BaseAgent
 from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
 from furrow.config import Settings, TaskModel, TestResult
-from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
 
@@ -171,7 +171,9 @@ def parse_test_output(output: str) -> list[dict]:
     return failures
 
 
-class TesterAgent:
+class TesterAgent(BaseAgent):
+    """Agent responsible for running tests and evaluating results."""
+    
     __test__ = False  # not a pytest test class
 
     def __init__(
@@ -180,8 +182,7 @@ class TesterAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
     ) -> None:
-        self.settings = settings if settings is not None else global_settings
-        self.client = client if client is not None else LLMClient(settings=self.settings)
+        super().__init__(name="tester", client=client, settings=settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
@@ -370,98 +371,129 @@ class TesterAgent:
         summary = " ".join(part for part in notes if part).strip()
         return TestResult(passed=passed, summary=summary, failures=failures)
 
-    async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
-        try:
-            cmd = await self.detect_command()
-            if cmd is None:
-                return TestResult(
-                    passed=True,
-                    skipped=True,
-                    summary="No test runner detected for this project (tests skipped).",
-                    failures=[],
-                )
-
-            # The test-suite timeout is a separate concern from the LLM request
-            # timeout: `request_timeout` bounds a single API call, while a test
-            # suite may legitimately run for minutes.
-            timeout = resolve_test_timeout(self.settings)
-
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
-
-            spawn_failed = False
-            spawn_error = ""
-            timed_out = False
+    async def execute(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Run tests and evaluate results.
+        
+        Args:
+            goal: The original goal being tested
+            tasks: List of tasks that were executed
+            
+        Returns:
+            TestResult with pass/fail status and details
+        """
+        async def _run_tests() -> TestResult:
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            except Exception as exc:
-                # The runner could not even be started.  That is an
-                # infrastructure error, not a test failure, and it has to be
-                # distinguishable from "the tests ran and failed".
-                spawn_failed = True
-                message = str(exc)
-                spawn_error = (
-                    f"{type(exc).__name__}: {message}" if message else type(exc).__name__
-                )
-                returncode = 1
-                stdout = b""
-                stderr = b""
-            else:
+                cmd = await self.detect_command()
+                if cmd is None:
+                    self.logger.info("test_skipped", reason="no test runner detected")
+                    return TestResult(
+                        passed=True,
+                        skipped=True,
+                        summary="No test runner detected for this project (tests skipped).",
+                        failures=[],
+                    )
+
+                # The test-suite timeout is a separate concern from the LLM request
+                # timeout: `request_timeout` bounds a single API call, while a test
+                # suite may legitimately run for minutes.
+                timeout = resolve_test_timeout(self.settings)
+
+                self.logger.info("test_started", command=" ".join(cmd), timeout=timeout)
+
+                spawn_kwargs: dict[str, Any] = {}
+                if os.name == "posix":
+                    spawn_kwargs["start_new_session"] = True
+
+                spawn_failed = False
+                spawn_error = ""
+                timed_out = False
                 try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
-                    timed_out = True
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        cwd=str(self.workspace),
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        **spawn_kwargs,
+                    )
+                except Exception as exc:
+                    # The runner could not even be started.  That is an
+                    # infrastructure error, not a test failure, and it has to be
+                    # distinguishable from "the tests ran and failed".
+                    spawn_failed = True
+                    message = str(exc)
+                    spawn_error = (
+                        f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+                    )
                     returncode = 1
                     stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
+                    stderr = b""
                 else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
+                    try:
+                        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                    except asyncio.TimeoutError:
+                        await self._kill_process_tree(proc)
+                        timed_out = True
+                        returncode = 1
+                        stdout = b""
+                        stderr = f"Test command timed out after {timeout:g}s.".encode()
+                    else:
+                        returncode = proc.returncode if proc.returncode is not None else 0
 
-            combined = (
-                stdout.decode("utf-8", errors="replace")
-                + "\n"
-                + stderr.decode("utf-8", errors="replace")
-            )
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
+                combined = (
+                    stdout.decode("utf-8", errors="replace")
+                    + "\n"
+                    + stderr.decode("utf-8", errors="replace")
+                )
+                if len(combined) > 20000:
+                    combined = "[... output truncated ...]\n" + combined[-20000:]
 
-            llm_result: TestResult | None = None
-            if not spawn_failed:
-                # A runner that never started has no output worth summarising.
-                prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
-                try:
-                    response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
-                    )
-                    llm_result = parse_test_result(response)
-                except Exception:
-                    llm_result = None
+                llm_result: TestResult | None = None
+                if not spawn_failed:
+                    # A runner that never started has no output worth summarising.
+                    prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
+                    try:
+                        response = await self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        )
+                        llm_result = parse_test_result(response)
+                    except Exception as exc:
+                        self.logger.warning("test_llm_failed", error=str(exc))
+                        llm_result = None
 
-            return self._finalize(
-                llm_result=llm_result,
-                returncode=returncode,
-                combined=combined,
-                spawn_failed=spawn_failed,
-                spawn_error=spawn_error,
-                timed_out=timed_out,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            return TestResult(
-                passed=False,
-                summary=f"Tester error: {message}",
-                failures=[f"tester error: {message}"],
-            )
+                result = self._finalize(
+                    llm_result=llm_result,
+                    returncode=returncode,
+                    combined=combined,
+                    spawn_failed=spawn_failed,
+                    spawn_error=spawn_error,
+                    timed_out=timed_out,
+                    timeout=timeout,
+                )
+                
+                self.logger.info(
+                    "test_finished",
+                    passed=result.passed,
+                    skipped=getattr(result, "skipped", False),
+                    failures=len(result.failures),
+                    returncode=returncode,
+                )
+                return result
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                self.logger.error("tester_error", error=message)
+                return TestResult(
+                    passed=False,
+                    summary=f"Tester error: {message}",
+                    failures=[f"tester error: {message}"],
+                )
+
+        return await self._retry_with_backoff(_run_tests)
+
+    # Backward compatibility
+    async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Backward compatible method name."""
+        return await self.execute(goal, tasks)
 
 
 def _extract_failures(output: str, limit: int = 10) -> list[str]:

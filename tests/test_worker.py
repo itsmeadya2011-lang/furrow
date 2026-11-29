@@ -330,7 +330,8 @@ async def test_list_files_caps_at_500_entries(tmp_path):
 
 @pytest.mark.asyncio
 async def test_client_exception(tmp_path):
-    client = FakeLLMClient([RuntimeError("boom")])
+    # Provide 4 exceptions to match retry attempts (1 initial + 3 retries)
+    client = FakeLLMClient([RuntimeError("boom")] * 4)
     settings = make_settings(tmp_path)
     from furrow.config import TaskModel
 

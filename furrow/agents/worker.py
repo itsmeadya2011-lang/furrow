@@ -7,13 +7,18 @@ import os
 import re
 import shlex
 import signal
+import time
 from pathlib import Path
 from typing import Any
 
+from furrow.agents.base import AgentMetrics, BaseAgent
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -632,7 +637,9 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     return candidate
 
 
-class WorkerAgent:
+class WorkerAgent(BaseAgent):
+    """Agent responsible for implementing code changes using tools."""
+
     def __init__(
         self,
         task: TaskModel,
@@ -641,78 +648,138 @@ class WorkerAgent:
         workspace: Path | None = None,
         goal: str = "",
     ) -> None:
+        # We don't call super().__init__ because WorkerAgent is created per-task
+        # and manages its own client. We'll use BaseAgent's functionality differently.
+        self.name = "worker"
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._logger = get_logger("furrow.agents.worker")
+        self.metrics = AgentMetrics()
 
-    async def run(self) -> WorkerResult:
-        try:
-            return await self._run()
-        except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+    async def execute(self) -> WorkerResult:
+        """Execute the worker task.
+        
+        Returns:
+            WorkerResult with success status and details
+        """
+        async def _run_worker() -> WorkerResult:
+            max_iters = self.settings.max_worker_iterations
+            messages: list[dict[str, Any]] = [
+                {
+                    "role": "user",
+                    "content": self._initial_text(),
+                }
+            ]
+            iterations = 0
+            for i in range(max_iters):
+                iterations = i + 1
+                start = time.monotonic()
+                response: LLMResponse = await self.client.chat(
+                    messages,
+                    tools=WORKER_TOOLS,
+                    system=WORKER_SYSTEM,
+                    model=self.settings.worker_model,
+                )
+                latency_ms = (time.monotonic() - start) * 1000
+                self.metrics.record_call(latency_ms, response.usage)
+                
+                if response.usage:
+                    self._logger.debug(
+                        "worker_llm_call",
+                        task_id=self.task.id,
+                        iteration=iterations,
+                        latency_ms=latency_ms,
+                        input_tokens=response.usage.input_tokens,
+                        output_tokens=response.usage.output_tokens,
+                    )
 
-    async def _run(self) -> WorkerResult:
-        max_iters = self.settings.max_worker_iterations
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "user",
-                "content": self._initial_text(),
-            }
-        ]
-        iterations = 0
-        for i in range(max_iters):
-            iterations = i + 1
-            response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
-            )
-            if not response.tool_calls:
-                summary = response.text.strip() if response.text.strip() else "Task completed."
-                if response.stop_reason in TRUNCATED_STOP_REASONS:
+                if not response.tool_calls:
+                    summary = response.text.strip() if response.text.strip() else "Task completed."
+                    if response.stop_reason in TRUNCATED_STOP_REASONS:
+                        self._logger.warning(
+                            "worker_truncated",
+                            task_id=self.task.id,
+                            stop_reason=response.stop_reason,
+                            iterations=iterations,
+                        )
+                        return WorkerResult(
+                            summary=summary,
+                            success=False,
+                            files_changed=sorted(self.files_changed),
+                            iterations=iterations,
+                            error=f"worker response truncated (stop_reason={response.stop_reason})",
+                        )
+                    self._logger.info(
+                        "worker_completed",
+                        task_id=self.task.id,
+                        iterations=iterations,
+                        files_changed=len(self.files_changed),
+                    )
                     return WorkerResult(
                         summary=summary,
-                        success=False,
+                        success=True,
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
-                        error=f"worker response truncated (stop_reason={response.stop_reason})",
                     )
-                return WorkerResult(
-                    summary=summary,
-                    success=True,
-                    files_changed=sorted(self.files_changed),
-                    iterations=iterations,
-                )
-            # append assistant turn
-            blocks: list[dict[str, Any]] = []
-            if response.text:
-                blocks.append({"type": "text", "text": response.text})
-            for tc in response.tool_calls:
-                blocks.append(
-                    {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
-                )
-            messages.append({"role": "assistant", "content": blocks})
+                # append assistant turn
+                blocks: list[dict[str, Any]] = []
+                if response.text:
+                    blocks.append({"type": "text", "text": response.text})
+                for tc in response.tool_calls:
+                    blocks.append(
+                        {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
+                    )
+                messages.append({"role": "assistant", "content": blocks})
 
-            # execute tools
-            result_blocks: list[dict[str, Any]] = []
-            for tc in response.tool_calls:
-                result = await self._execute_tool(tc)
-                result_blocks.append(
-                    {"type": "tool_result", "tool_use_id": tc.id, "content": result}
-                )
-            messages.append({"role": "user", "content": result_blocks})
+                # execute tools
+                result_blocks: list[dict[str, Any]] = []
+                for tc in response.tool_calls:
+                    result = await self._execute_tool(tc)
+                    result_blocks.append(
+                        {"type": "tool_result", "tool_use_id": tc.id, "content": result}
+                    )
+                messages.append({"role": "user", "content": result_blocks})
 
-        # budget exhausted: the worker was truncated, so this is NOT a success.
-        # Reporting success here would make the orchestrator mark the task as
-        # completed instead of retrying it.
-        return WorkerResult(
-            summary="worker iteration budget exhausted",
-            success=False,
-            files_changed=sorted(self.files_changed),
-            iterations=max_iters,
-            error="worker iteration budget exhausted",
-        )
+            # budget exhausted: the worker was truncated, so this is NOT a success.
+            # Reporting success here would make the orchestrator mark the task as
+            # completed instead of retrying it.
+            self._logger.warning(
+                "worker_exhausted",
+                task_id=self.task.id,
+                iterations=max_iters,
+            )
+            return WorkerResult(
+                summary="worker iteration budget exhausted",
+                success=False,
+                files_changed=sorted(self.files_changed),
+                iterations=max_iters,
+                error="worker iteration budget exhausted",
+            )
+
+        try:
+            return await self._retry_with_backoff(_run_worker)
+        except Exception as exc:
+            self._logger.error(
+                "worker_failed",
+                task_id=self.task.id,
+                error=str(exc),
+            )
+            return WorkerResult(
+                summary="worker execution failed",
+                success=False,
+                files_changed=sorted(self.files_changed),
+                iterations=0,
+                error=str(exc),
+            )
+
+    # Backward compatibility
+    async def run(self) -> WorkerResult:
+        """Backward compatible method name."""
+        return await self.execute()
 
     def _initial_text(self) -> str:
         parts = []
@@ -797,6 +864,7 @@ class WorkerAgent:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        self._logger.debug("file_written", task_id=self.task.id, path=path, size=len(content))
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
     async def _list_files(self, path: str) -> str:
@@ -901,6 +969,7 @@ class WorkerAgent:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        self._logger.debug("file_deleted", task_id=self.task.id, path=path)
         return f"deleted {path}"
 
     async def _run_command(self, command: str) -> str:
@@ -911,6 +980,7 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            self._logger.warning("command_denied", task_id=self.task.id, command=command[:100])
             return "error: command denied"
         try:
             shlex.split(command)
@@ -951,6 +1021,7 @@ class WorkerAgent:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
+            self._logger.warning("command_timeout", task_id=self.task.id, command=command[:100])
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")

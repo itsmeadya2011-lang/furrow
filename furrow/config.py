@@ -25,6 +25,15 @@ class TaskStatus(str, Enum):
     SKIPPED = "skipped"
 
 
+class TaskPriority(int, Enum):
+    """Task priority levels. Higher values = higher priority."""
+    
+    LOW = 0
+    NORMAL = 50
+    HIGH = 100
+    CRITICAL = 200
+
+
 class TaskModel(BaseModel):
     id: str
     description: str
@@ -37,6 +46,7 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    priority: int = Field(default=TaskPriority.NORMAL, ge=0, le=1000)
 
     @field_validator("status", mode="before")
     @classmethod
@@ -48,6 +58,14 @@ class TaskModel(BaseModel):
         if s in known:
             return s
         return "pending"
+
+    @property
+    def priority_level(self) -> TaskPriority:
+        """Get the priority as a TaskPriority enum."""
+        for level in TaskPriority:
+            if self.priority >= level.value:
+                return level
+        return TaskPriority.LOW
 
 
 class Plan(BaseModel):

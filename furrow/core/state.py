@@ -29,6 +29,7 @@ from furrow.logging import get_logger
 logger = get_logger(__name__)
 
 STATE_VERSION = 1
+MIN_COMPATIBLE_VERSION = 1
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
 
@@ -123,6 +124,8 @@ class StateStore:
 
         A corrupt file must NOT raise - log a warning via the `logging` module and
         return None so a run can start fresh instead of crashing.
+        
+        If the state version is older but compatible, it will be migrated automatically.
         """
         if not self.path.is_file():
             return None
@@ -136,14 +139,83 @@ class StateStore:
         except (ValidationError, ValueError, RecursionError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
-        if state.version != STATE_VERSION:
+        
+        # Handle version migration
+        if state.version < MIN_COMPATIBLE_VERSION:
             logger.warning(
-                "Ignoring state file %s: version %s != expected %s",
+                "Ignoring state file %s: version %s < minimum compatible %s",
+                self.path,
+                state.version,
+                MIN_COMPATIBLE_VERSION,
+            )
+            return None
+        
+        if state.version > STATE_VERSION:
+            logger.warning(
+                "Ignoring state file %s: version %s > current version %s",
                 self.path,
                 state.version,
                 STATE_VERSION,
             )
             return None
+        
+        if state.version != STATE_VERSION:
+            logger.info(
+                "Migrating state file %s from version %s to %s",
+                self.path,
+                state.version,
+                STATE_VERSION,
+            )
+            migrated = self._migrate_state(state)
+            if migrated is None:
+                return None
+            state = migrated
+            # Save migrated state
+            self.save(state)
+        
+        return state
+    
+    def _migrate_state(self, state: RunState) -> RunState | None:
+        """Migrate state from an older version to the current version.
+        
+        Returns the migrated state or None if migration fails.
+        """
+        try:
+            # Apply migrations in order
+            for version in range(state.version + 1, STATE_VERSION + 1):
+                state = self._migrate_to_version(state, version)
+            state.version = STATE_VERSION
+            return state
+        except Exception as exc:
+            logger.error("State migration failed: %s", exc)
+            return None
+    
+    def _migrate_to_version(self, state: RunState, target_version: int) -> RunState:
+        """Migrate state to a specific version.
+        
+        Add new migration logic here for each version.
+        """
+        if target_version == 1:
+            # Version 1: Initial version with all current fields
+            # Ensure all required fields have defaults
+            if not hasattr(state, 'no_progress') or state.no_progress is None:
+                state.no_progress = 0
+            if not hasattr(state, 'prev_sig') or state.prev_sig is None:
+                state.prev_sig = ""
+            if not hasattr(state, 'tests_run') or state.tests_run is None:
+                state.tests_run = 0
+            if not hasattr(state, 'last_passed') or state.last_passed is None:
+                state.last_passed = None
+            if not hasattr(state, 'last_skipped') or state.last_skipped is None:
+                state.last_skipped = False
+            if not hasattr(state, 'last_summary') or state.last_summary is None:
+                state.last_summary = ""
+            return state
+        
+        # Add future migrations here
+        # elif target_version == 2:
+        #     ...
+        
         return state
 
     def save(self, state: RunState) -> None:
