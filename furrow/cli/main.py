@@ -20,7 +20,7 @@ import click
 
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.logging import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,36 @@ def _print_summary(result: RunResult) -> None:
         click.echo(f"  Summary: {result.summary}")
 
 
+def _one_line(text: str) -> str:
+    """Collapse whitespace so *text* fits on a single terminal line."""
+    return " ".join(text.split())
+
+
+def _clip(text: str, limit: int = 100) -> str:
+    """Return *text* on a single line, truncated to at most *limit* characters."""
+    flat = _one_line(text)
+    if len(flat) <= limit:
+        return flat
+    return flat[: limit - 1].rstrip() + "…"
+
+
+def _print_history(history: list[HistoryEntry]) -> None:
+    """Print the persisted per-cycle history."""
+    click.echo("History:")
+    for entry in history:
+        if entry.tests_passed is True:
+            verdict = "passed"
+        elif entry.tests_passed is False:
+            verdict = "failed"
+        else:
+            verdict = "no result"
+        summary = _clip(entry.test_summary, 100)
+        if summary:
+            click.echo(f"  Cycle {entry.cycle}: {verdict} - {summary}")
+        else:
+            click.echo(f"  Cycle {entry.cycle}: {verdict}")
+
+
 def _print_state(state: RunState) -> None:
     """Print the persisted run state."""
     click.echo("Furrow run status")
@@ -112,6 +142,8 @@ def _print_state(state: RunState) -> None:
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"  LLM cost:        ${cost:.6f}")
+    if state.history:
+        _print_history(state.history)
     if state.tasks:
         click.echo("Tasks:")
         for task in state.tasks:

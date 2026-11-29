@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -763,3 +763,60 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_prints_history(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        history=[
+            HistoryEntry(cycle=1, tests_passed=True, test_summary="All tests passed"),
+            HistoryEntry(
+                cycle=2,
+                tests_passed=False,
+                test_summary="2 tests failed: test_a, test_b",
+            ),
+        ],
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "History:" in result.output
+    assert "Cycle 1: passed" in result.output
+    assert "Cycle 2: failed" in result.output
+    assert "All tests passed" in result.output
+    assert "2 tests failed: test_a, test_b" in result.output
+
+
+def test_status_omits_history_when_empty(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "History:" not in result.output
+
+
+def test_status_prints_history_no_result(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        history=[HistoryEntry(cycle=1, tests_passed=None, test_summary="")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Cycle 1: no result" in result.output
