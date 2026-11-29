@@ -766,6 +766,30 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_force_push_short_cluster(tmp_path):
+    """Force-push detection catches -f inside short-flag clusters (e.g. -fu, -uf, -rf)."""
+    denied_commands = [
+        "git push -fu origin main",
+        "git push -uf origin main",
+        "git push -f origin main",
+        "git push origin +main",
+        "git push origin HEAD:+main",
+        "git push --force-with-lease origin main",
+    ]
+    allowed_commands = [
+        "git push origin main",
+        "git push -n origin main",
+        "git push --follow-tags origin main",
+        "git status",
+        "grep -f push-notes git-log",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
     """A shell ``-c`` script is inspected and a ``cd`` outside the workspace is denied.
 

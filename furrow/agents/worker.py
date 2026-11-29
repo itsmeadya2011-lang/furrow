@@ -507,7 +507,8 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     # Covers --force, --force-with-lease and --force-with-lease=<ref>.
     if any(a.lower().startswith("--force") for a in push_args):
         return True
-    if any(a.lower() == "-f" for a in push_args):
+    # -f inside a short-flag cluster (e.g. -fu, -uf, -rf) is also a force push
+    if any(_short_cluster_has(a, "f") for a in push_args):
         return True
     # A "+" refspec forces the update on the remote
     return any(a.startswith("+") or ":+" in a for a in push_args)
