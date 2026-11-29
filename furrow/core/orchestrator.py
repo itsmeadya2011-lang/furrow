@@ -548,16 +548,36 @@ class Orchestrator:
             """Run tasks concurrently, never swallowing a cancellation.
 
             Exceptions raised inside `run_one` are converted into task failures
-            there; only `asyncio.CancelledError` may still reach us and it must
-            always propagate.
+            there. A ``BaseException`` that is not a cancellation (a bug, or a
+            signal the event loop did not re-raise) must still be surfaced
+            rather than dropped: it is reported as an ERROR event and the task
+            is marked failed so it is never reported as still running.
             """
             if not tasks:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for res in results:
+            for task, res in zip(tasks, results):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
+                if isinstance(res, BaseException):
+                    task.status = "failed"
+                    task.error = f"{type(res).__name__}: {res}"
+                    task.finished_at = datetime.now(timezone.utc).isoformat()
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.ERROR,
+                            message=f"task {task.id} raised: {task.error}",
+                            data={"task": task.id, "error": task.error},
+                        )
+                    )
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.TASK_FINISHED,
+                            data={"task": task.id, "success": False,
+                                  "summary": task.error},
+                        )
+                    )
 
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""

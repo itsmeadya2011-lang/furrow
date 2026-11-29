@@ -1268,3 +1268,28 @@ async def test_usage_recorded_when_planner_raises(tmp_path, monkeypatch):
     assert result.usage.calls == 1
     assert result.usage.input_tokens == 10
     assert result.usage.output_tokens == 20
+
+
+@pytest.mark.asyncio
+async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
+    """A non-cancellation BaseException escaping run_one is reported, not dropped."""
+
+    class WeirdError(BaseException):
+        pass
+
+    class FW(FakeWorker):
+        async def run(self):
+            raise WeirdError("weird")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    events = drain(q)
+    assert isinstance(result, RunResult)
+    assert orch.tasks[0].status == "failed"
+    assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)

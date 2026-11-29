@@ -779,3 +779,10 @@ def test_index_contains_stop_button(client: TestClient) -> None:
     """The served page includes a Stop button with id='stop'."""
     html = client.get("/").text
     assert 'id="stop"' in html
+
+
+def test_index_script_renders_cycle_finished(client: TestClient) -> None:
+    """The UI handles cycle_finished events instead of dumping raw JSON."""
+    body = client.get("/").text
+    assert "cycle_finished" in body
+    assert "type === 'cycle_finished'" in body

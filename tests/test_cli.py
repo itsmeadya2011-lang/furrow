@@ -744,3 +744,22 @@ def test_start_releases_the_llm_client_when_the_run_raises(
     assert "boom" in result.output
     assert len(releasing_orchestrator.instances) == 1
     assert releasing_orchestrator.instances[0].client.closed is True
+
+
+def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command surfaces the last test summary persisted in the state."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        last_passed=False,
+        last_summary="3 tests failed: test_a, test_b, test_c",
+        tasks=[TaskModel(id="t1", description="do the thing", status="failed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Last test:" in result.output
+    assert "3 tests failed: test_a, test_b, test_c" in result.output
