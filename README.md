@@ -117,6 +117,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_REQUEST_TIMEOUT` | `120.0` | Request timeout in seconds |
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
+| `FURROW_TEST_COMMAND` | (none) | Override the auto-detected test command (e.g. `pytest -x`) |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |

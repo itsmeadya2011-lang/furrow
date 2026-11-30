@@ -303,6 +303,68 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_passes_test_command_through(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main, ["start", "build a thing", "--test-command", "npm test"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "npm test"
+
+
+def test_resume_passes_test_command_through(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--test-command", "npm test"],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "npm test"
+
+
+def test_test_command_is_optional_and_defaults_to_none(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command is None
+
+
+def test_furrow_test_command_env_var_used_when_cli_option_absent(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FURROW_TEST_COMMAND reaches run settings via the Settings default path.
+
+    The CLI option is not passed, so _run_settings falls back to
+    settings.test_command, which BaseSettings populates from the env var.
+    """
+    monkeypatch.setenv("FURROW_TEST_COMMAND", "npm test")
+
+    from furrow.config import Settings
+
+    env_settings = Settings()
+    assert env_settings.test_command == "npm test"
+
+    # The module-level settings singleton is built at import time, so swap in a
+    # instance that observed the env var before the CLI reads it.
+    monkeypatch.setattr("furrow.cli.main.settings", env_settings)
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "npm test"
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
