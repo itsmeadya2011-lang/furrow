@@ -110,6 +110,15 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        active = (
+            [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+        )
+        completed = sum(1 for t in active if t.status == "completed")
+        failed = sum(1 for t in active if t.status == "failed")
+        blocked = sum(1 for t in active if t.status == "blocked")
+        files_changed = sorted(
+            {f for t in active for f in (getattr(t, "files_changed", None) or [])}
+        )
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -117,6 +126,13 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            "tasks_blocked": blocked,
+            "tasks_completed": completed,
+            "tasks_failed": failed,
+            "passed": bool(self._last_test_passed),
+            "skipped": bool(self._tests_skipped),
+            "files_changed": files_changed,
         }
 
     def _console(self) -> Any:

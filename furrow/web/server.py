@@ -148,6 +148,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>cycle <b id="cycle">\u2014</b></span>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
+    <span>tests <b id="tests-run">\u2014</b></span>
+    <span>blocked <b id="tasks-blocked">\u2014</b></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
 </div>
@@ -162,6 +164,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const testsRunEl = document.getElementById('tests-run');
+  const tasksBlockedEl = document.getElementById('tasks-blocked');
   let socket = null;
   let lastSummary = null;
 
@@ -211,6 +215,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    testsRunEl.textContent = text(status && status.tests_run !== undefined
+      ? status.tests_run : '\u2014');
+    tasksBlockedEl.textContent = text(status && status.tasks_blocked !== undefined
+      ? status.tasks_blocked : '\u2014');
   }
 
   function renderTasks(tasks) {
@@ -363,8 +371,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
         line = 'ERROR: ' + text(msg.message);
         color = '#e0685f';
       } else if (type === 'done') {
+        const data = (msg && msg.data) || {};
         line = 'finished: ' + text(msg.message);
-        color = '#57d38c';
+        color = data.passed === true ? '#57d38c' : '#e0685f';
       } else {
         try { line = JSON.stringify(msg); } catch (e) { line = String(msg); }
       }
