@@ -132,3 +132,7 @@ async def test_emit_async_delivers_event_to_subscribers() -> None:
     await bus.emit_async(event)
     got = await queue.get()
     assert got is event
+
+
+def test_eventtype_done_value() -> None:
+    assert EventType.DONE.value == "done"

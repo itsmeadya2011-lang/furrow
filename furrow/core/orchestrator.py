@@ -316,6 +316,20 @@ class Orchestrator:
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
 
+        self.event_bus.emit(
+            Event(
+                type=EventType.DONE,
+                message=f"run finished: {self._stopped_reason}",
+                data={
+                    "stopped_reason": self._stopped_reason,
+                    "cycles": self.cycles,
+                    "passed": bool(self._last_test_passed),
+                    "skipped": bool(self._tests_skipped),
+                    "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+                },
+            )
+        )
+
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
         )
@@ -557,7 +571,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
