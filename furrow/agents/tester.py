@@ -55,6 +55,14 @@ _ALL_ZERO_SUMMARY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Pre-compiled patterns for parse_test_output
+_PYTEST_FAILED_PATTERN = re.compile(
+    r"^FAILED\s+([^\s]+)::([^\s]+)\s*-?\s*(.*)$", re.MULTILINE
+)
+_FILE_LINE_COL_PATTERN = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
+_FILE_LINE_PATTERN = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
+_EXCEPTION_PATTERN = re.compile(r"([A-Za-z]+Error|[A-Za-z]+Exception):\s*(.+)$", re.MULTILINE)
+
 
 def resolve_test_timeout(settings: Settings) -> float:
     """Return the timeout (in seconds) allowed for the test command.
@@ -81,10 +89,7 @@ def parse_test_output(output: str) -> list[dict]:
     seen_locations = set()
 
     # Patterns for pytest-style failures
-    pytest_failed_pattern = re.compile(
-        r"^FAILED\s+([^\s]+)::([^\s]+)\s*-?\s*(.*)$", re.MULTILINE
-    )
-    for match in pytest_failed_pattern.finditer(output):
+    for match in _PYTEST_FAILED_PATTERN.finditer(output):
         test_path = match.group(1)
         test_name = match.group(2)
         error_msg = match.group(3).strip() if match.group(3) else ""
@@ -106,8 +111,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line:col
-    file_line_col_pattern = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
-    for match in file_line_col_pattern.finditer(output):
+    for match in _FILE_LINE_COL_PATTERN.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
         location_key = f"{file_path}:{line_num}"
@@ -123,8 +127,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line (without col)
-    file_line_pattern = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
-    for match in file_line_pattern.finditer(output):
+    for match in _FILE_LINE_PATTERN.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
         location_key = f"{file_path}:{line_num}"
@@ -142,9 +145,8 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Extract exception types and messages
-    exception_pattern = re.compile(r"([A-Za-z]+Error|[A-Za-z]+Exception):\s*(.+)$", re.MULTILINE)
     if not failures:
-        for match in exception_pattern.finditer(output):
+        for match in _EXCEPTION_PATTERN.finditer(output):
             exc_type = match.group(1)
             exc_msg = match.group(2).strip()
             location_key = f"exception:{exc_type}:{exc_msg[:50]}"
@@ -159,7 +161,7 @@ def parse_test_output(output: str) -> list[dict]:
                 )
                 seen_locations.add(location_key)
     else:
-        for exc_match in exception_pattern.finditer(output):
+        for exc_match in _EXCEPTION_PATTERN.finditer(output):
             exc_type = exc_match.group(1)
             exc_msg = exc_match.group(2).strip()
             exc_full = f"{exc_type}: {exc_msg}"

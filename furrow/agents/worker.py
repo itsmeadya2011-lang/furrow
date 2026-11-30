@@ -13,90 +13,26 @@ from typing import Any
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
+from furrow.limits import (
+    _ASSIGNMENT_RE,
+    _HOME_VAR_RE,
+    _MAX_SUBSTITUTION_DEPTH,
+    _REDIRECT_RE,
+    _SEGMENT_SPLIT_RE,
+    _SHELL_PROGRAMS,
+    _SPECIAL_WRITE_TARGETS,
+    _WRAPPER_PROGRAMS,
+    _WRITE_PATH_PROGRAMS,
+    DENIED_COMMANDS,
+    DENIED_PROGRAMS,
+    MAX_LIST_ENTRIES,
+    MAX_READ_CHARS,
+    MAX_SEARCH_FILE_BYTES,
+    MAX_SEARCH_LINE_CHARS,
+    MAX_SEARCH_RESULTS,
+    TRUNCATED_STOP_REASONS,
+)
 from furrow.llm import LLMClient, LLMResponse, ToolCall
-
-# Substring patterns that are denied in a command. They are matched
-# case-insensitively against the normalized command.
-DENIED_COMMANDS = (
-    ":(){:|:&};:",
-    "mkfs",
-    "dd if=",
-    "shutdown",
-    "reboot",
-    "> /dev/sda",
-)
-
-# Programs that are denied by name: the basename of the first token of a
-# segment. ``mkfs`` variants (``mkfs.ext4`` and friends) are denied as well.
-DENIED_PROGRAMS = frozenset(
-    {
-        "dd",
-        "eval",
-        "fdisk",
-        "halt",
-        "init",
-        "mkfs",
-        "parted",
-        "poweroff",
-        "reboot",
-        "shutdown",
-        "source",
-    }
-)
-
-# Stop reasons that indicate the model response was truncated, so a worker
-# turn with no tool calls is a failure rather than a completed task.
-TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
-
-# Maximum number of entries returned by the ``list_files`` tool.
-MAX_LIST_ENTRIES = 500
-
-# Maximum number of characters returned by the ``read_file`` tool.
-MAX_READ_CHARS = 20000
-
-# Maximum number of matches returned by the ``search`` tool.
-MAX_SEARCH_RESULTS = 200
-
-# Maximum number of characters returned per matching line by the ``search``
-# tool.
-MAX_SEARCH_LINE_CHARS = 300
-
-# Files larger than this are skipped by the ``search`` tool.
-MAX_SEARCH_FILE_BYTES = 2_000_000
-
-# Shell separators a command is split on. A lone ``&`` backgrounds a command,
-# so the command on each side is checked as its own segment.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
-
-# Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
-# friends untouched.
-_HOME_VAR = r"\$\{?home\}?(?![A-Za-z0-9_])"
-_HOME_VAR_RE = re.compile(
-    rf'"(?:{_HOME_VAR})"' rf"|'(?:{_HOME_VAR})'" rf"|{_HOME_VAR}",
-    re.IGNORECASE,
-)
-
-# The target of a redirection: ">> file", ">| file" (clobber override) or
-# "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
-
-# How deep command substitutions are followed: a substitution may contain
-# another substitution.
-_MAX_SUBSTITUTION_DEPTH = 3
-
-# Leading program names that are only wrappers: they run the command that
-# follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
-
-# Shell interpreters that run an arbitrary script passed to ``-c``. The script
-# is not a separate shell segment, so it is inspected recursively.
-_SHELL_PROGRAMS = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
-
-# Regex for a leading variable assignment such as ``FOO=1`` or ``PATH=/bin``.
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-# Targets that discard output rather than write a real file.
-_SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
 
 def _normalize_command(command: str) -> str:
@@ -458,10 +394,6 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
-# Programs that write to path arguments rather than via shell redirections.
-_WRITE_PATH_PROGRAMS = frozenset({"tee"})
-
-
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
     VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
@@ -728,29 +660,36 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
-        if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
-        if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
-        if name == "list_files":
-            return await self._list_files(
+
+        handlers = {
+            "read_file": lambda: self._read_file(str(args.get("path", ""))),
+            "write_file": lambda: self._handle_write_file(args),
+            "list_files": lambda: self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
-            )
-        if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
-        if name == "search":
-            return await self._search(
+            ),
+            "run_command": lambda: self._run_command(str(args.get("command", ""))),
+            "search": lambda: self._search(
                 str(args.get("pattern", "")),
                 str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
-        if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
-        return f"unknown tool: {name}"
+            ),
+            "delete_file": lambda: self._delete_file(str(args.get("path", ""))),
+        }
+
+        handler = handlers.get(name)
+        if handler is None:
+            return f"unknown tool: {name}"
+        try:
+            return await handler()
+        except Exception as exc:
+            return f"error: {exc}"
+
+    async def _handle_write_file(self, args: dict[str, Any]) -> str:
+        if "content" not in args:
+            return "error: missing content"
+        content = args["content"]
+        if not isinstance(content, str):
+            return "error: invalid content (expected a string)"
+        return await self._write_file(str(args.get("path", "")), content)
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
