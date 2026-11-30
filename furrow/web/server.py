@@ -7,6 +7,7 @@ orchestrator event to the browser:
     GET  /api/state  persisted run state
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
+    POST /api/stop   stop the currently running background run
     WS   /ws         run a goal and stream its events
 """
 
@@ -422,39 +423,53 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 
 class StartRequest(BaseModel):
-    """Body of the ``POST /api/start`` endpoint."""
+    """Body of the ``POST /api/start`` endpoint.
 
+    Attributes:
+        goal: The goal for the agent to work on.
+        max_cycles: Optional maximum number of cycles (0 = unlimited).
+        resume: Whether to resume a previous run.
+    """
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
 
 
 class SocketRequest(BaseModel):
-    """First (and only) message a websocket client sends."""
+    """First (and only) message a websocket client sends.
 
+    Attributes:
+        goal: The goal for the agent to work on.
+        max_cycles: Optional maximum number of cycles (0 = unlimited).
+        resume: Whether to resume a previous run.
+    """
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
 
 
 def _reset_registry() -> None:
-    """Forget the active run (used by the tests)."""
+    """Reset the run registry (used by tests)."""
     _CURRENT.clear()
     _CURRENT.update(DEFAULT_CURRENT)
 
 
 def _state_store() -> StateStore:
-    """Store for the persisted run state of the current settings."""
+    """Return a StateStore for the current settings' state path."""
     return StateStore(settings.state_path())
 
 
 def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+    """Return settings for a run with an optional max_cycles override.
 
-    The merged settings are *validated*: ``model_copy(update=...)`` skips the
-    pydantic validation and would happily build a ``Settings`` object with an
-    out-of-range value (a negative ``max_cycles`` for instance).  The module
-    level ``settings`` object is never modified: a new one is built instead.
+    A new Settings instance is created and validated; the module-level
+    settings object is never mutated.
+
+    Args:
+        max_cycles: Optional override for max_cycles (must be >= 0).
+
+    Returns:
+        Validated Settings instance.
     """
     if max_cycles is None:
         return settings
@@ -462,7 +477,14 @@ def _run_settings(max_cycles: int | None) -> Settings:
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
-    """Short, human readable reason why a payload was rejected."""
+    """Return a short, human-readable reason for a validation error.
+
+    Args:
+        exc: The validation error from pydantic.
+
+    Returns:
+        Human-readable error message.
+    """
     for error in exc.errors():
         location = ".".join(str(part) for part in error.get("loc", ()))
         if location == "max_cycles":
@@ -473,7 +495,10 @@ def _describe_validation_error(exc: ValidationError) -> str:
 
 
 def _on_run_done(task: asyncio.Task[RunResult]) -> None:
-    """Finalise the registry when a run ends."""
+    """Finalize the registry when a run ends.
+
+    Updates the global _CURRENT state based on the task result.
+    """
     _TASKS.discard(task)
     if _CURRENT.get("task") is not task:
         # Another run owns the registry: never clobber its data, but keep the
@@ -494,13 +519,21 @@ def _on_run_done(task: asyncio.Task[RunResult]) -> None:
 
 
 def _clear_running_flag(task: asyncio.Task[RunResult]) -> None:
-    """Clear the "running" flag when ``task`` is the run that owns the registry."""
+    """Clear the running flag when the task owns the registry.
+
+    Args:
+        task: The task to check ownership for.
+    """
     if _CURRENT.get("task") is task:
         _CURRENT["running"] = False
 
 
 def _cancel_run(task: asyncio.Task[RunResult]) -> None:
-    """Cancel a run and make sure the server does not stay stuck in "running"."""
+    """Cancel a run and ensure the server doesn't stay stuck in running state.
+
+    Args:
+        task: The task to cancel.
+    """
     task.cancel()
     if _CURRENT.get("task") is task:
         _CURRENT["running"] = False
@@ -508,18 +541,27 @@ def _cancel_run(task: asyncio.Task[RunResult]) -> None:
 
 
 async def _drain(queue: asyncio.Queue[Event]) -> None:
-    """Consume events so a background run does not fill its queue forever."""
+    """Consume events from a queue to prevent unbounded growth.
+
+    This runs as a background task for runs started via POST /api/start,
+    where the events are not streamed to a websocket client.
+
+    Args:
+        queue: The event queue to drain.
+    """
     while True:
         await queue.get()
 
 
 async def _release_client(client: Any) -> None:
-    """Release the HTTP resources of an LLM client, when it supports closing.
+    """Release HTTP resources of an LLM client if it supports closing.
 
-    ``LLMClient.aclose()`` may not exist yet and may be a plain or an async
-    method, so it is looked up defensively and only awaited when the result
-    is awaitable.  A failing close is logged and ignored: closing must never
-    turn a successful run into a failed one.
+    The LLMClient.aclose() method may not exist yet and may be a plain or
+    async method, so it is looked up defensively. A failing close is logged
+    and ignored to never turn a successful run into a failed one.
+
+    Args:
+        client: The LLM client to release.
     """
     closer = getattr(client, "aclose", None)
     if closer is None:
@@ -535,9 +577,14 @@ async def _release_client(client: Any) -> None:
 async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
-    The client is closed in a ``finally`` block, so its HTTP connections are
-    released when the run finishes, when it fails and when it is cancelled
-    (e.g. because the websocket client went away).
+    The client is closed in a finally block, so its HTTP connections are
+    released when the run finishes, fails, or is cancelled.
+
+    Args:
+        orchestrator: The orchestrator to run.
+
+    Returns:
+        The run result.
     """
     try:
         return await orchestrator.run()
@@ -546,7 +593,18 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+    """Run an orchestrator in the background and discard emitted events.
+
+    Used for runs started via POST /api/start where events are not streamed
+    to a websocket. A drain task consumes events to prevent queue overflow.
+
+    Args:
+        orchestrator: The orchestrator to run.
+        bus: The event bus to subscribe to.
+
+    Returns:
+        The run result.
+    """
     queue = bus.subscribe()
     drain = asyncio.create_task(_drain(queue))
     try:
@@ -561,7 +619,17 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 def _build_orchestrator(
     goal: str, resume: bool, max_cycles: int | None, bus: EventBus
 ) -> Orchestrator:
-    """Create an orchestrator wired to the event bus and the state store."""
+    """Create an orchestrator wired to the event bus and state store.
+
+    Args:
+        goal: The goal for the orchestrator.
+        resume: Whether to resume from persisted state.
+        max_cycles: Optional maximum cycles override.
+        bus: The event bus to use.
+
+    Returns:
+        Configured Orchestrator instance.
+    """
     run_settings = _run_settings(max_cycles)
     return Orchestrator(
         goal=goal,
@@ -573,20 +641,29 @@ def _build_orchestrator(
 
 
 async def _send_error(websocket: WebSocket, message: str) -> None:
-    """Send an error frame to the client and close the connection."""
+    """Send an error frame to the websocket client and close the connection.
+
+    Args:
+        websocket: The websocket to send to.
+        message: The error message.
+    """
     await websocket.send_json({"type": "error", "message": message, "data": {}})
     await websocket.close(code=1008)
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
-    """The single page UI."""
+    """Serve the single-page web UI."""
     return HTMLResponse(content=INDEX_HTML)
 
 
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
-    """The persisted run state, if there is one."""
+    """Return the persisted run state.
+
+    Returns:
+        Dict with 'state' (RunState as JSON or null) and 'exists' (bool).
+    """
     store = _state_store()
     state = store.load()
     return {
@@ -597,7 +674,12 @@ async def api_state() -> dict[str, Any]:
 
 @app.get("/api/status")
 async def api_status() -> dict[str, Any]:
-    """Status of the run that is currently active."""
+    """Return the status of the currently active run.
+
+    Returns:
+        Dict with running status, orchestrator snapshot, result (if complete),
+        and any error message.
+    """
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
     return {
@@ -610,7 +692,14 @@ async def api_status() -> dict[str, Any]:
 
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
-    """Start a background run for the given goal."""
+    """Start a background run for the given goal.
+
+    Args:
+        request: The start request containing goal, max_cycles, and resume flag.
+
+    Returns:
+        JSONResponse with started status and goal, or error details.
+    """
     if _CURRENT.get("running"):
         return JSONResponse(
             status_code=409,
@@ -657,7 +746,11 @@ async def api_start(request: StartRequest) -> JSONResponse:
 
 @app.post("/api/stop")
 async def api_stop() -> JSONResponse:
-    """Stop the currently running background run, if any."""
+    """Stop the currently running background run, if any.
+
+    Returns:
+        JSONResponse with stopped status, or error if no run in progress.
+    """
     running = _CURRENT.get("running")
     task = _CURRENT.get("task")
     if running and isinstance(task, asyncio.Task) and not task.done():
@@ -670,7 +763,14 @@ async def api_stop() -> JSONResponse:
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    """Run a goal and stream every event it emits to the client."""
+    """Run a goal and stream every orchestrator event to the client.
+
+    The websocket expects a single JSON message with goal, max_cycles, and
+    resume fields. It then streams events until the run completes.
+
+    Args:
+        websocket: The accepted websocket connection.
+    """
     await websocket.accept()
     bus = EventBus()
     queue = bus.subscribe()

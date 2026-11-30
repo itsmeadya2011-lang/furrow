@@ -19,9 +19,28 @@ _MAX_TEXT = 120
 
 
 class Orchestrator:
-    def __init__(self, goal: str, client: LLMClient | None = None,
-                 settings: Settings | None = None, state_store: StateStore | None = None,
-                 event_bus: EventBus | None = None, resume: bool = False) -> None:
+    """Main orchestration loop coordinating planner, workers, and tester.
+
+    The orchestrator runs an iterative loop:
+    1. Plan: Ask the planner to create a task plan for the current goal
+    2. Execute: Run tasks in dependency waves with parallel workers
+    3. Test: Run the project's test suite via the tester
+    4. Repeat: If tests fail, amend the goal with failure details and loop
+
+    State is persisted after each cycle to enable resume. The loop includes
+    a no-progress guard to prevent infinite loops when tests are skipped or
+    the planner produces identical plans.
+    """
+
+    def __init__(
+        self,
+        goal: str,
+        client: LLMClient | None = None,
+        settings: Settings | None = None,
+        state_store: StateStore | None = None,
+        event_bus: EventBus | None = None,
+        resume: bool = False,
+    ) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -163,6 +182,12 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        """Run the orchestration loop until completion or failure.
+
+        Returns:
+            RunResult summarizing the run outcome, including cycles, tasks,
+            test results, and token usage.
+        """
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -345,6 +370,13 @@ class Orchestrator:
         return ""
 
     def _merge_plan(self, plan: Plan) -> None:
+        """Merge a new plan into the existing task list.
+
+        Preserves terminal states (completed/failed/blocked) and attempt counters.
+        Tasks that are already completed with the same description/files are skipped.
+        Failed tasks with remaining retries are reset to pending; exhausted failures
+        stay failed. Blocked tasks remain blocked.
+        """
         self._skip_ids = set()
         by_id = {t.id: t for t in self.tasks}
         max_retries = max(0, self.settings.max_task_retries)
@@ -388,6 +420,16 @@ class Orchestrator:
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
+        """Partition tasks into dependency waves for parallel execution.
+
+        Args:
+            tasks: List of tasks to partition.
+
+        Returns:
+            List of waves, where each wave contains tasks that can run in parallel
+            (all their dependencies are in previous waves or don't exist).
+            Tasks with unresolvable dependencies are marked blocked.
+        """
         ids = {t.id for t in tasks}
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
@@ -405,6 +447,11 @@ class Orchestrator:
         return waves
 
     async def _execute(self, plan: Plan) -> None:
+        """Execute all tasks in the plan according to their dependency waves.
+
+        Tasks run concurrently within each wave, limited by max_parallel_tasks.
+        Failed tasks are retried up to max_task_retries times.
+        """
         waves = self._plan_waves(plan.tasks)
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
@@ -557,7 +604,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

@@ -172,6 +172,13 @@ def parse_test_output(output: str) -> list[dict]:
 
 
 class TesterAgent:
+    """Agent responsible for detecting and running the project's test suite.
+
+    The tester auto-detects the appropriate test command based on project files
+    (pytest for Python, npm/pnpm/yarn test for Node.js, cargo test for Rust,
+    go test for Go). It runs the test command and returns a TestResult with
+    the pass/fail status, summary, and extracted failures.
+    """
     __test__ = False  # not a pytest test class
 
     def __init__(
@@ -180,13 +187,24 @@ class TesterAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
     ) -> None:
+        """Initialize the tester agent.
+
+        Args:
+            client: LLM client for analyzing test output. Uses default if not provided.
+            settings: Configuration settings. Uses global settings if not provided.
+            workspace: Project directory to run tests in. Uses settings.workspace if not provided.
+        """
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
+        """Kill the test command and any grandchildren it spawned.
+
+        On POSIX, kills the entire process group. On other platforms, falls back
+        to killing the direct child process.
+        """
         if os.name == "posix":
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -200,6 +218,12 @@ class TesterAgent:
             await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
+        """Detect the test command for the current project.
+
+        Returns:
+            List of command arguments to run the test suite, or None if no
+            test runner could be detected.
+        """
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
@@ -371,6 +395,15 @@ class TesterAgent:
         return TestResult(passed=passed, summary=summary, failures=failures)
 
     async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Run the test suite and return the result.
+
+        Args:
+            goal: The original goal (used for LLM analysis of test output).
+            tasks: List of tasks that were executed in this cycle.
+
+        Returns:
+            TestResult with pass/fail status, summary, and any failures.
+        """
         try:
             cmd = await self.detect_command()
             if cmd is None:

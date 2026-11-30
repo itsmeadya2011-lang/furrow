@@ -633,6 +633,21 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
 
 
 class WorkerAgent:
+    """Agent responsible for executing a single task using tool calls.
+
+    The worker uses an LLM-driven tool-calling loop with the following tools:
+    - read_file: Read a file from the workspace
+    - write_file: Write content to a file
+    - list_files: List files in a directory
+    - search: Search for patterns in files
+    - delete_file: Delete a file
+    - run_command: Execute a shell command (with security hardening)
+
+    All file operations are sandboxed to the workspace directory. Commands
+    are validated against a security policy that denies destructive operations,
+    writes outside the workspace, force pushes, and other dangerous actions.
+    """
+
     def __init__(
         self,
         task: TaskModel,
@@ -641,6 +656,15 @@ class WorkerAgent:
         workspace: Path | None = None,
         goal: str = "",
     ) -> None:
+        """Initialize the worker agent.
+
+        Args:
+            task: The task to execute.
+            client: LLM client for tool calling. Uses default if not provided.
+            settings: Configuration settings. Uses global settings if not provided.
+            workspace: Project directory (sandbox root). Uses settings.workspace if not provided.
+            goal: The overall goal (for context).
+        """
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
@@ -649,6 +673,11 @@ class WorkerAgent:
         self.files_changed: set[str] = set()
 
     async def run(self) -> WorkerResult:
+        """Execute the task and return the result.
+
+        Returns:
+            WorkerResult with success status, summary, files changed, and any error.
+        """
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive

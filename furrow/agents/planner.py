@@ -8,11 +8,39 @@ from furrow.llm import LLMClient
 
 
 class PlannerAgent:
-    def __init__(self, client: LLMClient | None = None, settings: Settings | None = None) -> None:
+    """Agent responsible for creating execution plans from a goal.
+
+    The planner takes a high-level goal and optional context (e.g., test failures)
+    and produces a structured Plan containing tasks with dependencies.
+    """
+
+    def __init__(
+        self,
+        client: LLMClient | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        """Initialize the planner agent.
+
+        Args:
+            client: LLM client to use for planning. Uses default if not provided.
+            settings: Configuration settings. Uses global settings if not provided.
+        """
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
 
     async def plan(self, goal: str, context: str = "") -> Plan:
+        """Generate a plan for the given goal.
+
+        Args:
+            goal: The high-level goal to plan for.
+            context: Optional context from previous cycles (e.g., test failures).
+
+        Returns:
+            A Plan containing tasks and rationale.
+
+        Raises:
+            ValueError: If the planner output cannot be parsed after two attempts.
+        """
         prompt = PLANNER_PROMPT + "\n\nGoal: " + goal
         if context:
             prompt += "\n\nContext:\n" + context
