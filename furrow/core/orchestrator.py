@@ -322,6 +322,7 @@ class Orchestrator:
         completed = sum(1 for t in active if t.status == "completed")
         failed = sum(1 for t in active if t.status == "failed")
         blocked = sum(1 for t in active if t.status == "blocked")
+        skipped = sum(1 for t in active if t.id in self._skip_ids)
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
@@ -331,6 +332,7 @@ class Orchestrator:
             tasks_completed=completed,
             tasks_failed=failed,
             tasks_blocked=blocked,
+            tasks_skipped=skipped,
             tests_run=int(getattr(self, "_tests_run", 0) or 0),
             summary=f"stopped: {self._stopped_reason}",
             stopped_reason=self._stopped_reason,
@@ -353,24 +355,44 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
+                same_work = old_desc == pt.description and old_files == pt.files
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    if same_work:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
+                        old.attempts = 0
+                        old.result = None
+                        old.error = None
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
-                        pt.status = "pending"
+                    if same_work:
+                        if old.attempts <= max_retries:
+                            pt.status = "pending"
+                        else:
+                            pt.status = "failed"
                     else:
-                        pt.status = "failed"
+                        pt.status = "pending"
+                        old.attempts = 0
+                        old.result = None
+                        old.error = None
                 elif old.status == "blocked":
-                    pt.status = "blocked"
+                    if same_work:
+                        pt.status = "blocked"
+                    else:
+                        pt.status = "pending"
+                        old.attempts = 0
+                        old.result = None
+                        old.error = None
                 else:
                     pt.status = "pending"
+                    if not same_work:
+                        old.attempts = 0
+                        old.result = None
+                        old.error = None
                 old.description = pt.description
                 old.files = pt.files
                 old.dependencies = pt.dependencies

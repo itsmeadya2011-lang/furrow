@@ -69,6 +69,8 @@ def _print_summary(result: RunResult) -> None:
     click.echo(f"  Tasks failed:    {result.tasks_failed}")
     blocked = getattr(result, "tasks_blocked", 0) or 0
     click.echo(f"  Tasks blocked:  {blocked}")
+    tasks_skipped_count = getattr(result, "tasks_skipped", 0) or 0
+    click.echo(f"  Tasks skipped:  {tasks_skipped_count}")
     click.echo(f"  Stopped reason:  {result.stopped_reason}")
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
