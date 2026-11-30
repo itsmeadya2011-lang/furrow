@@ -214,10 +214,20 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_poetry_lock = (self.workspace / "poetry.lock").is_file()
+        has_uv_lock = (self.workspace / "uv.lock").is_file()
+        has_pipfile = (self.workspace / "Pipfile").is_file()
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
         if has_tests_dir and (
-            has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
+            has_pyproject
+            or has_pytest_ini
+            or has_setup_cfg
+            or has_tox_ini
+            or has_requirements
+            or has_poetry_lock
+            or has_uv_lock
+            or has_pipfile
         ):
             return [sys.executable, "-m", "pytest", "-q"]
 
@@ -257,6 +267,9 @@ class TesterAgent:
             "setup.cfg",
             "tox.ini",
             "requirements.txt",
+            "poetry.lock",
+            "uv.lock",
+            "Pipfile",
         ]
         if any((self.workspace / m).is_file() for m in python_markers):
             return [sys.executable, "-m", "pytest", "-q"]

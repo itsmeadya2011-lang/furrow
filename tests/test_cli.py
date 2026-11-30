@@ -303,6 +303,109 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_passes_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-worker-iterations", "5"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == 5
+
+
+def test_start_passes_max_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-retries", "5"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_retries == 5
+
+
+def test_start_passes_max_task_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-task-retries", "3"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_task_retries == 3
+
+
+def test_start_rejects_negative_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main, ["start", "build a thing", "--max-worker-iterations", "0"]
+    )
+    assert result.exit_code != 0
+
+
+def test_start_rejects_negative_max_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main, ["start", "build a thing", "--max-retries", "-1"]
+    )
+    assert result.exit_code != 0
+
+
+def test_start_rejects_negative_max_task_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main, ["start", "build a thing", "--max-task-retries", "-1"]
+    )
+    assert result.exit_code != 0
+
+
+def test_resume_passes_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--max-worker-iterations", "8"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == 8
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
+def test_resume_passes_max_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--max-retries", "5"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_retries == 5
+
+
+def test_resume_passes_max_task_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--max-task-retries", "3"],
+    )
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_task_retries == 3
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

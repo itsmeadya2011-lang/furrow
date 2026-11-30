@@ -53,6 +53,27 @@ def test_detect_pyproject(tmp_path):
     assert cmd is not None and "pytest" in cmd
 
 
+def test_detect_poetry_lock(tmp_path):
+    (tmp_path / "poetry.lock").write_text("# poetry lock\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_detect_uv_lock(tmp_path):
+    (tmp_path / "uv.lock").write_text("# uv lock\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_detect_pipfile(tmp_path):
+    (tmp_path / "Pipfile").write_text("[[source]]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
 def test_detect_packagejson(tmp_path):
     (tmp_path / "package.json").write_text("{}")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
@@ -119,6 +140,36 @@ def test_detect_bare_tests_dir_returns_pytest(tmp_path):
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
     assert cmd is not None
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_tests_dir_with_poetry_lock_returns_pytest(tmp_path):
+    """tests/ dir + poetry.lock returns pytest."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "poetry.lock").write_text("# poetry lock\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_tests_dir_with_uv_lock_returns_pytest(tmp_path):
+    """tests/ dir + uv.lock returns pytest."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "uv.lock").write_text("# uv lock\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_tests_dir_with_pipfile_returns_pytest(tmp_path):
+    """tests/ dir + Pipfile returns pytest."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "Pipfile").write_text("[[source]]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
     assert cmd == [sys.executable, "-m", "pytest", "-q"]
 
 
