@@ -451,14 +451,16 @@ def _state_store() -> StateStore:
 def _run_settings(max_cycles: int | None) -> Settings:
     """Settings for a run, with an optional ``max_cycles`` override.
 
-    The merged settings are *validated*: ``model_copy(update=...)`` skips the
-    pydantic validation and would happily build a ``Settings`` object with an
-    out-of-range value (a negative ``max_cycles`` for instance).  The module
-    level ``settings`` object is never modified: a new one is built instead.
+    Always returns a fresh validated copy: the module level ``settings`` object
+    is never shared across runs, so a run can never observe another run's
+    settings or accidentally mutate the global object. ``model_copy(update=...)``
+    skips pydantic validation, so :meth:`Settings.model_validate` is used
+    instead to reject out-of-range values (e.g. a negative ``max_cycles``).
     """
-    if max_cycles is None:
-        return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    merged = {**settings.model_dump()}
+    if max_cycles is not None:
+        merged["max_cycles"] = max_cycles
+    return Settings.model_validate(merged)
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
