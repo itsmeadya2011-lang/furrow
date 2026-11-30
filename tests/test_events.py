@@ -124,6 +124,54 @@ def test_dropped_count_is_zero_in_normal_case_and_counts_overflow_drops() -> Non
     assert bus.dropped_for(queue) == 15
 
 
+def test_overfill_keeps_newest_and_counts_exact_drops() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    extra = 17
+    total = MAX_QUEUE_SIZE + extra
+    events = [Event(type=EventType.LOG, message=str(i)) for i in range(total)]
+    for event in events:
+        bus.emit(event)
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    drained: list[Event] = []
+    while not queue.empty():
+        drained.append(queue.get_nowait())
+    assert len(drained) == MAX_QUEUE_SIZE
+    assert drained[-1] is events[-1]
+    assert all(drained_event is not events[0] for drained_event in drained)
+    # The number of evictions is exactly the number of events that no longer fit.
+    expected_drops = total - MAX_QUEUE_SIZE
+    assert bus.dropped_count == expected_drops
+    assert bus.dropped_for(queue) == expected_drops
+
+
+def test_freed_slot_used_without_spurious_drop() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    for i in range(MAX_QUEUE_SIZE):
+        bus.emit(Event(type=EventType.LOG, message=str(i)))
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    assert bus.dropped_count == 0
+    # One more emit evicts the oldest event to make room for the newest.
+    bus.emit(Event(type=EventType.LOG, message="newest"))
+    assert bus.dropped_count == 1
+    assert bus.dropped_for(queue) == 1
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    # Drain one event, freeing a slot.
+    queue.get_nowait()
+    assert queue.qsize() == MAX_QUEUE_SIZE - 1
+    # Emit again: the freed slot is used and no additional drop is counted.
+    again = Event(type=EventType.LOG, message="again")
+    bus.emit(again)
+    assert bus.dropped_count == 1
+    assert bus.dropped_for(queue) == 1
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    drained: list[Event] = []
+    while not queue.empty():
+        drained.append(queue.get_nowait())
+    assert drained[-1] is again
+
+
 @pytest.mark.asyncio
 async def test_emit_async_delivers_event_to_subscribers() -> None:
     bus = EventBus()

@@ -1381,6 +1381,53 @@ async def test_list_files_no_note_when_under_cap(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_list_files_subdirectory_is_workspace_relative(tmp_path):
+    """Entries listed under a subdirectory are prefixed with that subdirectory
+    so they are relative to the workspace root and can be fed back to other tools."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "nested.txt").write_text("x")
+
+    def list_files(directory):
+        return [str(p.relative_to(directory)) for p in Path(directory).rglob("*") if p.is_file()]
+
+    client = FakeLLMClient([])
+    client.list_files = list_files
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("sub")
+
+    lines = out.splitlines()
+    assert "sub/nested.txt" in lines
+
+
+@pytest.mark.asyncio
+async def test_list_files_nested_subdirectory_is_workspace_relative(tmp_path):
+    """A nested subdirectory two levels deep is prefixed correctly."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "file.txt").write_text("x")
+
+    def list_files(directory):
+        return [str(p.relative_to(directory)) for p in Path(directory).rglob("*") if p.is_file()]
+
+    client = FakeLLMClient([])
+    client.list_files = list_files
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("a")
+
+    lines = out.splitlines()
+    assert "a/b/file.txt" in lines
+
+
+@pytest.mark.asyncio
 async def test_read_file_reports_total_size(tmp_path):
     """A truncated read reports the file's total size, not just the marker."""
     from furrow.config import TaskModel

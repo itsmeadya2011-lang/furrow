@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -87,22 +86,37 @@ class EventBus:
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
         """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
-            queue.put_nowait(event)
-            return
-        # The subscriber is not draining: drop the oldest queued event so that
-        # the newest event is always delivered.
-        try:
-            queue.get_nowait()
-        except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
-            pass
-        except Exception:  # pragma: no cover - defensive, one bad subscriber
-            return
-        else:
+        # Bound the loop so a pathological queue can never spin forever. Each
+        # iteration either delivers the event or evicts a single old event, so
+        # the bound is derived from the queue capacity with a constant fallback
+        # for queues that report no maxsize.
+        maxsize = getattr(queue, "maxsize", 0) or 1
+        max_attempts = maxsize * 2 + 8
+        for _ in range(max_attempts):
+            try:
+                queue.put_nowait(event)
+                return
+            except asyncio.QueueFull:
+                pass
+            # The subscriber is not draining: evict the oldest queued event so
+            # that the newest event is always delivered.
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:  # pragma: no cover - defensive; a consumer
+                # cannot drain between the synchronous put_nowait and get_nowait
+                # (no event was evicted).
+                # A consumer freed a slot: retry the put without counting a
+                # drop because no event was evicted.
+                continue
+            except Exception:  # pragma: no cover - defensive; Queue.get_nowait
+                # only raises QueueEmpty
+                # Never let one bad subscriber break delivery to the others.
+                return
+            # An event was actually evicted to make room: count exactly one
+            # drop for that eviction, then retry the put.
             self._dropped += 1
             self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
-            queue.put_nowait(event)
+        # Bound exhausted: give up silently. emit() never blocks and never raises.
 
     async def emit_async(self, event: Event) -> None:
         """Async variant of :meth:`emit`."""

@@ -813,11 +813,24 @@ class WorkerAgent:
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
+        # Entries returned by ``client.list_files`` are relative to the listed
+        # directory, not to the workspace root. Re-prefix every entry so the
+        # reported path can be fed back into other tools (read_file, search,
+        # ...). When listing the workspace root itself the prefix is ``.``,
+        # which keeps the output byte-for-byte identical to before.
+        prefix = resolved.relative_to(base)
+        root_listing = prefix == Path(".")
         for e in entries[:MAX_LIST_ENTRIES]:
-            try:
-                rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
-            except ValueError:
-                rels.append(str(e))
+            entry = Path(e)
+            if entry.is_absolute():
+                try:
+                    rels.append(str(entry.relative_to(base)))
+                except ValueError:
+                    rels.append(str(e))
+            elif root_listing:
+                rels.append(e)
+            else:
+                rels.append(str(prefix / entry))
         text = "\n".join(rels)
         omitted = total - len(rels)
         if omitted > 0:
