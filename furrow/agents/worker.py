@@ -618,6 +618,87 @@ def is_command_denied(command: str, workspace: Path) -> bool:
     return _text_is_denied(command, workspace, depth=0)
 
 
+def get_command_denial_reason(command: str, workspace: Path) -> str | None:
+    """Return a human-readable reason why the command is denied, or None if allowed."""
+    if not command or not command.strip():
+        return None
+    return _get_denial_reason(command, workspace, depth=0)
+
+
+def _get_denial_reason(text: str, workspace: Path, depth: int) -> str | None:
+    """Check a command - or the text of a command substitution - against the policy and return reason."""
+    normalized = _normalize_command(text)
+    if not normalized:
+        return None
+
+    # Check DENIED_COMMANDS patterns
+    for denied in DENIED_COMMANDS:
+        if denied.lower() in normalized:
+            return f"Command contains denied pattern: '{denied}'"
+
+    # Check every segment
+    for segment in _split_command_segments(text):
+        reason = _get_segment_denial_reason(segment, workspace)
+        if reason:
+            return reason
+
+        # A shell invoked with ``-c`` runs its script argument
+        if depth < _MAX_SUBSTITUTION_DEPTH:
+            script = _shell_script_argument(segment)
+            if script is not None:
+                reason = _get_denial_reason(script, workspace, depth + 1)
+                if reason:
+                    return f"In shell script: {reason}"
+
+    # Check command substitutions
+    if depth < _MAX_SUBSTITUTION_DEPTH:
+        for substitution in _extract_command_substitutions(text):
+            reason = _get_denial_reason(substitution, workspace, depth + 1)
+            if reason:
+                return f"In command substitution: {reason}"
+
+    return None
+
+
+def _get_segment_denial_reason(segment: str, workspace: Path) -> str | None:
+    """Report why a single command segment violates the command policy, or None if allowed."""
+    normalized = _normalize_command(segment)
+    if not normalized:
+        return None
+
+    # DENY by PROGRAM NAME (first token)
+    program = _get_program_basename(segment)
+    if program:
+        program = program.lower()
+        if program in DENIED_PROGRAMS or program.startswith("mkfs."):
+            return f"Denied program: '{program}'"
+
+    # DENY dangerous rm/chmod (token-aware)
+    parsed = _program_and_args(segment)
+    if parsed is not None:
+        name, args = parsed
+        if name in DENIED_PROGRAMS or name.startswith("mkfs."):
+            return f"Denied program (resolved): '{name}'"
+        if name == "rm" and _is_dangerous_rm(args, workspace):
+            return "Dangerous 'rm -rf' outside workspace detected"
+        if name == "chmod" and _is_dangerous_chmod(args, workspace):
+            return "Dangerous recursive 'chmod' outside workspace detected"
+        if name == "cd" and _is_dangerous_cd(args, workspace):
+            return "Dangerous 'cd' that escapes workspace detected"
+
+    # DENY a force push
+    if _is_force_push(segment, normalized):
+        return "Git force push denied"
+
+    # DENY a redirection or a file-writing argument that escapes the workspace
+    if _redirects_outside_workspace(segment, workspace):
+        return "Redirection target escapes workspace"
+    if _writes_outside_workspace(segment, workspace):
+        return "File write argument escapes workspace"
+
+    return None
+
+
 def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     """Return the absolute path for `path` inside `workspace`, or None when it escapes."""
     base = Path(workspace).resolve()
@@ -911,6 +992,9 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            reason = get_command_denial_reason(command, self.workspace)
+            if reason:
+                return f"error: command denied - {reason}"
             return "error: command denied"
         try:
             shlex.split(command)

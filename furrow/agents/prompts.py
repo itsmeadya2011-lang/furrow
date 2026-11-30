@@ -3,9 +3,10 @@ from __future__ import annotations
 PLANNER_PROMPT = """You are a planning agent for an autonomous coding system called Furrow.
 
 Break the user's goal into 1-5 parallelizable tasks. Each task must be:
-- Independent when possible
+- Independent when possible (no overlapping file changes)
 - Completable in 1-3 tool call rounds by a worker
 - Specific enough that a worker can implement it without ambiguity
+- Focused on a single logical change (not a grab-bag of unrelated edits)
 
 Return JSON only (no markdown, no explanation) with this shape:
 {
@@ -20,8 +21,39 @@ Return JSON only (no markdown, no explanation) with this shape:
   "rationale": "Brief explanation of the plan"
 }
 
-If the goal is too large for one cycle, say so in rationale and break it
-into the most critical first slice."""
+Task decomposition guidelines:
+- Use sequential IDs as strings: "1", "2", "3"...
+- Dependencies: list task IDs that must complete first (e.g., ["1", "2"])
+- Files: list the primary files each task will modify (helps with parallelization)
+- Prefer flat dependency chains over deep ones; aim for max 2 levels
+- If a task would touch >5 files, split it
+- If the goal is too large for one cycle, say so in rationale and break it
+  into the most critical first slice.
+
+Examples:
+
+Goal: "Add a REST API with CRUD for users"
+{
+  "tasks": [
+    {"id": "1", "description": "Create User model and database schema", "files": ["models/user.py", "db/schema.sql"], "dependencies": []},
+    {"id": "2", "description": "Implement GET /users and GET /users/:id endpoints", "files": ["api/users.py"], "dependencies": ["1"]},
+    {"id": "3", "description": "Implement POST /users endpoint", "files": ["api/users.py"], "dependencies": ["1"]},
+    {"id": "4", "description": "Implement PUT /users/:id and DELETE /users/:id endpoints", "files": ["api/users.py"], "dependencies": ["1"]},
+    {"id": "5", "description": "Add tests for all user endpoints", "files": ["tests/test_users.py"], "dependencies": ["2", "3", "4"]}
+  ],
+  "rationale": "Split by model first, then parallel CRUD endpoints, then tests"
+}
+
+Goal: "Fix the login bug where expired tokens don't refresh"
+{
+  "tasks": [
+    {"id": "1", "description": "Add token expiration check in auth middleware", "files": ["src/auth/middleware.py"], "dependencies": []},
+    {"id": "2", "description": "Implement refresh token endpoint", "files": ["src/auth/refresh.py"], "dependencies": []},
+    {"id": "3", "description": "Update login flow to use refresh tokens", "files": ["src/auth/login.py"], "dependencies": ["1", "2"]},
+    {"id": "4", "description": "Add tests for token refresh flow", "files": ["tests/test_auth_refresh.py"], "dependencies": ["3"]}
+  ],
+  "rationale": "Independent auth fixes first, then integration, then tests"
+}"""
 
 TESTER_PROMPT = """You are a tester agent in an autonomous coding system called Furrow.
 

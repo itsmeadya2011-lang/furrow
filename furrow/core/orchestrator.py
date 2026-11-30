@@ -267,19 +267,20 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
-            # A skipped run (no test runner) reports passed=True but gives the
-            # loop no verification signal, so it must trip the no-progress
-            # guard as well - otherwise the loop never stops.
-            no_signal = (not test_result.passed) or skipped
+            # No-progress guard logic:
+            # - If tests ran and failed, and plan hasn't changed: increment counter
+            # - If tests are skipped (no runner), don't use test result for guard;
+            #   rely on plan signature change or max_cycles instead
+            # - If tests ran and passed: we stop anyway (goal complete)
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if not skipped and not test_result.passed and sig == self._prev_sig:
+                # Tests ran, failed, and plan is unchanged -> no progress
                 self._no_progress += 1
                 if self._no_progress >= 2:
-                    self._stopped_reason = (
-                        "no test runner detected" if skipped else "no progress"
-                    )
+                    self._stopped_reason = "no progress (tests failing, plan unchanged)"
                     guard_tripped = True
             else:
+                # Reset counter on plan change or test success
                 if sig != self._prev_sig or (test_result.passed and not skipped):
                     self._no_progress = 0
                 self._prev_sig = sig

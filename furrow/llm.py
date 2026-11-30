@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -30,6 +30,16 @@ except ImportError:  # pragma: no cover - tenacity is a declared dependency
     _TENACITY_AVAILABLE = False
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+
+@dataclass(slots=True)
+class StreamChunk:
+    """A chunk of streamed LLM response."""
+    text: str = ""
+    tool_calls: list[ToolCall] | None = None
+    stop_reason: str | None = None
+    is_final: bool = False
+    usage: Usage | None = None
 
 #: Directories that never hold first-party source and would only flood a
 #: listing: version-control internals, caches, virtualenvs, dependency
@@ -385,6 +395,198 @@ class LLMClient:
             raise ValueError(f"Unsupported provider: {provider}")
 
         return await self._retry(call)
+
+    # --- Streaming methods ---
+
+    async def stream_complete(
+        self, prompt: str, system: str = "", model: str | None = None
+    ) -> AsyncGenerator[StreamChunk, None]:
+        """Stream a completion response as chunks."""
+        model = model or self.settings.model
+        provider = self.settings.provider
+
+        if provider == Provider.ANTHROPIC:
+            async for chunk in self._stream_complete_anthropic(prompt, system, model):
+                yield chunk
+        elif provider in (Provider.OPENAI, Provider.OLLAMA):
+            client = self.openai if provider == Provider.OPENAI else self.ollama
+            async for chunk in self._stream_complete_openai(client, prompt, system, model):
+                yield chunk
+        else:
+            raise ValueError(f"Unsupported provider for streaming: {provider}")
+
+    async def stream_chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        system: str = "",
+        model: str | None = None,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        """Stream a chat response as chunks."""
+        model = model or self.settings.model
+        provider = self.settings.provider
+
+        if provider == Provider.ANTHROPIC:
+            async for chunk in self._stream_chat_anthropic(messages, tools, system, model):
+                yield chunk
+        elif provider in (Provider.OPENAI, Provider.OLLAMA):
+            client = self.openai if provider == Provider.OPENAI else self.ollama
+            async for chunk in self._stream_chat_openai_compatible(client, messages, tools, system, model):
+                yield chunk
+        else:
+            raise ValueError(f"Unsupported provider for streaming: {provider}")
+
+    async def _stream_complete_anthropic(
+        self, prompt: str, system: str, model: str
+    ) -> AsyncGenerator[StreamChunk, None]:
+        stream = await self.anthropic.messages.create(
+            model=model,
+            max_tokens=self.settings.max_tokens,
+            system=system or "You are a helpful coding assistant.",
+            messages=[{"role": "user", "content": prompt}],
+            stream=True,
+        )
+        async for event in stream:
+            if event.type == "content_block_delta":
+                if event.delta.type == "text_delta":
+                    yield StreamChunk(text=event.delta.text)
+            elif event.type == "message_stop":
+                yield StreamChunk(text="", is_final=True, stop_reason="stop")
+
+    async def _stream_complete_openai(
+        self, client: AsyncOpenAI, prompt: str, system: str, model: str
+    ) -> AsyncGenerator[StreamChunk, None]:
+        stream = await client.chat.completions.create(
+            model=model,
+            max_tokens=self.settings.max_tokens,
+            messages=[
+                {"role": "system", "content": system or "You are a helpful coding assistant."},
+                {"role": "user", "content": prompt},
+            ],
+            stream=True,
+        )
+        async for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if choices:
+                choice = choices[0]
+                delta = getattr(choice, "delta", None)
+                if delta:
+                    content = getattr(delta, "content", None)
+                    if content:
+                        yield StreamChunk(text=content)
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    yield StreamChunk(text="", is_final=True, stop_reason=finish_reason)
+
+    async def _stream_chat_anthropic(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        system: str,
+        model: str,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        request_tools = to_anthropic_tools(tools or [])
+        request_messages = to_anthropic_messages(messages)
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": self.settings.max_tokens,
+            "system": system or "You are a helpful coding assistant.",
+            "messages": request_messages,
+            "stream": True,
+        }
+        if request_tools:
+            kwargs["tools"] = request_tools
+        stream = await self.anthropic.messages.create(**kwargs)
+        tool_call_accumulator: dict[str, dict] = {}
+        async for event in stream:
+            if event.type == "content_block_start":
+                if event.content_block.type == "tool_use":
+                    tool_call_accumulator[event.content_block.id] = {
+                        "id": event.content_block.id,
+                        "name": event.content_block.name,
+                        "input": "",
+                    }
+            elif event.type == "content_block_delta":
+                if event.delta.type == "text_delta":
+                    yield StreamChunk(text=event.delta.text)
+                elif event.delta.type == "input_json_delta":
+                    tc_id = event.index
+                    # Find the tool call by index
+                    for tc_data in tool_call_accumulator.values():
+                        if tc_data.get("index") == event.index:
+                            tc_data["input"] += event.delta.partial_json
+                            break
+            elif event.type == "content_block_stop":
+                # Check if this was a tool use block
+                pass
+            elif event.type == "message_stop":
+                # Build tool calls from accumulator
+                tool_calls = []
+                for tc_data in tool_call_accumulator.values():
+                    try:
+                        args = json.loads(tc_data["input"]) if tc_data["input"] else {}
+                    except (json.JSONDecodeError, ValueError):
+                        args = {}
+                    tool_calls.append(ToolCall(id=tc_data["id"], name=tc_data["name"], arguments=args))
+                yield StreamChunk(text="", tool_calls=tool_calls if tool_calls else None, is_final=True, stop_reason="stop")
+
+    async def _stream_chat_openai_compatible(
+        self,
+        client: AsyncOpenAI,
+        messages: list[dict],
+        tools: list[dict] | None,
+        system: str,
+        model: str,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        request_messages = to_openai_messages(messages)
+        if system:
+            request_messages.insert(0, {"role": "system", "content": system})
+        request_tools = to_openai_tools(tools or [])
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": self.settings.max_tokens,
+            "messages": request_messages,
+            "stream": True,
+        }
+        if request_tools:
+            kwargs["tools"] = request_tools
+        stream = await client.chat.completions.create(**kwargs)
+        tool_call_accumulator: dict[int, dict] = {}
+        async for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if choices:
+                choice = choices[0]
+                delta = getattr(choice, "delta", None)
+                if delta:
+                    content = getattr(delta, "content", None)
+                    if content:
+                        yield StreamChunk(text=content)
+                    tool_calls_delta = getattr(delta, "tool_calls", None)
+                    if tool_calls_delta:
+                        for tc_delta in tool_calls_delta:
+                            index = getattr(tc_delta, "index", 0)
+                            if index not in tool_call_accumulator:
+                                tool_call_accumulator[index] = {"id": "", "name": "", "arguments": ""}
+                            tc_data = tool_call_accumulator[index]
+                            if tc_delta.id:
+                                tc_data["id"] = tc_delta.id
+                            fn = getattr(tc_delta, "function", None)
+                            if fn:
+                                if fn.name:
+                                    tc_data["name"] = fn.name
+                                if fn.arguments:
+                                    tc_data["arguments"] += fn.arguments
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    tool_calls = []
+                    for tc_data in tool_call_accumulator.values():
+                        try:
+                            args = json.loads(tc_data["arguments"]) if tc_data["arguments"] else {}
+                        except (json.JSONDecodeError, ValueError):
+                            args = {}
+                        if tc_data["id"] and tc_data["name"]:
+                            tool_calls.append(ToolCall(id=tc_data["id"], name=tc_data["name"], arguments=args))
+                    yield StreamChunk(text="", tool_calls=tool_calls if tool_calls else None, is_final=True, stop_reason=finish_reason)
 
     async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
         response = await self.anthropic.messages.create(

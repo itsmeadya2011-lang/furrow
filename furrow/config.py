@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,62 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_config(self) -> list[str]:
+        """Validate the configuration and return a list of warnings/errors."""
+        issues: list[str] = []
+
+        # Check API keys
+        if self.provider == Provider.ANTHROPIC:
+            if not self.anthropic_api_key and not os.getenv("ANTHROPIC_API_KEY"):
+                issues.append("ANTHROPIC_API_KEY is not set (required for anthropic provider)")
+        elif self.provider == Provider.OPENAI:
+            if not self.openai_api_key and not os.getenv("OPENAI_API_KEY"):
+                issues.append("OPENAI_API_KEY is not set (required for openai provider)")
+        elif self.provider == Provider.OLLAMA:
+            # Ollama doesn't require an API key, but check base URL
+            pass
+
+        # Validate model names are non-empty
+        if not self.model.strip():
+            issues.append("Model name cannot be empty")
+        if not self.planner_model.strip():
+            issues.append("Planner model name cannot be empty")
+        if not self.worker_model.strip():
+            issues.append("Worker model name cannot be empty")
+        if not self.tester_model.strip():
+            issues.append("Tester model name cannot be empty")
+
+        # Validate workspace exists
+        if not self.workspace.exists():
+            issues.append(f"Workspace path does not exist: {self.workspace}")
+        elif not self.workspace.is_dir():
+            issues.append(f"Workspace path is not a directory: {self.workspace}")
+
+        # Validate state file parent directory is writable
+        state_path = self.state_path()
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            issues.append(f"Cannot create state file directory: {e}")
+
+        # Validate timeouts are reasonable
+        if self.request_timeout > 3600:
+            issues.append(f"request_timeout ({self.request_timeout}s) is very high (>1 hour)")
+        if self.command_timeout > 3600:
+            issues.append(f"command_timeout ({self.command_timeout}s) is very high (>1 hour)")
+        if self.test_timeout > 7200:
+            issues.append(f"test_timeout ({self.test_timeout}s) is very high (>2 hours)")
+
+        return issues
+
+    def get_effective_api_key(self) -> str | None:
+        """Get the effective API key for the current provider."""
+        if self.provider == Provider.ANTHROPIC:
+            return self.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
+        elif self.provider == Provider.OPENAI:
+            return self.openai_api_key or os.getenv("OPENAI_API_KEY")
+        return None
 
 
 settings = Settings()

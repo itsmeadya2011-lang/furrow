@@ -214,11 +214,23 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_uv_lock = (self.workspace / "uv.lock").is_file()
+        has_poetry_lock = (self.workspace / "poetry.lock").is_file()
+        has_pdm_lock = (self.workspace / "pdm.lock").is_file()
+        has_bun_lock = (self.workspace / "bun.lockb").is_file() or (self.workspace / "bun.lock").is_file()
+        has_deno = (self.workspace / "deno.json").is_file() or (self.workspace / "deno.jsonc").is_file()
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
         if has_tests_dir and (
             has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
         ):
+            # Prefer uv/poetry/pdm if their lock files exist
+            if has_uv_lock:
+                return ["uv", "run", "pytest", "-q"]
+            if has_poetry_lock:
+                return ["poetry", "run", "pytest", "-q"]
+            if has_pdm_lock:
+                return ["pdm", "run", "pytest", "-q"]
             return [sys.executable, "-m", "pytest", "-q"]
 
         # Check for Node.js test runners
@@ -226,6 +238,8 @@ class TesterAgent:
             # Check for jest/vitest configs
             for pattern in ["jest.config.*", "vitest.config.*"]:
                 for _f in self.workspace.glob(pattern):
+                    if has_bun_lock:
+                        return ["bun", "test", "--silent"]
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():
@@ -237,6 +251,8 @@ class TesterAgent:
                     pkg_data = json.load(fh)
                 scripts = pkg_data.get("scripts", {})
                 if "test" in scripts:
+                    if has_bun_lock:
+                        return ["bun", "test", "--silent"]
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():
@@ -244,12 +260,18 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
+            # Fallback: prefer bun if available, then pnpm/yarn/npm
+            if has_bun_lock:
+                return ["bun", "test", "--silent"]
             if (self.workspace / "pnpm-lock.yaml").is_file():
                 return ["pnpm", "test", "--silent"]
             if (self.workspace / "yarn.lock").is_file():
                 return ["yarn", "test", "--silent"]
             return ["npm", "test", "--silent"]
+
+        # Check for Deno
+        if has_deno:
+            return ["deno", "test", "--quiet"]
 
         python_markers = [
             "pyproject.toml",
@@ -259,6 +281,13 @@ class TesterAgent:
             "requirements.txt",
         ]
         if any((self.workspace / m).is_file() for m in python_markers):
+            # Prefer uv/poetry/pdm if their lock files exist
+            if has_uv_lock:
+                return ["uv", "run", "pytest", "-q"]
+            if has_poetry_lock:
+                return ["poetry", "run", "pytest", "-q"]
+            if has_pdm_lock:
+                return ["pdm", "run", "pytest", "-q"]
             return [sys.executable, "-m", "pytest", "-q"]
 
         # A bare tests/ directory with no other language markers -> pytest
@@ -266,6 +295,12 @@ class TesterAgent:
             has_cargo = (self.workspace / "Cargo.toml").is_file()
             has_go_mod = (self.workspace / "go.mod").is_file()
             if not has_package and not has_cargo and not has_go_mod:
+                if has_uv_lock:
+                    return ["uv", "run", "pytest", "-q"]
+                if has_poetry_lock:
+                    return ["poetry", "run", "pytest", "-q"]
+                if has_pdm_lock:
+                    return ["pdm", "run", "pytest", "-q"]
                 return [sys.executable, "-m", "pytest", "-q"]
 
         if (self.workspace / "Cargo.toml").is_file():
