@@ -3,6 +3,7 @@
 Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
+    furrow history         show the cycle history of the persisted run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
 """
@@ -269,6 +270,53 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True)
+
+
+def _print_history(state: RunState) -> None:
+    """Print the cycle history of a persisted run state."""
+    click.echo("Furrow run history")
+    click.echo(f"  Original goal: {state.original_goal}")
+    click.echo(f"  Cycles:        {state.cycles}")
+    click.echo(f"  Updated:       {state.updated_at}")
+    if state.history:
+        click.echo()
+        click.echo("Cycles:")
+        for entry in state.history:
+            if entry.tests_passed is True:
+                status = "passed"
+            elif entry.tests_passed is False:
+                status = "failed"
+            else:
+                status = "skipped"
+            click.echo(f"  Cycle {entry.cycle}: [{status}] {entry.test_summary or '(no test summary)'}")
+            click.echo(f"    Goal:   {entry.goal[:120]}{'…' if len(entry.goal) > 120 else ''}")
+            click.echo(f"    Time:   {entry.timestamp}")
+            if entry.usage.calls > 0:
+                click.echo(
+                    f"    Usage:  {entry.usage.calls} calls, "
+                    f"{entry.usage.total_tokens} tokens, ${entry.usage.cost_usd:.6f}"
+                )
+    else:
+        click.echo()
+        click.echo("  (no cycle history recorded)")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def history(workspace: Path | None) -> None:
+    """Show the cycle history of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    _print_history(state)
 
 
 @main.command()
