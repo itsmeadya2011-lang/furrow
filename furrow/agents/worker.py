@@ -78,7 +78,12 @@ _HOME_VAR_RE = re.compile(
 
 # The target of a redirection: ">> file", ">| file" (clobber override) or
 # "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
+# The target may be double- or single-quoted, in which case it may contain
+# spaces (``> "my file.txt"``); the quoted alternatives are tried first so a
+# quoted target is captured whole instead of stopping at the first space.
+_REDIRECT_RE = re.compile(
+    r"(?:>>|>\|?)\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&<>]+))"
+)
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
@@ -91,6 +96,18 @@ _WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
 _SHELL_PROGRAMS = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
+
+# Code interpreters that run an arbitrary inline script passed to ``-c``,
+# ``-e`` or ``--eval``. The script is not a separate shell segment either, so
+# it is inspected recursively just like a ``shell -c`` script.
+_CODE_PROGRAMS = frozenset({"node", "perl", "php", "python", "python3", "ruby"})
+
+# An inline script argument that is nothing but a single shell expansion
+# (``$VAR``, ``${VAR}``, ``$(...)`` or a backtick substitution) cannot be
+# resolved statically, so the real script is unknown and must be denied.
+_UNRESOLVED_SCRIPT_RE = re.compile(
+    r"^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(.+\)|`.+`)$", re.DOTALL
+)
 
 # Regex for a leading variable assignment such as ``FOO=1`` or ``PATH=/bin``.
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -227,14 +244,12 @@ def _short_cluster_has(token: str, letters: str) -> bool:
 
 
 def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+    """Report whether an ``rm`` invocation targets anything outside the workspace.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    Any target is denied if it contains a shell expansion (``$`` or a backtick)
+    or resolves outside of the workspace, regardless of the flags used.
+    Deletion of in-workspace targets stays allowed.
     """
-    recursive = False
-    force = False
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -244,27 +259,14 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
         targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
+    for target in targets:
+        if "$" in target or "`" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
     return False
 
 
@@ -327,28 +329,38 @@ def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
     return not _target_inside_workspace(resolved, workspace)
 
 
-def _shell_script_argument(segment: str) -> str | None:
-    """Return the script of a ``shell -c <script>`` segment, or ``None``.
+def _interpreter_script(segment: str) -> tuple[str, bool] | None:
+    """Return ``(script, is_code)`` for an interpreter ``-c``/``-e`` segment.
 
-    A shell invoked with ``-c`` runs the next argument as a command. That text
-    is not a separate shell segment, so it has to be inspected recursively with
-    the same rules as the command itself. Both ``-c script`` and a combined
-    short cluster such as ``-lc script`` are recognised; a trailing ``-c`` with
-    no script yields an empty string (nothing runs).
+    A shell invoked with ``-c`` runs the next argument as a command; a code
+    interpreter (``python``, ``node``, ``perl``, ...) runs its inline script
+    passed via ``-c``, ``-e`` or ``--eval``. That text is not a separate shell
+    segment, so it has to be inspected recursively with the same rules as the
+    command itself. For shells a combined short cluster such as ``-lc script``
+    is recognised; a trailing flag with no script yields an empty string
+    (nothing runs). The second element of the tuple is ``True`` for a code
+    interpreter, whose script is additionally rejected when it cannot be
+    resolved statically (see ``_UNRESOLVED_SCRIPT_RE``).
     """
     parsed = _program_and_args(segment)
     if parsed is None:
         return None
     name, args = parsed
-    if name not in _SHELL_PROGRAMS:
+    if name in _SHELL_PROGRAMS:
+        flags: tuple[str, ...] = ("-c",)
+        is_code = False
+    elif name in _CODE_PROGRAMS:
+        flags = ("-c", "-e", "--eval")
+        is_code = True
+    else:
         return None
     for index, token in enumerate(args):
         if token == "--":
             break
-        if token == "-c":
-            return args[index + 1] if index + 1 < len(args) else ""
-        if _is_short_flag_cluster(token) and "c" in token[1:]:
-            return args[index + 1] if index + 1 < len(args) else ""
+        if token in flags:
+            return (args[index + 1] if index + 1 < len(args) else ""), is_code
+        if not is_code and _is_short_flag_cluster(token) and "c" in token[1:]:
+            return (args[index + 1] if index + 1 < len(args) else ""), is_code
     return None
 
 
@@ -442,7 +454,10 @@ def _target_inside_workspace(target: str, workspace: Path) -> bool:
 def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment redirects output outside of the workspace."""
     for match in _REDIRECT_RE.finditer(segment):
-        target = match.group(1).strip().strip("\"'")
+        # The target is captured by one of three alternatives: a double-quoted
+        # string, a single-quoted string or a bare run of non-space characters.
+        target = next((group for group in match.groups() if group is not None), "")
+        target = target.strip().strip("\"'")
         if not target:
             continue
         # /dev/null, /dev/stdout and /dev/stderr discard output rather than
@@ -459,7 +474,13 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 
 
 # Programs that write to path arguments rather than via shell redirections.
-_WRITE_PATH_PROGRAMS = frozenset({"tee"})
+# ``tee`` writes to every path argument; ``cp``/``mv``/``install``/``rsync``
+# write to their final (destination) argument only.
+_WRITE_PATH_PROGRAMS = frozenset({"cp", "install", "mv", "rsync", "tee"})
+
+# Programs whose target may be remote (``host:path``); a remote target is
+# always denied because it escapes the workspace.
+_REMOTE_WRITE_PROGRAMS = frozenset({"rsync", "scp"})
 
 
 def _git_subcommand(args: list[str]) -> str | None:
@@ -513,24 +534,48 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     return any(a.startswith("+") or ":+" in a for a in push_args)
 
 
+def _has_remote_target(args: list[str]) -> bool:
+    """Report whether any argument uses ``host:path`` remote syntax."""
+    for token in args:
+        if token.startswith("-"):
+            continue
+        if ":" in token:
+            return True
+    return False
+
+
+def _write_path_arguments(name: str, args: list[str]) -> list[str]:
+    """Return the path arguments a file-writing program writes to.
+
+    ``tee`` writes to every non-option argument; ``cp``/``mv``/``install`` and
+    ``rsync`` write to their last non-option argument (the destination), so the
+    source arguments are not treated as write targets.
+    """
+    positional = [token for token in args if not token.startswith("-")]
+    if name == "tee":
+        return positional
+    return positional[-1:] if positional else []
+
+
 def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment writes to a path argument outside the workspace.
 
     This catches programs that write files through arguments rather than shell
-    redirections (e.g. ``tee``). Non-option tokens are treated as path
-    arguments; a path outside the workspace or one that still contains a shell
-    expansion (``$`` or a backtick) is denied. A program with no path argument
-    is allowed.
+    redirections (``tee``, ``cp``, ``mv``, ``install``, ``rsync``). A program
+    with a remote target (``host:path``, e.g. ``scp``/``rsync``) is always
+    denied. Otherwise the destination argument is resolved: a path outside the
+    workspace or one that still contains a shell expansion (``$`` or a
+    backtick) is denied. A program with no path argument is allowed.
     """
     parsed = _program_and_args(segment)
     if parsed is None:
         return False
     name, args = parsed
+    if name in _REMOTE_WRITE_PROGRAMS and _has_remote_target(args):
+        return True
     if name not in _WRITE_PATH_PROGRAMS:
         return False
-    for token in args:
-        if token.startswith("-"):
-            continue
+    for token in _write_path_arguments(name, args):
         target = token.strip().strip("\"'")
         if not target:
             continue
@@ -597,12 +642,19 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
     for segment in _split_command_segments(text):
         if _is_dangerous_segment(segment, workspace):
             return True
-        # A shell invoked with ``-c`` runs its script argument, which is not a
-        # separate segment: inspect it recursively with the same rules.
+        # A shell or code interpreter invoked with ``-c``/``-e`` runs its
+        # script argument, which is not a separate segment: inspect it
+        # recursively with the same rules. A code-interpreter script that is
+        # nothing but an unexpanded shell expansion cannot be resolved, so it
+        # is denied outright.
         if depth < _MAX_SUBSTITUTION_DEPTH:
-            script = _shell_script_argument(segment)
-            if script is not None and _text_is_denied(script, workspace, depth + 1):
-                return True
+            interpreter = _interpreter_script(segment)
+            if interpreter is not None:
+                script, is_code = interpreter
+                if is_code and _UNRESOLVED_SCRIPT_RE.match(script.strip()):
+                    return True
+                if _text_is_denied(script, workspace, depth + 1):
+                    return True
     # The shell runs the substituted text, so it is checked as well.
     if depth < _MAX_SUBSTITUTION_DEPTH:
         for substitution in _extract_command_substitutions(text):
@@ -737,6 +789,24 @@ class WorkerAgent:
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
             return await self._write_file(str(args.get("path", "")), content)
+        if name == "edit_file":
+            if "path" not in args:
+                return "error: missing path"
+            if "old_string" not in args:
+                return "error: missing old_string"
+            if "new_string" not in args:
+                return "error: missing new_string"
+            path = str(args["path"])
+            old_string = args["old_string"]
+            new_string = args["new_string"]
+            replace_all = args.get("replace_all", False)
+            if not isinstance(old_string, str):
+                return "error: invalid old_string (expected a string)"
+            if not isinstance(new_string, str):
+                return "error: invalid new_string (expected a string)"
+            if not isinstance(replace_all, bool):
+                return "error: invalid replace_all (expected a boolean)"
+            return await self._edit_file(path, old_string, new_string, replace_all)
         if name == "list_files":
             return await self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
@@ -903,6 +973,47 @@ class WorkerAgent:
         self.files_changed.add(rel)
         return f"deleted {path}"
 
+    async def _edit_file(
+        self, path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> str:
+        # Validate arguments
+        if not isinstance(old_string, str):
+            return "error: invalid old_string (expected a string)"
+        if not isinstance(new_string, str):
+            return "error: invalid new_string (expected a string)"
+        if not isinstance(replace_all, bool):
+            return "error: invalid replace_all (expected a boolean)"
+        if old_string == "":
+            return "error: old_string must not be empty"
+
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+
+        count = content.count(old_string)
+        if count == 0:
+            return "error: old_string not found in file"
+        if count > 1 and not replace_all:
+            msg = (
+                "error: old_string appears {count} times; "
+                "set replace_all=true to replace all occurrences"
+            )
+            return msg.format(count=count)
+
+        new_content = content.replace(old_string, new_string)
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path} ({count} replacement{'s' if count != 1 else ''})"
+
     async def _run_command(self, command: str) -> str:
         if not command.strip():
             return "error: empty command"
@@ -957,7 +1068,10 @@ class WorkerAgent:
         combined = out + "\n[stderr]\n" + err if err.strip() else out
         cap = 20000
         if len(combined) > cap:
-            combined = "[... output truncated ...]\n" + combined[-cap:]
+            marker = "\n... [output truncated] ...\n"
+            head_size = cap // 3
+            tail_size = cap - head_size - len(marker)
+            combined = combined[:head_size] + marker + combined[-tail_size:]
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
         return combined

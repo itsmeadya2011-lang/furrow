@@ -190,7 +190,12 @@ def main() -> None:
 @main.command()
 @click.argument("goal", required=False)
 @click.option("--model", default=None, help="Override the LLM model.")
-@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option(
+    "--max-cycles",
+    type=click.IntRange(min=0, max=1000),
+    default=None,
+    help=MAX_CYCLES_HELP,
+)
 @click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
@@ -226,7 +231,11 @@ def status(workspace: Path | None) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
+    try:
+        state = store.load()
+    except Exception as exc:
+        click.secho(f"Furrow could not read state: {exc}", fg="red")
+        sys.exit(1)
     if state is None:
         click.echo("No furrow run state found.")
         return
@@ -245,7 +254,11 @@ def reset(workspace: Path | None) -> None:
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     if store.exists():
-        store.clear()
+        try:
+            store.clear()
+        except Exception as exc:
+            click.secho(f"Furrow could not clear state: {exc}", fg="red")
+            sys.exit(1)
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
@@ -258,7 +271,12 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
-@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option(
+    "--max-cycles",
+    type=click.IntRange(min=0, max=1000),
+    default=None,
+    help=MAX_CYCLES_HELP,
+)
 def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""
     run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
@@ -281,7 +299,8 @@ def web(host: str, port: int) -> None:
     try:
         run(host=host, port=port)
     except KeyboardInterrupt:
-        raise
+        click.echo("Furrow web stopped by user.")
+        sys.exit(0)
     except SystemExit as exc:
         message = str(exc.code) if exc.code is not None else "the server could not start"
         click.secho(f"Furrow failed: {message}", fg="red")

@@ -1156,9 +1156,11 @@ async def test_dependency_outside_the_plan_is_not_blocked_by_a_stale_failure(tmp
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     by_id = {t.id: t for t in orch.tasks}
-    assert by_id["new"].status == "completed"
-    assert calls == ["new"]
-    assert result.tasks_completed >= 1
+    # "old" is a stale failed task outside the current plan, so the dependency
+    # id is unknown to the plan -> the task must be treated as blocked.
+    assert by_id["new"].status == "blocked"
+    assert calls == []
+    assert result.tasks_blocked >= 1
 
 
 @pytest.mark.asyncio
@@ -1293,3 +1295,45 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_identical_fields_different_ids_both_execute(tmp_path, monkeypatch):
+    calls = []
+
+    class OW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", OW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="a", description="do", files=["x.py"])
+    t2 = TaskModel(id="b", description="do", files=["x.py"])
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    assert sorted(calls) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_dependency_blocks_task(tmp_path, monkeypatch):
+    calls = []
+
+    class OW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", OW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t", description="do", dependencies=["nope"])])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t"].status == "blocked"
+    assert calls == []

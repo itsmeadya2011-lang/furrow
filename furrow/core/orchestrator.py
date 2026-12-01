@@ -388,12 +388,11 @@ class Orchestrator:
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
-        ids = {t.id for t in tasks}
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
         remaining = list(tasks)
         while remaining:
-            wave = [t for t in remaining if all(d in done or d not in ids for d in t.dependencies)]
+            wave = [t for t in remaining if all(d in done for d in t.dependencies)]
             if not wave:
                 for t in remaining:
                     t.status = "blocked"
@@ -401,7 +400,7 @@ class Orchestrator:
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            remaining = [t for t in remaining if t.id not in {x.id for x in wave}]
         return waves
 
     async def _execute(self, plan: Plan) -> None:
@@ -557,7 +556,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

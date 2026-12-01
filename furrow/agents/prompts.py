@@ -44,7 +44,11 @@ WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system
 You implement the assigned task by reading, writing, searching, deleting, and
 running code in the workspace using the available tools. Make minimal,
 targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+tool calls.
+
+Prefer `edit_file` with a minimal unique snippet over rewriting whole files.
+Read a file before editing it. Make the smallest change that satisfies the
+task. Verify with `run_command`/tests when possible."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -69,6 +73,25 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": (
+            "replace a specific string in a file with a new string. "
+            "Read the file first to get the exact content. "
+            "Use a minimal unique snippet for old_string. "
+            "Set replace_all=true to replace all occurrences."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"},
+                "replace_all": {"type": "boolean", "default": False},
+            },
+            "required": ["path", "old_string", "new_string"],
         },
     },
     {

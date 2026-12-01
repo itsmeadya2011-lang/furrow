@@ -600,11 +600,18 @@ async def api_status() -> dict[str, Any]:
     """Status of the run that is currently active."""
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
+    status_unavailable = False
+    try:
+        status = orchestrator.status() if orchestrator is not None else None
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.error("Could not read orchestrator status: %s", exc)
+        status = None
+        status_unavailable = True
     return {
         "running": bool(_CURRENT.get("running")),
-        "status": orchestrator.status() if orchestrator is not None else None,
+        "status": status,
         "result": result.model_dump(mode="json") if result is not None else None,
-        "error": _CURRENT.get("error"),
+        "error": "status unavailable" if status_unavailable else _CURRENT.get("error"),
     }
 
 
@@ -693,16 +700,24 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except ValueError:
             await _send_error(websocket, "expected a JSON object with a goal")
             return
-        goal = request.goal.strip()
-        resume = request.resume
-        if not goal and not resume:
-            await _send_error(websocket, "goal is required")
-            return
         if _CURRENT.get("running"):
             # A run is already in flight: refuse to start a second one instead
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
             return
+        goal = request.goal.strip()
+        resume = request.resume
+        if not goal and not resume:
+            await _send_error(websocket, "goal is required")
+            return
+        if not goal and resume:
+            # Mirror ``POST /api/start``: resume with no goal falls back to the
+            # persisted original goal, and is rejected when none is stored.
+            state = _state_store().load()
+            goal = state.original_goal if state is not None else ""
+            if not goal:
+                await _send_error(websocket, "no goal to resume")
+                return
         try:
             orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
         except ValidationError as validation_error:
@@ -722,16 +737,58 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "error": None,
             }
         )
-        while True:
-            if run_task.done() and queue.empty():
-                break
+
+        disconnected = asyncio.Event()
+
+        async def _watch_client() -> None:
+            """Read from the socket until the client goes away.
+
+            A silent disconnect (no FIN) would leave ``receive_json()`` blocked
+            forever, so each receive is bounded by a short timeout and the loop
+            simply retries until the socket reports a disconnect.
+            """
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
-            except asyncio.TimeoutError:
-                continue
-            await websocket.send_json(event.to_dict())
+                while True:
+                    try:
+                        await asyncio.wait_for(
+                            websocket.receive_json(), timeout=1.0
+                        )
+                    except asyncio.TimeoutError:
+                        continue
+                    except (WebSocketDisconnect, RuntimeError):
+                        return
+            except asyncio.CancelledError:
+                raise
+            finally:
+                disconnected.set()
+
+        watcher = asyncio.create_task(_watch_client())
+        try:
+            while not disconnected.is_set():
+                if run_task.done() and queue.empty():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
+                except asyncio.TimeoutError:
+                    continue
+                await websocket.send_json(event.to_dict())
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+
+        if run_task is not None and not run_task.done():
+            # The client went away (silently or otherwise): stop the run so it
+            # does not keep going after the socket is dead.
+            _cancel_run(run_task)
+
         if run_task is None:  # pragma: no cover - defensive
             return
+        # Wait for a cancelled run to finish so its state is finalised before we
+        # report the outcome.
+        if not run_task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await run_task
         # The run is over: clear the flag right away instead of waiting for the
         # done-callback to be processed.
         _clear_running_flag(run_task)

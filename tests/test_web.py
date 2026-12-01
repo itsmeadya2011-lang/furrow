@@ -319,6 +319,29 @@ def test_api_status_reports_run_error(client: TestClient) -> None:
     server._reset_registry()
 
 
+def test_api_status_returns_200_when_status_raises(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``/api/status`` stays available when ``orchestrator.status()`` raises."""
+
+    class BoomOrchestrator:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def status(self) -> dict[str, Any]:
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(server, "Orchestrator", BoomOrchestrator)
+    client.post("/api/start", json={"goal": "build it"})
+
+    response = client.get("/api/status")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] is None
+    assert body["error"] == "status unavailable"
+
+
 def test_websocket_streams_events(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -423,6 +446,51 @@ def test_websocket_applies_a_valid_max_cycles_override(
     assert fake_orchestrator.instances, "the run must have started"
     run_settings = fake_orchestrator.init_kwargs["settings"]
     assert run_settings.max_cycles == 2
+
+
+def test_websocket_resume_with_empty_goal_and_no_state_is_rejected(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Resuming with an empty goal and no persisted goal is rejected."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "", "resume": True})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "no goal to resume" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_resume_with_empty_goal_uses_persisted_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Resuming with an empty goal falls back to the persisted original goal."""
+    server._state_store().save(
+        RunState(goal="persisted it", original_goal="persisted it", cycles=1)
+    )
+
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "", "resume": True})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    kwargs = fake_orchestrator.init_kwargs
+    assert kwargs["goal"] == "persisted it"
+    assert kwargs["resume"] is True
 
 
 def test_api_status_reports_not_running_after_run(

@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,234 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_rm_outside_workspace_denied_any_flags(tmp_path, tmp_path_factory, monkeypatch):
+    """Any ``rm`` target that resolves outside the workspace is denied.
+
+    The flags are irrelevant now: a plain ``rm /etc/passwd`` (no ``-rf``) is
+    denied just like ``rm -rf /``. Deleting an in-workspace target stays
+    allowed. HOME points outside the workspace so ``~``/``$HOME`` targets are
+    genuinely outside.
+    """
+    fake_home = tmp_path_factory.mktemp("fake_home")
+    assert not fake_home.is_relative_to(tmp_path)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    denied_commands = [
+        "rm /etc/passwd",
+        "rm -r /etc",
+        "rm ../outside",
+        "rm ~/x",
+        'rm "$HOME/x"',
+    ]
+    allowed_commands = [
+        "rm build",
+        "rm -rf build",
+        # no target at all: nothing is deleted
+        "rm -rf --",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_code_interpreter_inline_script_inspected(tmp_path):
+    """Inline scripts of code interpreters are inspected recursively.
+
+    ``python``/``node``/``perl`` ... run their ``-c``/``-e``/``--eval`` script
+    as code, so a dangerous script is denied just like ``bash -c '...'``. A
+    script argument that is only an unexpanded expansion (``-c "$CODE"``)
+    cannot be resolved statically and is denied; ordinary scripts stay allowed.
+    """
+    denied_commands = [
+        "python -c 'rm -rf /'",
+        "python3 -c 'dd if=/dev/zero of=/dev/sda'",
+        "node -e 'fdisk /dev/sda'",
+        'python -c "$CODE"',
+    ]
+    allowed_commands = [
+        "python -c 'print(1)'",
+        "node -e 'console.log(1)'",
+        "perl -e 'print $x'",
+        "ruby -e 'puts 1'",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_file_writer_destination_outside_workspace(tmp_path):
+    """Writers (``cp``/``mv``/``install``/``rsync``) are denied when the target escapes.
+
+    Only the destination (last non-option argument) is treated as the write
+    target, so a source outside the workspace does not trigger a denial.
+    ``scp``/``rsync`` with a remote ``host:path`` target are always denied.
+    """
+    denied_commands = [
+        "cp a.txt /etc/passwd",
+        "mv a.txt ../outside",
+        "install a.txt /etc/x",
+        "rsync -a src/ host:/dest",
+        "scp a.txt host:/x",
+    ]
+    allowed_commands = [
+        # source outside the workspace, destination inside: allowed
+        "cp /etc/passwd a.txt",
+        "rsync -a src/ dest/",
+        "scp a.txt b.txt",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_quoted_redirection_target_with_spaces(tmp_path):
+    """A quoted redirection target may contain spaces and is resolved whole.
+
+    ``> "my file.txt"`` stays inside the workspace and is allowed, while a
+    quoted target that escapes the workspace is still denied.
+    """
+    allowed_commands = [
+        'echo hi > "my file.txt"',
+        "echo hi > 'my file.txt'",
+    ]
+    denied_commands = [
+        'echo hi > "/etc/passwd"',
+        'echo hi > "../../etc/passwd"',
+    ]
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replaces_unique_string(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "test.txt").write_text("hello world\nhello again\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._edit_file("test.txt", "hello world", "goodbye world")
+    assert "edited test.txt (1 replacement)" in out
+    assert (tmp_path / "test.txt").read_text() == "goodbye world\nhello again\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_errors_when_old_string_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "test.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._edit_file("test.txt", "not present", "replacement")
+    assert out == "error: old_string not found in file"
+    assert (tmp_path / "test.txt").read_text() == "hello world\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_errors_when_old_string_not_unique(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "test.txt").write_text("hello world\nhello again\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._edit_file("test.txt", "hello", "hi")
+    expected = "error: old_string appears 2 times; set replace_all=true to replace all occurrences"
+    assert out == expected
+    assert (tmp_path / "test.txt").read_text() == "hello world\nhello again\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replace_all_replaces_multiple(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "test.txt").write_text("hello world\nhello again\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._edit_file("test.txt", "hello", "hi", replace_all=True)
+    assert "edited test.txt (2 replacements)" in out
+    assert (tmp_path / "test.txt").read_text() == "hi world\nhi again\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_validates_arguments(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # missing path
+    tc = ToolCall(id="t1", name="edit_file", arguments={"old_string": "a", "new_string": "b"})
+    out = await agent._execute_tool(tc)
+    assert out == "error: missing path"
+
+    # missing old_string
+    tc = ToolCall(id="t1", name="edit_file", arguments={"path": "x", "new_string": "b"})
+    out = await agent._execute_tool(tc)
+    assert out == "error: missing old_string"
+
+    # missing new_string
+    tc = ToolCall(id="t1", name="edit_file", arguments={"path": "x", "old_string": "a"})
+    out = await agent._execute_tool(tc)
+    assert out == "error: missing new_string"
+
+    # invalid old_string type
+    args = {"path": "x", "old_string": 123, "new_string": "b"}
+    tc = ToolCall(id="t1", name="edit_file", arguments=args)
+    out = await agent._execute_tool(tc)
+    assert out == "error: invalid old_string (expected a string)"
+
+    # invalid new_string type
+    args = {"path": "x", "old_string": "a", "new_string": 123}
+    tc = ToolCall(id="t1", name="edit_file", arguments=args)
+    out = await agent._execute_tool(tc)
+    assert out == "error: invalid new_string (expected a string)"
+
+    # invalid replace_all type
+    args = {"path": "x", "old_string": "a", "new_string": "b", "replace_all": "yes"}
+    tc = ToolCall(id="t1", name="edit_file", arguments=args)
+    out = await agent._execute_tool(tc)
+    assert out == "error: invalid replace_all (expected a boolean)"
+
+    # empty old_string
+    args = {"path": "x", "old_string": "", "new_string": "b"}
+    tc = ToolCall(id="t1", name="edit_file", arguments=args)
+    out = await agent._execute_tool(tc)
+    assert out == "error: old_string must not be empty"
+
+
+@pytest.mark.asyncio
+async def test_run_command_truncation_keeps_head_and_tail(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # Create output longer than cap (20000)
+    head_marker = "HEAD_START"
+    tail_marker = "TAIL_END"
+    middle = "x" * 25000
+    command = f'echo "{head_marker}{middle}{tail_marker}"'
+
+    out = await agent._run_command(command)
+
+    # Should contain truncation marker
+    assert "... [output truncated] ..." in out
+    # Should contain head portion
+    assert head_marker in out
+    # Should contain tail portion
+    assert tail_marker in out
+    # Total length should be within cap (approximately)
+    assert len(out) <= 21000  # some slack for exit status marker

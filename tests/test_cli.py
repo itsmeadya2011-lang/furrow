@@ -746,6 +746,43 @@ def test_start_releases_the_llm_client_when_the_run_raises(
     assert releasing_orchestrator.instances[0].client.closed is True
 
 
+def test_status_handles_corrupt_state(runner, tmp_path, monkeypatch) -> None:
+    class BrokenStore:
+        def __init__(self, path: Any) -> None:
+            self.path = path
+
+        def exists(self) -> bool:
+            return True
+
+        def load(self) -> Any:
+            raise ValueError("bad state")
+
+    monkeypatch.setattr("furrow.cli.main.StateStore", BrokenStore)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Furrow could not read state" in result.output
+
+
+def test_web_keyboard_interrupt_exits_0(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_kb(*args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr("furrow.web.server.run", raise_kb)
+
+    result = runner.invoke(main, ["web"])
+
+    assert result.exit_code == 0
+    assert "Furrow web stopped by user." in result.output
+
+
+def test_start_max_cycles_above_bound_rejected(runner, fake_orchestrator) -> None:
+    result = runner.invoke(main, ["start", "build a thing", "--max-cycles", "1001"])
+
+    assert result.exit_code != 0
+
+
 def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> None:
     """The status command surfaces the last test summary persisted in the state."""
     state = RunState(
