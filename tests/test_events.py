@@ -132,3 +132,24 @@ async def test_emit_async_delivers_event_to_subscribers() -> None:
     await bus.emit_async(event)
     got = await queue.get()
     assert got is event
+
+
+def test_dropped_count_small_queue() -> None:
+    import furrow.core.events as events_mod
+
+    original = events_mod.MAX_QUEUE_SIZE
+    events_mod.MAX_QUEUE_SIZE = 3
+    try:
+        bus = EventBus()
+        queue = bus.subscribe()
+        assert queue.maxsize == 3
+        for i in range(3):
+            bus.emit(Event(type=EventType.LOG, message=str(i)))
+        assert bus.dropped_count == 0
+        for _ in range(4):
+            bus.emit(Event(type=EventType.LOG, message="flood"))
+        assert bus.dropped_count == 4
+        assert bus.dropped_for(queue) == 4
+        assert queue.qsize() <= queue.maxsize
+    finally:
+        events_mod.MAX_QUEUE_SIZE = original

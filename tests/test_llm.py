@@ -132,6 +132,43 @@ def test_to_anthropic_messages_user_tool_result():
     ]
 
 
+def test_to_anthropic_messages_tool_use_missing_id_does_not_raise():
+    """A ``tool_use`` block missing ``id`` degrades to an empty text block."""
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "name": "write_file", "input": {"path": "a.txt"}}
+            ],
+        }
+    ]
+    result = to_anthropic_messages(messages)
+    assert result == [{"role": "assistant", "content": [{"type": "text", "text": ""}]}]
+
+
+def test_to_anthropic_messages_tool_use_missing_name_does_not_raise():
+    """A ``tool_use`` block missing ``name`` degrades to an empty text block."""
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "input": {"path": "a.txt"}}
+            ],
+        }
+    ]
+    result = to_anthropic_messages(messages)
+    assert result == [{"role": "assistant", "content": [{"type": "text", "text": ""}]}]
+
+
+def test_to_anthropic_messages_tool_result_missing_id_does_not_raise():
+    """A ``tool_result`` block missing ``tool_use_id`` degrades to an empty text block."""
+    messages = [
+        {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}
+    ]
+    result = to_anthropic_messages(messages)
+    assert result == [{"role": "user", "content": [{"type": "text", "text": ""}]}]
+
+
 def test_to_openai_messages_plain_user_text():
     messages = [{"role": "user", "content": "hello world"}]
     assert to_openai_messages(messages) == [{"role": "user", "content": "hello world"}]

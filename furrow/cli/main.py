@@ -273,7 +273,12 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
 
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
-@click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
+@click.option(
+    "--port",
+    type=click.IntRange(min=1, max=65535),
+    default=8000,
+    help="Port to bind the web server to (1-65535).",
+)
 def web(host: str, port: int) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run

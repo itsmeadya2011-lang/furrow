@@ -244,6 +244,19 @@ def test_web_reports_friendly_error_on_system_exit(
     assert "Furrow failed:" in result.output
 
 
+def test_web_rejects_port_out_of_range(runner: CliRunner) -> None:
+    """Invalid port values (0, 70000) are rejected by Click validation."""
+    result = runner.invoke(main, ["web", "--port", "0"])
+    assert result.exit_code != 0
+    assert "port" in result.output.lower()
+    assert "1-65535" in result.output or "range" in result.output.lower()
+
+    result = runner.invoke(main, ["web", "--port", "70000"])
+    assert result.exit_code != 0
+    assert "port" in result.output.lower()
+    assert "1-65535" in result.output or "range" in result.output.lower()
+
+
 def test_start_exits_1_on_failed_run(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

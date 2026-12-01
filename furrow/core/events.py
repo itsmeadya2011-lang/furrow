@@ -87,9 +87,16 @@ class EventBus:
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
         """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        try:
             queue.put_nowait(event)
             return
+        except Exception:  # pragma: no cover - defensive
+            pass
+        # The initial put failed: the event could not be enqueued on the first
+        # attempt, so it counts as dropped regardless of whether the subsequent
+        # oldest-drop succeeds.
+        self._dropped += 1
+        self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
         # The subscriber is not draining: drop the oldest queued event so that
         # the newest event is always delivered.
         try:
@@ -98,9 +105,6 @@ class EventBus:
             pass
         except Exception:  # pragma: no cover - defensive, one bad subscriber
             return
-        else:
-            self._dropped += 1
-            self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 

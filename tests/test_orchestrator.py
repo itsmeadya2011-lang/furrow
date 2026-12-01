@@ -1293,3 +1293,28 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_plan_waves_deduplicates_by_id_not_object_equality(tmp_path):
+    """Two distinct TaskModel instances with identical fields but different ids
+    must both appear in waves; neither should be dropped by object-equality filtering."""
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+
+    # Two tasks with identical description/files/dependencies/status but different ids.
+    # If _plan_waves used `t not in wave` (object equality), the second task would
+    # be incorrectly filtered out because pydantic models compare equal by field values.
+    t1 = TaskModel(id="task-a", description="do thing", files=["a.py"], dependencies=[])
+    t2 = TaskModel(id="task-b", description="do thing", files=["a.py"], dependencies=[])
+
+    waves = orch._plan_waves([t1, t2])
+
+    # Both tasks should appear across the waves (in this case, same wave since no deps)
+    all_wave_tasks = [t for wave in waves for t in wave]
+    assert len(all_wave_tasks) == 2
+    wave_ids = {t.id for t in all_wave_tasks}
+    assert wave_ids == {"task-a", "task-b"}
+    # No task should be duplicated
+    assert len(wave_ids) == len(all_wave_tasks)

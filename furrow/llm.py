@@ -157,16 +157,25 @@ def _anthropic_block(block: dict) -> dict:
     if btype == "text":
         return {"type": "text", "text": block.get("text", "")}
     if btype == "tool_use":
+        tid = block.get("id")
+        name = block.get("name")
+        if not (isinstance(tid, str) and tid):
+            return {"type": "text", "text": ""}
+        if not (isinstance(name, str) and name):
+            return {"type": "text", "text": ""}
         return {
             "type": "tool_use",
-            "id": block["id"],
-            "name": block["name"],
+            "id": tid,
+            "name": name,
             "input": block.get("input", {}),
         }
     if btype == "tool_result":
+        tool_use_id = block.get("tool_use_id")
+        if not (isinstance(tool_use_id, str) and tool_use_id):
+            return {"type": "text", "text": ""}
         return {
             "type": "tool_result",
-            "tool_use_id": block["tool_use_id"],
+            "tool_use_id": tool_use_id,
             "content": block.get("content", ""),
         }
     return dict(block)
