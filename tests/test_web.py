@@ -269,6 +269,14 @@ def test_api_state_with_state(client: TestClient, tmp_path: Path) -> None:
     assert body["state"]["original_goal"] == "ship it"
 
 
+def test_healthz_returns_ok(client: TestClient) -> None:
+    """The health check endpoint reports the server is up."""
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_api_start_returns_started(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

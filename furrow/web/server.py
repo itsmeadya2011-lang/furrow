@@ -584,6 +584,16 @@ async def index() -> HTMLResponse:
     return HTMLResponse(content=INDEX_HTML)
 
 
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Health check endpoint.
+
+    Returns ``{"status": "ok"}`` when the server is running. Used by load
+    balancers and monitoring to verify the service is up.
+    """
+    return {"status": "ok"}
+
+
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
     """The persisted run state, if there is one."""

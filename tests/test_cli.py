@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -763,3 +764,125 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_stop_when_no_server_is_running(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`furrow stop` reports an error when the web server is not reachable."""
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"stopped": False, "error": "no run in progress"}
+
+    def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop", "--host", "127.0.0.1", "--port", "9999"])
+
+    assert result.exit_code == 1
+    assert "Could not reach Furrow web server" in result.output
+
+
+def test_stop_reports_stopped(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`furrow stop` reports success when the server stopped a run."""
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"stopped": True}
+
+    def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+        return FakeResponse()
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 0
+    assert "Furrow run stopped." in result.output
+
+
+def test_stop_reports_no_run(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`furrow stop` reports when no run is in progress."""
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"stopped": False, "error": "no run in progress"}
+
+    def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+        return FakeResponse()
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 0
+    assert "no run in progress" in result.output
+
+
+def test_start_passes_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-worker-iterations` reaches the run settings."""
+    result = runner.invoke(
+        main, ["start", "build a thing", "--max-worker-iterations", "7"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == 7
+
+
+def test_start_passes_max_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-retries` reaches the run settings."""
+    result = runner.invoke(main, ["start", "build a thing", "--max-retries", "5"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_retries == 5
+
+
+def test_start_passes_max_task_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-task-retries` reaches the run settings."""
+    result = runner.invoke(main, ["start", "build a thing", "--max-task-retries", "2"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_task_retries == 2
+
+
+def test_start_rejects_invalid_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-worker-iterations` rejects values below 1."""
+    result = runner.invoke(main, ["start", "build a thing", "--max-worker-iterations", "0"])
+
+    assert result.exit_code != 0
+
+
+def test_start_rejects_invalid_max_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-retries` rejects negative values."""
+    result = runner.invoke(main, ["start", "build a thing", "--max-retries", "-1"])
+
+    assert result.exit_code != 0
+
+
+def test_start_rejects_invalid_max_task_retries(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`--max-task-retries` rejects negative values."""
+    result = runner.invoke(main, ["start", "build a thing", "--max-task-retries", "-1"])
+
+    assert result.exit_code != 0

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+import httpx
 
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
@@ -33,6 +34,9 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -46,6 +50,12 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -198,12 +208,33 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Retry attempts for transient LLM errors.",
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Times a failed task is retried before it is marked failed.",
+)
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -211,7 +242,14 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -249,6 +287,43 @@ def reset(workspace: Path | None) -> None:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
+
+
+STOP_HELP = "Host of the running Furrow web server."
+
+
+@main.command()
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    help=STOP_HELP,
+)
+@click.option(
+    "--port",
+    type=int,
+    default=8000,
+    help="Port of the running Furrow web server.",
+)
+def stop(host: str, port: int) -> None:
+    """Stop the Furrow run managed by the web server at HOST:PORT."""
+    url = f"http://{host}:{port}/api/stop"
+    try:
+        response = httpx.post(url, timeout=10.0)
+    except (httpx.ConnectError, httpx.ConnectTimeout, OSError) as exc:
+        click.secho(f"Could not reach Furrow web server at {url}: {exc}", fg="red")
+        sys.exit(1)
+    if response.status_code == 200:
+        data = response.json()
+        if data.get("stopped"):
+            click.echo("Furrow run stopped.")
+        else:
+            click.echo(data.get("error", "no run in progress"))
+    else:
+        click.secho(
+            f"Furrow web server returned {response.status_code}: {response.text}",
+            fg="red",
+        )
+        sys.exit(1)
 
 
 @main.command()
