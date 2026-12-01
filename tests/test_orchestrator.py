@@ -1293,3 +1293,26 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+def test_plan_waves_chain_and_missing_and_cycle(tmp_path):
+    settings = make_settings(tmp_path)
+    from furrow.llm import LLMClient
+    orch = Orchestrator(goal="g", settings=settings, client=LLMClient(settings=settings))
+    a = TaskModel(id="a", description="a")
+    b = TaskModel(id="b", description="b", dependencies=["a"])
+    c = TaskModel(id="c", description="c", dependencies=["b"])
+    waves = orch._plan_waves([a, b, c])
+    assert [[t.id for t in w] for w in waves] == [["a"], ["b"], ["c"]]
+
+    # missing dep treated as runnable
+    x = TaskModel(id="x", description="x", dependencies=["ghost"])
+    waves2 = orch._plan_waves([x])
+    assert [[t.id for t in w] for w in waves2] == [["x"]]
+
+    # cycle -> all blocked
+    p = TaskModel(id="p", description="p", dependencies=["q"])
+    q = TaskModel(id="q", description="q", dependencies=["p"])
+    waves3 = orch._plan_waves([p, q])
+    assert waves3 == []
+    assert p.status == "blocked" and q.status == "blocked"

@@ -330,19 +330,20 @@ class LLMClient:
             ):
                 with attempt_manager:
                     return await call()
-
-        last_exc: Exception | None = None
-        for attempt_index in range(max_attempts):
-            try:
-                return await call()
-            except Exception as exc:
-                last_exc = exc
-                if attempt_index + 1 >= max_attempts or not _is_retryable(exc):
-                    raise
-                await asyncio.sleep(min(20.0, float(2 ** attempt_index)))
-        if last_exc is not None:
-            raise last_exc
-        raise RuntimeError("LLM retry loop exited unexpectedly")
+            raise RuntimeError("LLM retry loop exited unexpectedly")
+        else:
+            last_exc: Exception | None = None
+            for attempt_index in range(max_attempts):
+                try:
+                    return await call()
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt_index + 1 >= max_attempts or not _is_retryable(exc):
+                        raise
+                    await asyncio.sleep(min(20.0, float(2 ** attempt_index)))
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError("LLM retry loop exited unexpectedly")
 
     async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
         model = model or self.settings.model
