@@ -1293,3 +1293,26 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_history_entry_has_duration_seconds(tmp_path, monkeypatch):
+    """Each cycle's HistoryEntry records a non-negative float duration, persisted."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+
+    entry = orch.history[-1]
+    assert isinstance(entry.duration_seconds, float)
+    assert entry.duration_seconds >= 0.0
+
+    st = store.load()
+    assert st is not None
+    assert len(st.history) == 1
+    persisted = st.history[0]
+    assert isinstance(persisted.duration_seconds, float)
+    assert persisted.duration_seconds >= 0.0

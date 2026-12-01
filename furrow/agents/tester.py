@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -199,6 +200,25 @@ class TesterAgent:
         with contextlib.suppress(Exception):
             await proc.wait()
 
+    def _python_test_command(self) -> list[str]:
+        # Prefer a project-local runner when its lockfile/config is present so
+        # that the project's pinned dependencies and environment are used.
+        if (self.workspace / "uv.lock").is_file() and shutil.which("uv") is not None:
+            return ["uv", "run", "pytest", "-q"]
+        if (self.workspace / "poetry.lock").is_file() and shutil.which("poetry") is not None:
+            return ["poetry", "run", "pytest", "-q"]
+        hatch_toml = (self.workspace / "hatch.toml").is_file()
+        has_hatch_tool = False
+        pyproject = self.workspace / "pyproject.toml"
+        if pyproject.is_file():
+            try:
+                has_hatch_tool = "[tool.hatch]" in pyproject.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                has_hatch_tool = False
+        if (hatch_toml or has_hatch_tool) and shutil.which("hatch") is not None:
+            return ["hatch", "run", "pytest", "-q"]
+        return [sys.executable, "-m", "pytest", "-q"]
+
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
@@ -219,13 +239,18 @@ class TesterAgent:
         if has_tests_dir and (
             has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
         ):
-            return [sys.executable, "-m", "pytest", "-q"]
+            return self._python_test_command()
 
         # Check for Node.js test runners
         if has_package:
             # Check for jest/vitest configs
             for pattern in ["jest.config.*", "vitest.config.*"]:
                 for _f in self.workspace.glob(pattern):
+                    bun_lock = (self.workspace / "bun.lock").is_file() or (
+                        self.workspace / "bun.lockb"
+                    ).is_file()
+                    if bun_lock and shutil.which("bun") is not None:
+                        return ["bun", "test"]
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():
@@ -237,6 +262,11 @@ class TesterAgent:
                     pkg_data = json.load(fh)
                 scripts = pkg_data.get("scripts", {})
                 if "test" in scripts:
+                    bun_lock = (self.workspace / "bun.lock").is_file() or (
+                        self.workspace / "bun.lockb"
+                    ).is_file()
+                    if bun_lock and shutil.which("bun") is not None:
+                        return ["bun", "test"]
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():
@@ -245,6 +275,11 @@ class TesterAgent:
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
             # Fallback: npm test if package.json exists (Python case handled above)
+            bun_lock = (self.workspace / "bun.lock").is_file() or (
+                self.workspace / "bun.lockb"
+            ).is_file()
+            if bun_lock and shutil.which("bun") is not None:
+                return ["bun", "test"]
             if (self.workspace / "pnpm-lock.yaml").is_file():
                 return ["pnpm", "test", "--silent"]
             if (self.workspace / "yarn.lock").is_file():
@@ -259,14 +294,14 @@ class TesterAgent:
             "requirements.txt",
         ]
         if any((self.workspace / m).is_file() for m in python_markers):
-            return [sys.executable, "-m", "pytest", "-q"]
+            return self._python_test_command()
 
         # A bare tests/ directory with no other language markers -> pytest
         if has_tests_dir:
             has_cargo = (self.workspace / "Cargo.toml").is_file()
             has_go_mod = (self.workspace / "go.mod").is_file()
             if not has_package and not has_cargo and not has_go_mod:
-                return [sys.executable, "-m", "pytest", "-q"]
+                return self._python_test_command()
 
         if (self.workspace / "Cargo.toml").is_file():
             return ["cargo", "test", "-q"]
@@ -284,6 +319,18 @@ class TesterAgent:
                 for line in content.splitlines():
                     if re.match(r"^test\s*:", line):
                         return ["make", "test"]
+
+        # Fallback: a justfile with a `test` recipe (when no make target found).
+        justfile = self.workspace / "justfile"
+        if justfile.is_file() and shutil.which("just") is not None:
+            try:
+                content = justfile.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                pass
+            else:
+                for line in content.splitlines():
+                    if re.match(r"^test\b", line):
+                        return ["just", "test"]
 
         return None
 

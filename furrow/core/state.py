@@ -49,6 +49,10 @@ class HistoryEntry(BaseModel):
     test_summary: str = ""
     timestamp: str = Field(default_factory=utcnow)
     usage: Usage = Field(default_factory=Usage)
+    # Wall-clock duration of the cycle in seconds. Default 0.0 keeps old
+    # persisted state files valid (optional field with default is backward
+    # compatible).
+    duration_seconds: float = 0.0
 
 
 class RunState(BaseModel):

@@ -813,16 +813,40 @@ class WorkerAgent:
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
-        for e in entries[:MAX_LIST_ENTRIES]:
+        # Only the first MAX_LIST_ENTRIES are considered; the rest are reported
+        # as omitted. Safety-skipped entries are counted separately below so the
+        # two notes never double-count the same path.
+        window = entries[:MAX_LIST_ENTRIES]
+        skipped = 0
+        for e in window:
+            # The client returns paths relative to ``resolved``, but tolerate
+            # absolute entries too.
+            candidate = e if Path(e).is_absolute() else str(resolved / e)
+            # Skip anything that escapes the workspace. resolve_in_workspace
+            # resolves symlinks, so a link pointing outside (e.g. /etc/passwd)
+            # lands outside the base and yields None.
+            if resolve_in_workspace(self.workspace, candidate) is None:
+                skipped += 1
+                continue
+            # Extra guard: never advertise a symlink whose realpath is outside
+            # the workspace, even if it happens to resolve inside.
+            try:
+                Path(os.path.realpath(candidate)).relative_to(base)
+            except ValueError:
+                skipped += 1
+                continue
             try:
                 rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
             except ValueError:
                 rels.append(str(e))
         text = "\n".join(rels)
-        omitted = total - len(rels)
+        omitted = total - len(window)
         if omitted > 0:
             note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
+        if skipped > 0:
+            skip_note = f"[... {skipped} entries skipped (symlinks escaping the workspace) ...]"
+            text = f"{text}\n{skip_note}" if text else skip_note
         return text
 
     async def _search(self, pattern: str, path: str) -> str:
@@ -957,7 +981,10 @@ class WorkerAgent:
         combined = out + "\n[stderr]\n" + err if err.strip() else out
         cap = 20000
         if len(combined) > cap:
-            combined = "[... output truncated ...]\n" + combined[-cap:]
+            # Keep the TAIL (most recent output) and tell the model exactly how
+            # much was dropped so it knows the output was clipped and by how much.
+            dropped = len(combined) - cap
+            combined = f"[... {dropped} chars truncated ...]\n" + combined[-cap:]
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
         return combined

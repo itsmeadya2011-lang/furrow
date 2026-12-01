@@ -313,3 +313,22 @@ def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.version == STATE_VERSION
+
+
+def test_history_entry_duration_seconds_round_trips(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.json")
+    entry = HistoryEntry(cycle=1, goal="g", duration_seconds=1.5)
+    state = RunState(goal="g", cycles=1, history=[entry])
+    store.save(state)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert len(loaded.history) == 1
+    assert loaded.history[0].duration_seconds == 1.5
+
+
+def test_history_entry_duration_seconds_defaults_to_zero() -> None:
+    """Backward compat: omitting the field yields 0.0."""
+    entry = HistoryEntry(cycle=1, goal="g")
+    assert entry.duration_seconds == 0.0
+    assert isinstance(entry.duration_seconds, float)

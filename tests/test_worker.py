@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -1534,3 +1536,54 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_run_command_truncation_keeps_tail_with_marker(tmp_path):
+    """run_command keeps the TAIL and emits a marker reporting the dropped count."""
+    from furrow.config import TaskModel
+
+    if shutil.which("seq") is None:
+        pytest.skip("seq is not available in this environment")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    # seq 1 20000 prints roughly 108k chars, well over the 20000-char cap.
+    out = await agent._run_command("seq 1 20000")
+
+    assert "chars truncated" in out
+    marker = re.search(r"\[... (\d+) chars truncated ...\]", out)
+    assert marker is not None, f"truncation marker missing in: {out!r}"
+    assert int(marker.group(1)) > 0
+    # The tail (most recent output) is kept, not the head.
+    assert "20000" in out
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_list_files_skips_symlink_escape(tmp_path):
+    """_list_files omits symlinks that escape the workspace and notes them."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "inside.txt").write_text("inside")
+    escape = tmp_path / "escape.txt"
+    try:
+        os.symlink("/etc/passwd", escape)
+    except OSError:
+        pytest.skip("symlink creation is not supported")
+
+    client = FakeLLMClient([])
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(
+        task=task, client=client, settings=settings, workspace=tmp_path
+    )
+    out = await agent._list_files(".")
+
+    assert "inside.txt" in out
+    assert "escape.txt" not in out
+    assert "skipped" in out
+    assert "symlinks escaping the workspace" in out

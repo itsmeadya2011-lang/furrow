@@ -46,6 +46,15 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def _which_only(tool: str):
+    """Return a fake shutil.which that only resolves *tool*."""
+
+    def fake(cmd, *args, **kwargs):
+        return "/usr/bin/" + tool if cmd == tool else None
+
+    return fake
+
+
 def test_detect_pyproject(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[project]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
@@ -634,3 +643,67 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_detect_uv_preferred(tmp_path, monkeypatch):
+    """uv.lock + uv available -> ['uv', 'run', 'pytest', '-q']."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("uv"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == ["uv", "run", "pytest", "-q"]
+
+
+def test_detect_poetry_preferred(tmp_path, monkeypatch):
+    """poetry.lock + poetry available -> ['poetry', 'run', 'pytest', '-q']."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "poetry.lock").write_text("")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("poetry"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == ["poetry", "run", "pytest", "-q"]
+
+
+def test_detect_hatch_preferred(tmp_path, monkeypatch):
+    """hatch.toml + hatch available -> ['hatch', 'run', 'pytest', '-q']."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "hatch.toml").write_text("")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("hatch"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == ["hatch", "run", "pytest", "-q"]
+
+
+def test_detect_bun_preferred(tmp_path, monkeypatch):
+    """package.json with test script + bun.lock + bun -> ['bun', 'test']."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "bun.lock").write_text("")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("bun"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == ["bun", "test"]
+
+
+def test_detect_just_fallback(tmp_path, monkeypatch):
+    """justfile with a `test:` recipe and nothing else -> ['just', 'test'].""" 
+    (tmp_path / "justfile").write_text("test:\n\techo hi\n")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("just"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == ["just", "test"]
+
+
+def test_detect_pyproject_only_defaults_to_python_pytest(tmp_path, monkeypatch):
+    """pyproject.toml alone, no runner available -> [sys.executable, -m, pytest, -q]."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    monkeypatch.setattr("furrow.agents.tester.shutil.which", _which_only("nothing"))
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path
+    )
+    assert run(agent.detect_command()) == [sys.executable, "-m", "pytest", "-q"]
