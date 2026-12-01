@@ -800,6 +800,8 @@ class WorkerAgent:
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
     async def _list_files(self, path: str) -> str:
+        if not (path or "").strip():
+            path = "."
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
@@ -828,9 +830,16 @@ class WorkerAgent:
     async def _search(self, pattern: str, path: str) -> str:
         if not pattern.strip():
             return "error: missing pattern"
+        if not path.strip():
+            path = "."
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if len(pattern) > 256:
+            return "error: pattern too long"
+        # Reject patterns likely to cause catastrophic backtracking.
+        if re.search(r"\([^)]*[*+][^)]*\)[*+]", pattern):
+            return "error: pattern too complex"
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:

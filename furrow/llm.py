@@ -214,7 +214,7 @@ def to_openai_messages(messages: list[dict]) -> list[dict]:
             converted.append(
                 {
                     "role": "assistant",
-                    "content": "\n".join(text_parts) if text_parts else None,
+                    "content": "\n".join(text_parts) if text_parts else "",
                     "tool_calls": tool_calls,
                 }
             )
