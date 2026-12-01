@@ -1047,7 +1047,64 @@ async def test_cancelled_error_propagates_out_of_run(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_usage_cost_carried(tmp_path, monkeypatch):
+async def test_cancelled_error_from_planner_propagates_out_of_run(tmp_path, monkeypatch):
+    """A cancellation raised by the planner must propagate, not be swallowed."""
+
+    class CancelPlanner(FakePlanner):
+        async def plan(self, goal, context=""):
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = CancelPlanner()
+    orch.tester = FakeTester(passed=True)
+    with pytest.raises(asyncio.CancelledError):
+        await orch.run()
+    # The cycle never finished, so no state was written and none was corrupted.
+    assert store.exists() is False
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_from_tester_propagates_out_of_run(tmp_path, monkeypatch):
+    """A cancellation raised by the tester must propagate, not be swallowed."""
+
+    class CancelTester(FakeTester):
+        async def run(self, goal, tasks):
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = CancelTester(passed=True)
+    with pytest.raises(asyncio.CancelledError):
+        await orch.run()
+    # The tester runs before the state is saved, so nothing was persisted.
+    assert store.exists() is False
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_from_state_store_propagates_out_of_run(tmp_path, monkeypatch):
+    """A cancellation raised while saving state must propagate, not be swallowed."""
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+
+    def cancel_save(state):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(store, "save", cancel_save)
+    with pytest.raises(asyncio.CancelledError):
+        await orch.run()
+    # The save was interrupted, so the state file was never written.
+    assert store.exists() is False
     from furrow.config import Usage
 
     class FakeClient:

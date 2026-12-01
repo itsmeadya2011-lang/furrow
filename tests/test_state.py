@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from furrow.config import TaskModel
 from furrow.core.state import (
     STATE_VERSION,
@@ -313,3 +315,26 @@ def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.version == STATE_VERSION
+
+
+def test_save_propagates_oserror_when_parent_mkdir_fails(tmp_path: Path, monkeypatch) -> None:
+    """A failure to create the state directory is reported, not silently ignored.
+
+    ``StateStore.save`` calls ``parent.mkdir(parents=True, exist_ok=True)``
+    outside of its try/except block, so an ``OSError`` while creating the
+    directory is NOT swallowed: it propagates to the caller (the orchestrator
+    catches it and emits an ERROR event). This test documents that real
+    behavior rather than asserting a graceful in-method recovery.
+    """
+    store = StateStore(tmp_path / "nested" / "dir" / "s.json")
+
+    def failing_mkdir(self, *args, **kwargs):
+        raise OSError("cannot create directory")
+
+    monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+
+    with pytest.raises(OSError, match="cannot create directory"):
+        store.save(RunState(goal="g"))
+
+    # Nothing was written because the directory could not be created.
+    assert store.exists() is False

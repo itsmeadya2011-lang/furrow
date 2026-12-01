@@ -580,15 +580,34 @@ class LLMClient:
         p = Path(directory)
         if not p.exists():
             return []
+        base = p.resolve()
+
+        def _inside(path: str) -> bool:
+            """Return True when *path* resolves inside the workspace root."""
+            try:
+                (base / path if not os.path.isabs(path) else Path(path)).resolve().relative_to(base)
+            except (OSError, ValueError):
+                return False
+            return True
+
         results: list[str] = []
         for root, dirs, files in os.walk(p):
             # Prune ignored directories in place so os.walk never descends.
+            # Also prune symlinked directories that resolve outside the
+            # workspace so a link such as ``link -> /etc`` is never walked.
             dirs[:] = [
                 d
                 for d in dirs
-                if d not in IGNORED_DIRECTORIES and not d.endswith(".egg-info")
+                if d not in IGNORED_DIRECTORIES
+                and not d.endswith(".egg-info")
+                and _inside(os.path.join(root, d))
             ]
             for name in files:
-                results.append(os.path.relpath(os.path.join(root, name), p))
+                full = os.path.join(root, name)
+                # Re-sandbox each entry: skip anything (e.g. a symlink) that
+                # resolves outside the workspace.
+                if not _inside(full):
+                    continue
+                results.append(os.path.relpath(full, p))
         results.sort()
         return results

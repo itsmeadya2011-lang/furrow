@@ -76,9 +76,19 @@ _HOME_VAR_RE = re.compile(
     re.IGNORECASE,
 )
 
-# The target of a redirection: ">> file", ">| file" (clobber override) or
-# "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
+# The target of a redirection: ">> file", ">| file" (clobber override),
+# "> file", ``>& file`` and ``>&| file``. ``&>`` is caught because its ``>``
+# is matched here.
+_REDIRECT_RE = re.compile(r"(?:>>|>&\|?|>\|?)\s*([^\s;|&<>]+)")
+
+# Deny a network-fetch tool piped into a shell interpreter (in either
+# direction), checked on the normalized full command before segment splitting.
+_NETWORK_PIPE_SHELL_RE = re.compile(
+    r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|ash|fish)\b"
+)
+_NETWORK_PIPE_SHELL_REVERSE = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|ash|fish)\b[^|]*\|\s*(?:sudo\s+)?(?:curl|wget)\b"
+)
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
@@ -588,6 +598,10 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
     """Check a command - or the text of a command substitution - against the policy."""
     normalized = _normalize_command(text)
+    # Deny a network-fetch tool piped into a shell interpreter. Checked on the
+    # normalized full command before segment splitting.
+    if _NETWORK_PIPE_SHELL_RE.search(normalized) or _NETWORK_PIPE_SHELL_REVERSE.search(normalized):
+        return True
     # The whole text is checked against the pattern list as well, so that a
     # denied pattern cannot hide in an unusual position (inside quotes, in
     # the middle of a pipeline, ...).
@@ -750,6 +764,21 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            path = args.get("path")
+            if not isinstance(path, str):
+                return "error: missing path"
+            if "old_str" not in args:
+                return "error: missing old_str"
+            old_str = args.get("old_str")
+            if not isinstance(old_str, str):
+                return "error: invalid old_str (expected a string)"
+            if "new_str" not in args:
+                return "error: missing new_str"
+            new_str = args.get("new_str")
+            if not isinstance(new_str, str):
+                return "error: invalid new_str (expected a string)"
+            return await self._edit_file(path, old_str, new_str)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +931,34 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, old_str: str, new_str: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            content = await asyncio.to_thread(resolved.read_text, encoding="utf-8")
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        if old_str == "":
+            return "error: old_str must not be empty"
+        count = content.count(old_str)
+        if count == 0:
+            return "error: old_str not found"
+        if count > 1:
+            return f"error: old_str appears {count} times"
+        new_content = content.replace(old_str, new_str, 1)
+        try:
+            await asyncio.to_thread(resolved.write_text, new_content, encoding="utf-8")
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

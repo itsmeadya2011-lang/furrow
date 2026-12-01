@@ -1177,3 +1177,34 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+def test_list_files_skips_symlink_escape(tmp_path):
+    """A symlink pointing outside the workspace is not listed or descended."""
+    client = LLMClient()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "real.py").write_text("x")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+
+    link = ws / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("platform does not support symlinks")
+
+    files = client.list_files(ws)
+
+    assert "real.py" in files
+    base = ws.resolve()
+    for entry in files:
+        resolved = (ws / entry).resolve()
+        try:
+            resolved.relative_to(base)
+        except ValueError:
+            pytest.fail(f"list_files exposed a path outside the workspace: {entry}")
+    assert not any("secret.txt" in f for f in files)
+    assert not any(f.startswith("link") for f in files)
+
