@@ -763,3 +763,61 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_json_emits_valid_json(runner: CliRunner, tmp_path: Path) -> None:
+    """The --json flag emits a JSON-serialisable state document."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        usage=Usage(input_tokens=3900, output_tokens=421, calls=12, cost_usd=0.005678),
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert data["goal"] == "ship it"
+    assert data["original_goal"] == "ship it"
+    assert data["cycles"] == 2
+    assert data["tasks"][0]["id"] == "t1"
+    assert data["tasks"][0]["status"] == "completed"
+    assert data["usage"]["calls"] == 12
+    assert data["usage"]["cost_usd"] == 0.005678
+
+
+def test_status_json_no_state_emits_empty_object(runner: CliRunner, tmp_path: Path) -> None:
+    """Without any saved state, --json emits an empty object and exits 0."""
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert data == {}
+
+
+def test_status_json_and_workspace_combine(runner: CliRunner, tmp_path: Path) -> None:
+    """--json works together with --workspace."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(
+        main, ["status", "--workspace", str(tmp_path), "--json"]
+    )
+
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert data["goal"] == "ship it"
+    assert data["cycles"] == 1

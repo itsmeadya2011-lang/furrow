@@ -117,6 +117,12 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "history": [h.model_dump() for h in self.history],
+            "tests_run": self._tests_run,
+            "last_test_passed": self._last_test_passed,
+            "last_test_skipped": self._tests_skipped,
+            "no_progress": self._no_progress,
+            "prev_sig": self._prev_sig,
         }
 
     def _console(self) -> Any:

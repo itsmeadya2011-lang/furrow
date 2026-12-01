@@ -329,6 +329,45 @@ async def test_status_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_status_includes_history_and_test_info(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert "history" in status
+    assert isinstance(status["history"], list)
+    assert len(status["history"]) == 1
+    assert status["history"][0]["cycle"] == 1
+    assert status["tests_run"] == 1
+    assert status["last_test_passed"] is True
+    assert status["last_test_skipped"] is False
+    assert isinstance(status["no_progress"], int)
+    assert isinstance(status["prev_sig"], str)
+
+
+@pytest.mark.asyncio
+async def test_status_history_entries_have_required_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    status = orch.status()
+    history = status["history"]
+    assert history, "history should not be empty"
+    entry = history[0]
+    for field in ("cycle", "goal", "plan_rationale", "task_summaries", "tests_passed",
+                  "test_summary", "timestamp", "usage"):
+        assert field in entry, f"history entry missing field: {field}"
+
+
+@pytest.mark.asyncio
 async def test_console_reports_progress(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

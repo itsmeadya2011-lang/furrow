@@ -222,15 +222,28 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit the state as JSON instead of human-readable text.",
+)
+def status(workspace: Path | None, as_json: bool) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
-        click.echo("No furrow run state found.")
+        if as_json:
+            click.echo("{}")
+        else:
+            click.echo("No furrow run state found.")
         return
-    _print_state(state)
+    if as_json:
+        click.echo(state.model_dump_json(indent=2))
+    else:
+        _print_state(state)
 
 
 @main.command()

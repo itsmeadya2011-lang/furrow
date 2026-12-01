@@ -40,6 +40,7 @@ DEFAULT_CURRENT: dict[str, Any] = {
     "result": None,
     "task": None,
     "error": None,
+    "events": [],
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
@@ -513,6 +514,22 @@ async def _drain(queue: asyncio.Queue[Event]) -> None:
         await queue.get()
 
 
+async def _drain_and_collect(
+    queue: asyncio.Queue[Event], collector: list[dict[str, Any]], max_events: int = 100
+) -> None:
+    """Consume events and store them in *collector*, keeping at most *max_events*.
+
+    The collector holds the most recent events as JSON-serialisable dicts so
+    that ``GET /api/status`` can surface recent history to HTTP clients that
+    are not connected over the websocket.
+    """
+    while True:
+        event = await queue.get()
+        collector.append(event.to_dict())
+        if len(collector) > max_events:
+            del collector[: len(collector) - max_events]
+
+
 async def _release_client(client: Any) -> None:
     """Release the HTTP resources of an LLM client, when it supports closing.
 
@@ -545,10 +562,22 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
         await _release_client(getattr(orchestrator, "client", None))
 
 
-async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+async def _run_and_drain(
+    orchestrator: Orchestrator,
+    bus: EventBus,
+    collector: list[dict[str, Any]] | None = None,
+) -> RunResult:
+    """Run an orchestrator in the background and discard the emitted events.
+
+    When *collector* is provided, the drain task also appends each event to it
+    (bounded at 100 entries) so recent event history can be surfaced via
+    ``GET /api/status``.
+    """
     queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
+    if collector is not None:
+        drain = asyncio.create_task(_drain_and_collect(queue, collector))
+    else:
+        drain = asyncio.create_task(_drain(queue))
     try:
         return await _run_orchestrator(orchestrator)
     finally:
@@ -605,6 +634,7 @@ async def api_status() -> dict[str, Any]:
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "events": _CURRENT.get("events", []),
     }
 
 
@@ -640,7 +670,8 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
         )
-    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
+    _CURRENT["events"] = []
+    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus, _CURRENT["events"]))
     _TASKS.add(run_task)
     run_task.add_done_callback(_on_run_done)
     _CURRENT.update(
@@ -713,6 +744,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)
         run_task.add_done_callback(_on_run_done)
+        _CURRENT["events"] = []
         _CURRENT.update(
             {
                 "running": True,
@@ -729,7 +761,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
                 continue
-            await websocket.send_json(event.to_dict())
+            event_dict = event.to_dict()
+            await websocket.send_json(event_dict)
+            _CURRENT["events"].append(event_dict)
+            if len(_CURRENT["events"]) > 100:
+                del _CURRENT["events"][: len(_CURRENT["events"]) - 100]
         if run_task is None:  # pragma: no cover - defensive
             return
         # The run is over: clear the flag right away instead of waiting for the

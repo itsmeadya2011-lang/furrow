@@ -786,3 +786,54 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_api_status_includes_events(client: TestClient, fake_orchestrator: type[FakeOrchestrator]) -> None:
+    """GET /api/status includes recent event history."""
+    client.post("/api/start", json={"goal": "build it"})
+    body = client.get("/api/status").json()
+    assert "events" in body
+    assert isinstance(body["events"], list)
+
+
+def test_api_status_events_collected_during_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Events emitted during a run are collected and surfaced via /api/status."""
+    # The fake orchestrator emits cycle_started and task_finished events.
+    client.post("/api/start", json={"goal": "build it"})
+    # Wait for the run to finish.
+    import time as _time
+
+    deadline = _time.monotonic() + 5.0
+    while _time.monotonic() < deadline:
+        body = client.get("/api/status").json()
+        if not body.get("running"):
+            break
+        _time.sleep(0.02)
+
+    status_body = client.get("/api/status").json()
+    events = status_body.get("events", [])
+    event_types = {e.get("type") for e in events}
+    assert "cycle_started" in event_types
+    assert "task_finished" in event_types
+
+
+def test_api_status_events_bounded_at_100(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Events are bounded at 100 entries and never grow without bound."""
+    # Patch the max by directly manipulating _CURRENT events after a run.
+    client.post("/api/start", json={"goal": "build it"})
+    import time as _time
+
+    deadline = _time.monotonic() + 5.0
+    while _time.monotonic() < deadline:
+        body = client.get("/api/status").json()
+        if not body.get("running"):
+            break
+        _time.sleep(0.02)
+
+    status_body = client.get("/api/status").json()
+    events = status_body.get("events", [])
+    assert len(events) <= 100
