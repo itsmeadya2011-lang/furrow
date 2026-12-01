@@ -781,6 +781,55 @@ def test_index_contains_stop_button(client: TestClient) -> None:
     assert 'id="stop"' in html
 
 
+def test_index_contains_reset_button(client: TestClient) -> None:
+    """The served page includes a Reset button with id='reset'."""
+    html = client.get("/").text
+    assert 'id="reset"' in html
+
+
+def test_index_script_uses_text_content_for_untrusted_text(client: TestClient) -> None:
+    """Task text is assigned via textContent, never innerHTML interpolation."""
+    html = client.get("/").text
+
+    assert "textContent" in html
+    assert "innerHTML" not in html
+
+
+def test_api_reset_without_state(client: TestClient) -> None:
+    """POST /api/reset with no saved state succeeds."""
+    response = client.post("/api/reset")
+
+    assert response.status_code == 200
+    assert response.json()["reset"] is True
+
+
+def test_api_reset_with_state(client: TestClient, tmp_path: Path) -> None:
+    """POST /api/reset removes the saved state."""
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(RunState(goal="ship it", original_goal="ship it", cycles=1))
+    assert store.exists()
+
+    response = client.post("/api/reset")
+
+    assert response.status_code == 200
+    assert response.json()["reset"] is True
+    assert not store.exists()
+
+
+def test_api_reset_refuses_when_running(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """POST /api/reset returns 409 when a run is already in progress."""
+    server._CURRENT["running"] = True
+
+    response = client.post("/api/reset")
+
+    assert response.status_code == 409
+    assert response.json()["reset"] is False
+    assert response.json()["error"] == "a run is already in progress"
+    server._reset_registry()
+
+
 def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     """The UI handles cycle_finished events instead of dumping raw JSON."""
     body = client.get("/").text

@@ -763,3 +763,13 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_shows_furrow_version(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The version command prints the Furrow version."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert "furrow" in result.output

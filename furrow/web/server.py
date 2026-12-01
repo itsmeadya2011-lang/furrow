@@ -141,6 +141,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
+  <button id="reset">Reset</button>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -162,6 +163,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const resetEl = document.getElementById('reset');
   let socket = null;
   let lastSummary = null;
 
@@ -411,6 +413,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
   };
   document.getElementById('stop').onclick = function () {
     fetch('/api/stop', { method: 'POST' }).then(loadStatus);
+  };
+
+  document.getElementById('reset').onclick = function () {
+    fetch('/api/reset', { method: 'POST' }).then(function (res) {
+      return res.json();
+    }).then(function (body) {
+      if (body.reset) {
+        append('-- state reset');
+        loadStatus();
+        loadState();
+      } else {
+        append('! reset blocked: ' + (body.error || 'unknown'));
+      }
+    }).catch(function () {
+      append('! reset failed');
+    });
   };
 
   loadState();
@@ -666,6 +684,22 @@ async def api_stop() -> JSONResponse:
     return JSONResponse(
         status_code=200, content={"stopped": False, "error": "no run in progress"}
     )
+
+
+@app.post("/api/reset")
+async def api_reset() -> JSONResponse:
+    """Delete the persisted run state and reset the run registry."""
+    if _CURRENT.get("running"):
+        return JSONResponse(
+            status_code=409,
+            content={"reset": False, "error": "a run is already in progress"},
+        )
+    _reset_registry()
+    store = _state_store()
+    if store.exists():
+        store.clear()
+        return JSONResponse(status_code=200, content={"reset": True})
+    return JSONResponse(status_code=200, content={"reset": True})
 
 
 @app.websocket("/ws")
