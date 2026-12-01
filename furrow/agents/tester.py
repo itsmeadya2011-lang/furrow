@@ -13,7 +13,7 @@ from typing import Any
 
 from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
-from furrow.config import Settings, TaskModel, TestResult
+from furrow.config import Provider, Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
@@ -440,7 +440,10 @@ class TesterAgent:
                 prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
                 try:
                     response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        prompt,
+                        system=TESTER_SYSTEM,
+                        model=self.settings.tester_model,
+                        provider=self.settings.tester_provider,
                     )
                     llm_result = parse_test_result(response)
                 except Exception:

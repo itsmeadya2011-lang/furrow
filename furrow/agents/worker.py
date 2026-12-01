@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
-from furrow.config import Settings, TaskModel, WorkerResult
+from furrow.config import Provider, Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
@@ -666,7 +666,11 @@ class WorkerAgent:
         for i in range(max_iters):
             iterations = i + 1
             response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
+                messages,
+                tools=WORKER_TOOLS,
+                system=WORKER_SYSTEM,
+                model=self.settings.worker_model,
+                provider=self.settings.worker_provider,
             )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."

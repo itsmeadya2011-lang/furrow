@@ -100,7 +100,10 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FURROW_PROVIDER` | `anthropic` | LLM provider: `anthropic`, `openai`, or `ollama` |
+| `FURROW_PROVIDER` | `anthropic` | Default LLM provider: `anthropic`, `openai`, or `ollama` |
+| `FURROW_PLANNER_PROVIDER` | (none) | Provider for the planner (overrides `FURROW_PROVIDER`) |
+| `FURROW_WORKER_PROVIDER` | (none) | Provider for the worker (overrides `FURROW_PROVIDER`) |
+| `FURROW_TESTER_PROVIDER` | (none) | Provider for the tester (overrides `FURROW_PROVIDER`) |
 | `FURROW_MODEL` | `claude-sonnet-4-20250514` | Default model for completions/chat |
 | `FURROW_PLANNER_MODEL` | `claude-3-5-haiku-20241022` | Model for the planner |
 | `FURROW_WORKER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the worker |

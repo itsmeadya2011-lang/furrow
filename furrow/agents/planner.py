@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from furrow.agents.parsing import parse_plan
 from furrow.agents.prompts import PLANNER_PROMPT, PLANNER_SYSTEM
-from furrow.config import Plan, Settings
+from furrow.config import Plan, Provider, Settings
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 
@@ -18,7 +18,8 @@ class PlannerAgent:
             prompt += "\n\nContext:\n" + context
 
         model = self.settings.planner_model
-        response = await self.client.complete(prompt, system=PLANNER_SYSTEM, model=model)
+        provider = self.settings.planner_provider
+        response = await self.client.complete(prompt, system=PLANNER_SYSTEM, model=model, provider=provider)
         try:
             return parse_plan(response)
         except ValueError as first:
@@ -27,7 +28,7 @@ class PlannerAgent:
                 + "\n\nYour previous reply could not be parsed. Reply with ONLY a JSON object "
                 + "matching the required shape, no prose, no markdown fences."
             )
-            response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model)
+            response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model, provider=provider)
             try:
                 return parse_plan(response2)
             except ValueError as second:
