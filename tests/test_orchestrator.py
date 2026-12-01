@@ -76,9 +76,9 @@ class RecordingConsole:
 
     @staticmethod
     def _plain(text):
-        from rich.markup import render
-
-        return "".join(str(part) for part in render(str(text)))
+        # Strip rich markup tags like [bold], [/bold], [green], etc.
+        import re
+        return re.sub(r"\[/?[a-zA-Z]+[^]]*\]", "", str(text))
 
 
 def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries=1):
