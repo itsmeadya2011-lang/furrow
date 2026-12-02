@@ -1293,3 +1293,87 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_task_fails_in_wave_then_succeeds_in_run_retries(tmp_path, monkeypatch):
+    """A task that fails on its first attempt should be retried via run_retries and can succeed."""
+    calls = []
+
+    class RetryWorker:
+        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+            self.task = task
+
+        async def run(self):
+            calls.append(self.task.id)
+            if len(calls) == 1:
+                return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RetryWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    assert task.status == "completed"
+    assert task.attempts == 2
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_task_fails_in_wave_and_run_retries_exhausts_budget(tmp_path, monkeypatch):
+    """A task that keeps failing through run_retries should end up failed."""
+    calls = []
+
+    class FailWorker:
+        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+            self.task = task
+
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    assert task.attempts == 2  # initial + 1 retry
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_run_retries_with_dependency_blocks_dependent(tmp_path, monkeypatch):
+    """A failing task's dependent should be blocked after run_retries exhaust the budget."""
+    calls = []
+
+    class FW:
+        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+            self.task = task
+
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "1":
+                return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="1", description="one")
+    t2 = TaskModel(id="2", description="two", dependencies=["1"])
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert by_id["1"] == "failed"
+    assert by_id["2"] == "blocked"
+    assert "2" not in calls
