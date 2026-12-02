@@ -381,12 +381,13 @@ def test_worker_tools():
     assert sorted(names) == [
         "delete_file",
         "list_files",
+        "patch_file",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -399,6 +400,54 @@ def test_worker_tools_include_search_and_delete():
     names = [t["name"] for t in WORKER_TOOLS]
     assert "search" in names
     assert "delete_file" in names
+    assert "patch_file" in names
+
+
+@pytest.mark.asyncio
+async def test_patch_file_tool(tmp_path):
+    """Test that the patch_file tool applies a unified diff correctly."""
+    from furrow.agents.worker import WorkerAgent, apply_unified_diff
+    from furrow.config import TaskModel, Settings
+
+    # Test the apply_unified_diff function directly
+    original = "line 1\nline 2\nline 3\n"
+    patch = """--- a/file.txt
++++ b/file.txt
+@@ -1,3 +1,4 @@
+ line 1
++line 1.5
+ line 2
+ line 3
+"""
+    patched, success = apply_unified_diff(original, patch)
+    assert success
+    assert patched == "line 1\nline 1.5\nline 2\nline 3\n"
+
+    # Test patch that removes a line
+    patch2 = """--- a/file.txt
++++ b/file.txt
+@@ -1,4 +1,3 @@
+ line 1
+-line 1.5
+ line 2
+ line 3
+"""
+    patched2, success2 = apply_unified_diff(patched, patch2)
+    assert success2
+    assert patched2 == "line 1\nline 2\nline 3\n"
+
+    # Test invalid patch (context mismatch)
+    bad_patch = """--- a/file.txt
++++ b/file.txt
+@@ -1,3 +1,3 @@
+ line 1
+-line X
+ line 2
+ line 3
+"""
+    patched3, success3 = apply_unified_diff(original, bad_patch)
+    assert not success3
+    assert patched3 == original
 
 
 def test_resolve_in_workspace():

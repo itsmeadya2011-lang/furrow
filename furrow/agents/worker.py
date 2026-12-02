@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -97,6 +98,90 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+
+
+def apply_unified_diff(original: str, patch: str) -> tuple[str, bool]:
+    """Apply a unified diff patch to the original content.
+
+    Returns a tuple of (new_content, success). If the patch cannot be applied,
+    returns the original content and False.
+    """
+    try:
+        # Parse the unified diff
+        patch_lines = patch.splitlines(keepends=True)
+        # Use difflib to apply the patch
+        result = list(difflib.unified_diff(
+            original.splitlines(keepends=True),
+            [],  # We don't have the target, we'll parse from patch
+            n=3
+        ))
+        # Actually apply using a manual approach since difflib.unified_diff
+        # generates diffs, doesn't apply them
+        patched = _apply_patch(original, patch)
+        return patched, True
+    except Exception:
+        return original, False
+
+
+def _apply_patch(original: str, patch: str) -> str:
+    """Apply a unified diff patch to original text.
+
+    This is a simplified implementation that handles basic unified diffs.
+    """
+    original_lines = original.splitlines(keepends=True)
+    patch_lines = patch.splitlines(keepends=True)
+
+    # Parse the patch header
+    i = 0
+    while i < len(patch_lines):
+        line = patch_lines[i]
+        if line.startswith("--- "):
+            # Found the start of a file patch
+            break
+        i += 1
+    else:
+        raise ValueError("No patch header found")
+
+    # Parse hunks
+    result_lines = list(original_lines)
+    while i < len(patch_lines):
+        line = patch_lines[i]
+        if line.startswith("@@ "):
+            # Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
+            match = re.match(r"@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", line)
+            if not match:
+                i += 1
+                continue
+            old_start = int(match.group(1)) - 1  # Convert to 0-indexed
+            old_count = int(match.group(2)) if match.group(2) else 1
+            new_start = int(match.group(3)) - 1  # Convert to 0-indexed
+            new_count = int(match.group(4)) if match.group(4) else 1
+
+            # Collect hunk lines
+            hunk_lines = []
+            j = i + 1
+            while j < len(patch_lines) and not patch_lines[j].startswith("@@ "):
+                hunk_lines.append(patch_lines[j])
+                j += 1
+
+            # Apply the hunk
+            # Verify context lines match
+            expected_old = original_lines[old_start:old_start + old_count]
+            actual_old = [l[1:] for l in hunk_lines if l.startswith(" ") or l.startswith("-")]
+            if expected_old != actual_old:
+                raise ValueError(f"Patch context mismatch at line {old_start + 1}")
+
+            # Build new lines
+            new_lines = [l[1:] for l in hunk_lines if l.startswith(" ") or l.startswith("+")]
+
+            # Replace in result
+            result_lines[old_start:old_start + old_count] = new_lines
+
+            i = j
+        else:
+            i += 1
+
+    return "".join(result_lines)
 
 
 def _normalize_command(command: str) -> str:
@@ -747,9 +832,15 @@ class WorkerAgent:
             return await self._search(
                 str(args.get("pattern", "")),
                 str(args.get("path", "")) if args.get("path") is not None else ".",
+                int(args.get("context", 0)),
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "patch_file":
+            return await self._patch_file(
+                str(args.get("path", "")),
+                str(args.get("patch", "")),
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -825,7 +916,7 @@ class WorkerAgent:
             text = f"{text}\n{note}" if text else note
         return text
 
-    async def _search(self, pattern: str, path: str) -> str:
+    async def _search(self, pattern: str, path: str, context: int = 0) -> str:
         if not pattern.strip():
             return "error: missing pattern"
         resolved = resolve_in_workspace(self.workspace, path)
@@ -863,18 +954,25 @@ class WorkerAgent:
                     continue
                 try:
                     with open(sandboxed, encoding="utf-8", errors="replace") as fh:
-                        for lineno, line in enumerate(fh, start=1):
+                        lines = fh.readlines()
+                        for lineno, line in enumerate(lines, start=1):
                             if regex.search(line):
                                 try:
                                     rel = str(sandboxed.relative_to(base))
                                 except ValueError:
                                     rel = str(sandboxed)
-                                matches.append(
-                                    f"{rel}:{lineno}: {line.strip()[:MAX_SEARCH_LINE_CHARS]}"
-                                )
-                                if len(matches) >= MAX_SEARCH_RESULTS:
-                                    truncated = True
-                                    return matches, truncated
+                                # Include context lines
+                                start = max(0, lineno - 1 - context)
+                                end = min(len(lines), lineno + context)
+                                for ctx_lineno in range(start, end):
+                                    ctx_line = lines[ctx_lineno].rstrip("\n")
+                                    prefix = ">" if ctx_lineno == lineno - 1 else " "
+                                    matches.append(
+                                        f"{rel}:{ctx_lineno + 1}: {prefix} {ctx_line[:MAX_SEARCH_LINE_CHARS]}"
+                                    )
+                                    if len(matches) >= MAX_SEARCH_RESULTS:
+                                        truncated = True
+                                        return matches, truncated
                 except OSError:
                     continue
             return matches, truncated
@@ -902,6 +1000,29 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _patch_file(self, path: str, patch: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            original = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        patched, success = apply_unified_diff(original, patch)
+        if not success:
+            return "error: failed to apply patch (context mismatch or invalid format)"
+        try:
+            await self.client.write_file(resolved, patched)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"patched {path} ({len(patched.encode('utf-8'))} bytes)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

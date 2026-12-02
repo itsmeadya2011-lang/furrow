@@ -175,6 +175,9 @@ class Orchestrator:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded (${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f})"
+                break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
@@ -200,6 +203,9 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            # Statuses carried in from previous cycles: work that merely
+            # re-lists an already-completed/failed task is not new progress.
+            _terminal_before = {t.id for t in plan.tasks if t.status in {"completed", "failed"}}
             try:
                 await self._execute(plan)
             except asyncio.CancelledError:
@@ -267,22 +273,46 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+
+            # Track whether this cycle did any meaningful work
+            files_changed_this_cycle = set()
+            for t in plan.tasks:
+                files_changed_this_cycle.update(getattr(t, "files_changed", None) or [])
+            any_files_changed = len(files_changed_this_cycle) > 0
+            any_task_completed = any(
+                t.status == "completed" and t.id not in _terminal_before for t in plan.tasks
+            )
+            any_task_failed = any(
+                t.status == "failed" and t.id not in _terminal_before for t in plan.tasks
+            )
+
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+
+            # Check for meaningful progress: plan changed, tests passed,
+            # or actual work was done (files changed, tasks completed/failed)
+            meaningful_progress = (
+                sig != self._prev_sig
+                or (test_result.passed and not skipped)
+                or any_files_changed
+                or any_task_completed
+                or any_task_failed
+            )
+
+            if no_signal and not meaningful_progress:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                if self._no_progress >= 3:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
                     guard_tripped = True
             else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
-                    self._no_progress = 0
-                self._prev_sig = sig
+                self._no_progress = 0
+
+            self._prev_sig = sig
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,

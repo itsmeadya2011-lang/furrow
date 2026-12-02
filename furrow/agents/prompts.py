@@ -41,10 +41,10 @@ You break the user's goal into a small set of parallelizable coding tasks,
 returned as JSON."""
 
 WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system.
-You implement the assigned task by reading, writing, searching, deleting, and
-running code in the workspace using the available tools. Make minimal,
-targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+You implement the assigned task by reading, writing, searching, deleting,
+patching, and running code in the workspace using the available tools. Make
+minimal, targeted changes. When done, respond with a concise summary and no
+further tool calls."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -98,6 +98,7 @@ WORKER_TOOLS: list[dict] = [
             "properties": {
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
+                "context": {"type": "integer", "minimum": 0, "maximum": 10, "default": 0},
             },
             "required": ["pattern"],
         },
@@ -109,6 +110,18 @@ WORKER_TOOLS: list[dict] = [
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
+        },
+    },
+    {
+        "name": "patch_file",
+        "description": "apply a unified diff patch to a file in the workspace. The patch must be a valid unified diff format with --- and +++ headers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "patch": {"type": "string"}
+            },
+            "required": ["path", "patch"],
         },
     },
 ]
