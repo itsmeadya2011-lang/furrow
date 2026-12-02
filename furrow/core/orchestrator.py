@@ -12,6 +12,9 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 _UNSET = object()
 
@@ -50,6 +53,7 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._log = logger.bind(orchestrator_id=id(self))
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -168,26 +172,32 @@ class Orchestrator:
             self._resume_state_missing = False
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
+            self._log.info("resume_state_missing", goal=self.original_goal)
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        self._log.info("run_started", goal=self.original_goal, max_cycles=self.settings.max_cycles)
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
+                self._log.info("max_cycles_reached", cycles=self.cycles)
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
+            self._log.info("cycle_started", cycle=self.cycles)
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self._log.error("planner_failed", cycle=self.cycles, error=str(e), exc_info=True)
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            self._log.info("plan_created", cycle=self.cycles, tasks=len(plan.tasks), rationale=plan.rationale[:200])
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
                                     data={"rationale": plan.rationale, "tasks": len(plan.tasks)}))
             planned = len(plan.tasks)
@@ -197,6 +207,7 @@ class Orchestrator:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
+                self._log.info("no_tasks_planned", cycle=self.cycles)
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
@@ -205,17 +216,20 @@ class Orchestrator:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self._log.error("execute_failed", cycle=self.cycles, error=str(e), exc_info=True)
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            self._log.info("test_started", cycle=self.cycles)
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self._log.error("tester_failed", cycle=self.cycles, error=str(e), exc_info=True)
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
@@ -233,8 +247,10 @@ class Orchestrator:
             summary = self._escape(self._one_line(test_result.summary))
             if test_result.passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
+                self._log.info("tests_passed", cycle=self.cycles, summary=summary)
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
+                self._log.warning("tests_failed", cycle=self.cycles, summary=summary, failures=test_result.failures)
             self._last_test_passed = test_result.passed
             self._tests_skipped = skipped
             if skipped:
@@ -243,6 +259,7 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
+                self._log.info("tests_skipped", cycle=self.cycles)
             elif not test_result.passed:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
@@ -278,6 +295,7 @@ class Orchestrator:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
+                    self._log.warning("no_progress_guard_tripped", cycle=self.cycles, reason=self._stopped_reason)
                     guard_tripped = True
             else:
                 if sig != self._prev_sig or (test_result.passed and not skipped):
@@ -291,13 +309,15 @@ class Orchestrator:
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary)
             try:
-                self.state_store.save(state)
+                await self.state_store.save(state)
+                self._log.debug("state_saved", cycle=self.cycles, path=str(self.state_store.path))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 # The state was NOT written: report the failure (including the
                 # path that could not be written) and do NOT emit STATE_SAVED,
                 # which would tell consumers the state was saved when it was not.
+                self._log.error("state_save_failed", cycle=self.cycles, path=str(self.state_store.path), error=str(e))
                 self.event_bus.emit(
                     Event(type=EventType.ERROR,
                          message=f"could not save state to {self.state_store.path}: {e}")
@@ -315,6 +335,9 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        self._log.info("run_finished", cycles=self.cycles, stopped_reason=self._stopped_reason,
+                       tasks_completed=sum(1 for t in self.tasks if t.status == "completed"),
+                       tasks_failed=sum(1 for t in self.tasks if t.status == "failed"))
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks

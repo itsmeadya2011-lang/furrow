@@ -634,3 +634,209 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_detect_go_mod(tmp_path):
+    """Go project with go.mod should use 'go test'."""
+    (tmp_path / "go.mod").write_text("module example\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "go" in cmd and "test" in cmd
+
+
+def test_detect_jest_config(tmp_path):
+    """Jest config should trigger npm test."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "jest.config.js").write_text("module.exports = {}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "npm" in cmd
+
+
+def test_detect_vitest_config(tmp_path):
+    """Vitest config should trigger npm test."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "vitest.config.ts").write_text("export default {}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "npm" in cmd
+
+
+def test_detect_pnpm_lockfile_prefers_pnpm(tmp_path):
+    """pnpm-lock.yaml should prefer pnpm over npm."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: 5.4")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_yarn_lockfile_prefers_yarn(tmp_path):
+    """yarn.lock should prefer yarn over npm."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "yarn.lock").write_text("# yarn lockfile v1")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
+def test_detect_python_with_requirements_txt(tmp_path):
+    """requirements.txt should trigger pytest."""
+    (tmp_path / "requirements.txt").write_text("pytest\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_detect_python_with_setup_cfg(tmp_path):
+    """setup.cfg should trigger pytest."""
+    (tmp_path / "setup.cfg").write_text("[tool:pytest]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_detect_python_with_tox_ini(tmp_path):
+    """tox.ini should trigger pytest."""
+    (tmp_path / "tox.ini").write_text("[tox]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_rust_project_without_cargo_toml_falls_through(tmp_path):
+    """Rust project without Cargo.toml should not detect cargo."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.rs").write_text("fn main() {}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
+def test_run_with_failing_tests_and_empty_failures_list(tmp_path, monkeypatch):
+    """LLM reports failed but with empty failures list - should extract from output."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    stderr_text = "FAILED tests/test_x.py::test_y - AssertionError\n"
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stderr=stderr_text.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": false, "summary": "failed", "failures": []}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+    assert res.failures  # Should have extracted failures from output
+
+
+def test_run_with_malformed_llm_response(tmp_path, monkeypatch):
+    """Malformed LLM response should fall back to exit code analysis."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='not valid json at all')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    # Should fall back to local analysis (exit code 0 + no failure keywords = pass)
+    assert res.passed is True
+
+
+def test_run_with_llm_returning_non_dict(tmp_path, monkeypatch):
+    """LLM returning array or string instead of object should be handled."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stderr=b"FAILED test_x.py::test_y\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='["not", "a", "dict"]')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+
+
+def test_test_result_parsing_with_unicode(tmp_path, monkeypatch):
+    """Test output with unicode characters should be handled."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    stdout = "✓ test_passes\n✗ test_fails  \u2717\U0001f4a5\n".encode()
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=stdout)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+    assert any("test_fails" in f for f in res.failures)
+
+
+def test_test_timeout_zero_uses_default(tmp_path):
+    """test_timeout of 0 should fall back to default."""
+    settings = Settings(_env_file=None, workspace=tmp_path)
+    settings = settings.model_copy(update={"test_timeout": 0})
+    assert resolve_test_timeout(settings) == 600.0
+
+
+def test_test_timeout_negative_uses_default(tmp_path):
+    """Negative test_timeout should fall back to default."""
+    settings = Settings(_env_file=None, workspace=tmp_path)
+    settings = settings.model_copy(update={"test_timeout": -1})
+    assert resolve_test_timeout(settings) == 600.0
+
+
+def test_run_summary_includes_exit_code(tmp_path, monkeypatch):
+    """Run summary should include exit code when tests fail."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=2, stderr=b"error: no tests collected\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert "exit status 2" in res.summary or "exited with status 2" in res.summary
+
+
+def test_workspace_with_nested_node_modules(tmp_path):
+    """Detection should skip node_modules directory."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "node_modules" / "some-package").mkdir(parents=True)
+    (tmp_path / "node_modules" / "some-package" / "package.json").write_text('{"name": "pkg"}')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]

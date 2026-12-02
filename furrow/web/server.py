@@ -16,11 +16,13 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import time
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
 from furrow.config import RunResult, Settings, settings
@@ -30,7 +32,43 @@ from furrow.core.state import StateStore
 
 logger = logging.getLogger(__name__)
 
+# Rate limiting storage
+_rate_limit_storage: dict[str, list[float]] = {}
+
+def check_rate_limit(client_ip: str, max_requests: int = 60, window_seconds: int = 60) -> bool:
+    """Check if client has exceeded rate limit."""
+    now = time.time()
+    if client_ip not in _rate_limit_storage:
+        _rate_limit_storage[client_ip] = []
+    
+    # Remove old entries
+    _rate_limit_storage[client_ip] = [
+        ts for ts in _rate_limit_storage[client_ip] if now - ts < window_seconds
+    ]
+    
+    if len(_rate_limit_storage[client_ip]) >= max_requests:
+        return False
+    
+    _rate_limit_storage[client_ip].append(now)
+    return True
+
+async def rate_limit_dependency(request: Request) -> None:
+    """FastAPI dependency for rate limiting."""
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(client_ip):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
 app = FastAPI(title="Furrow")
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, restrict to specific origins
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 POLL_INTERVAL = 0.05
 
@@ -584,11 +622,22 @@ async def index() -> HTMLResponse:
     return HTMLResponse(content=INDEX_HTML)
 
 
+@app.get("/health")
+async def health_check() -> dict[str, Any]:
+    """Health check endpoint for load balancers and monitoring."""
+    return {
+        "status": "healthy",
+        "service": "furrow",
+        "version": "0.1.0",
+        "running": bool(_CURRENT.get("running")),
+    }
+
+
 @app.get("/api/state")
-async def api_state() -> dict[str, Any]:
+async def api_state(request: Request, _: None = Depends(rate_limit_dependency)) -> dict[str, Any]:
     """The persisted run state, if there is one."""
     store = _state_store()
-    state = store.load()
+    state = await store.load()
     return {
         "state": state.model_dump(mode="json") if state is not None else None,
         "exists": store.exists(),
@@ -596,7 +645,7 @@ async def api_state() -> dict[str, Any]:
 
 
 @app.get("/api/status")
-async def api_status() -> dict[str, Any]:
+async def api_status(request: Request, _: None = Depends(rate_limit_dependency)) -> dict[str, Any]:
     """Status of the run that is currently active."""
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
@@ -609,7 +658,7 @@ async def api_status() -> dict[str, Any]:
 
 
 @app.post("/api/start")
-async def api_start(request: StartRequest) -> JSONResponse:
+async def api_start(request: StartRequest, _: None = Depends(rate_limit_dependency)) -> JSONResponse:
     """Start a background run for the given goal."""
     if _CURRENT.get("running"):
         return JSONResponse(
@@ -623,7 +672,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             content={"started": False, "error": "goal is required"},
         )
     if not goal:
-        state = _state_store().load()
+        state = await _state_store().load()
         goal = state.original_goal if state is not None else ""
         if not goal:
             return JSONResponse(
@@ -656,7 +705,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
 
 
 @app.post("/api/stop")
-async def api_stop() -> JSONResponse:
+async def api_stop(request: Request, _: None = Depends(rate_limit_dependency)) -> JSONResponse:
     """Stop the currently running background run, if any."""
     running = _CURRENT.get("running")
     task = _CURRENT.get("task")

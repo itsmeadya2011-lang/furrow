@@ -226,7 +226,7 @@ def status(workspace: Path | None) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
+    state = store.load_sync()
     if state is None:
         click.echo("No furrow run state found.")
         return
@@ -263,7 +263,7 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""
     run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
+    state = store.load_sync()
     if state is None:
         click.secho("No furrow run state found to resume.", fg="red")
         sys.exit(1)

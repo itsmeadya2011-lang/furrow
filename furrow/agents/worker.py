@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -14,6 +15,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -727,30 +731,88 @@ class WorkerAgent:
         name = tc.name
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
+            logger.warning("invalid_tool_arguments", task_id=self.task.id, tool=name, arguments=tc.arguments)
             return "error: invalid tool arguments"
+        
+        # Validate required arguments per tool
+        validation_error = self._validate_tool_args(name, args)
+        if validation_error:
+            logger.warning("tool_validation_failed", task_id=self.task.id, tool=name, error=validation_error)
+            return f"error: {validation_error}"
+        
         if name == "read_file":
             return await self._read_file(str(args.get("path", "")))
         if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
+            return await self._write_file(str(args.get("path", "")), args["content"])
         if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
+            path = args.get("path")
+            return await self._list_files(str(path) if path is not None else ".")
         if name == "run_command":
             return await self._run_command(str(args.get("command", "")))
         if name == "search":
+            path = args.get("path")
             return await self._search(
                 str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
+                str(path) if path is not None else ".",
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        logger.warning("unknown_tool", task_id=self.task.id, tool=name)
         return f"unknown tool: {name}"
+
+    def _validate_tool_args(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        """Validate tool arguments and return error message if invalid."""
+        if tool_name == "read_file":
+            path = args.get("path")
+            if not path or not isinstance(path, str) or not path.strip():
+                return "read_file: 'path' is required and must be a non-empty string"
+            if len(path) > 4096:
+                return "read_file: 'path' too long (max 4096 chars)"
+        
+        elif tool_name == "write_file":
+            path = args.get("path")
+            if not path or not isinstance(path, str) or not path.strip():
+                return "write_file: 'path' is required and must be a non-empty string"
+            if len(path) > 4096:
+                return "write_file: 'path' too long (max 4096 chars)"
+            content = args.get("content")
+            if content is None:
+                return "write_file: 'content' is required"
+            if not isinstance(content, str):
+                return "write_file: 'content' must be a string"
+            if len(content) > 10_000_000:  # 10MB limit
+                return "write_file: 'content' too large (max 10MB)"
+        
+        elif tool_name == "list_files":
+            path = args.get("path")
+            if path is not None and (not isinstance(path, str) or len(path) > 4096):
+                return "list_files: 'path' must be a string with max 4096 chars"
+        
+        elif tool_name == "run_command":
+            command = args.get("command")
+            if not command or not isinstance(command, str) or not command.strip():
+                return "run_command: 'command' is required and must be a non-empty string"
+            if len(command) > 10000:
+                return "run_command: 'command' too long (max 10000 chars)"
+        
+        elif tool_name == "search":
+            pattern = args.get("pattern")
+            if not pattern or not isinstance(pattern, str) or not pattern.strip():
+                return "search: 'pattern' is required and must be a non-empty string"
+            if len(pattern) > 500:
+                return "search: 'pattern' too long (max 500 chars)"
+            path = args.get("path")
+            if path is not None and (not isinstance(path, str) or len(path) > 4096):
+                return "search: 'path' must be a string with max 4096 chars"
+        
+        elif tool_name == "delete_file":
+            path = args.get("path")
+            if not path or not isinstance(path, str) or not path.strip():
+                return "delete_file: 'path' is required and must be a non-empty string"
+            if len(path) > 4096:
+                return "delete_file: 'path' too long (max 4096 chars)"
+        
+        return None
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
@@ -911,6 +973,7 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            logger.warning("command_denied", task_id=self.task.id, command=command[:200])
             return "error: command denied"
         try:
             shlex.split(command)
@@ -946,10 +1009,12 @@ class WorkerAgent:
                     **spawn_kwargs,
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("command_spawn_failed", task_id=self.task.id, command=command[:200], error=str(exc))
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
+            logger.warning("command_timeout", task_id=self.task.id, command=command[:200], timeout=timeout)
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
@@ -959,7 +1024,10 @@ class WorkerAgent:
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         if proc.returncode is not None and proc.returncode != 0:
+            logger.info("command_failed", task_id=self.task.id, command=command[:200], exit_code=proc.returncode)
             combined += f"\n[exit status {proc.returncode}]"
+        else:
+            logger.info("command_succeeded", task_id=self.task.id, command=command[:200])
         return combined
 
     @staticmethod

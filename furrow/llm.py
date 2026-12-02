@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -30,6 +32,97 @@ except ImportError:  # pragma: no cover - tenacity is a declared dependency
     _TENACITY_AVAILABLE = False
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+
+class CircuitState(Enum):
+    """Circuit breaker states."""
+    CLOSED = "closed"      # Normal operation, requests pass through
+    OPEN = "open"          # Failing, requests blocked
+    HALF_OPEN = "half_open"  # Testing if service recovered
+
+
+class CircuitBreaker:
+    """Circuit breaker for LLM provider failures.
+    
+    Prevents cascading failures by stopping requests to a failing provider
+    and allowing it time to recover.
+    """
+    
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        recovery_timeout: float = 60.0,
+        half_open_max_calls: int = 3,
+    ) -> None:
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout = recovery_timeout
+        self.half_open_max_calls = half_open_max_calls
+        
+        self._state = CircuitState.CLOSED
+        self._failure_count = 0
+        self._last_failure_time: float | None = None
+        self._half_open_calls = 0
+        self._lock = asyncio.Lock()
+    
+    @property
+    def state(self) -> CircuitState:
+        return self._state
+    
+    def _check_state_transition(self) -> None:
+        """Check if circuit should transition states."""
+        now = time.monotonic()
+        
+        if self._state == CircuitState.OPEN:
+            if self._last_failure_time and (now - self._last_failure_time) >= self.recovery_timeout:
+                self._state = CircuitState.HALF_OPEN
+                self._half_open_calls = 0
+                logger.info("circuit_breaker_half_open", provider="llm")
+        elif self._state == CircuitState.HALF_OPEN:
+            if self._half_open_calls >= self.half_open_max_calls:
+                self._state = CircuitState.CLOSED
+                self._failure_count = 0
+                logger.info("circuit_breaker_closed", provider="llm")
+    
+    async def call(self, func: Callable[[], Awaitable[T]]) -> T:
+        """Execute a call with circuit breaker protection."""
+        async with self._lock:
+            self._check_state_transition()
+            
+            if self._state == CircuitState.OPEN:
+                raise CircuitBreakerOpenError("Circuit breaker is OPEN - provider unavailable")
+            
+            if self._state == CircuitState.HALF_OPEN:
+                self._half_open_calls += 1
+        
+        try:
+            result = await func()
+            async with self._lock:
+                if self._state == CircuitState.HALF_OPEN:
+                    # Success in half-open state closes the circuit
+                    self._state = CircuitState.CLOSED
+                    self._failure_count = 0
+                    logger.info("circuit_breaker_closed_after_success", provider="llm")
+                elif self._state == CircuitState.CLOSED:
+                    self._failure_count = 0
+            return result
+        except Exception as exc:
+            async with self._lock:
+                self._failure_count += 1
+                self._last_failure_time = time.monotonic()
+                
+                if self._state == CircuitState.HALF_OPEN:
+                    # Any failure in half-open reopens the circuit
+                    self._state = CircuitState.OPEN
+                    logger.warning("circuit_breaker_reopened", provider="llm", failure_count=self._failure_count)
+                elif self._state == CircuitState.CLOSED and self._failure_count >= self.failure_threshold:
+                    self._state = CircuitState.OPEN
+                    logger.warning("circuit_breaker_opened", provider="llm", failure_count=self._failure_count)
+            raise
+
+
+class CircuitBreakerOpenError(Exception):
+    """Raised when circuit breaker is open."""
+    pass
 
 #: Directories that never hold first-party source and would only flood a
 #: listing: version-control internals, caches, virtualenvs, dependency
@@ -258,6 +351,15 @@ class LLMClient:
         self._openai: AsyncOpenAI | None = None
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
+        # Circuit breaker per provider
+        self._circuit_breakers: dict[Provider, CircuitBreaker] = {
+            Provider.ANTHROPIC: CircuitBreaker(),
+            Provider.OPENAI: CircuitBreaker(),
+            Provider.OLLAMA: CircuitBreaker(),
+        }
+    
+    def _get_circuit_breaker(self, provider: Provider) -> CircuitBreaker:
+        return self._circuit_breakers.get(provider, CircuitBreaker())
 
     @property
     def anthropic(self) -> AsyncAnthropic:
@@ -318,8 +420,14 @@ class LLMClient:
 
         The call is retried up to ``settings.max_retries`` attempts. Errors that
         are not retryable (see :func:`_is_retryable`) are raised immediately.
+        Also uses circuit breaker to prevent cascading failures.
         """
         max_attempts = max(1, int(self.settings.max_retries))
+        provider = self.settings.provider
+        circuit_breaker = self._get_circuit_breaker(provider)
+
+        async def call_with_circuit_breaker() -> T:
+            return await circuit_breaker.call(call)
 
         if _TENACITY_AVAILABLE:
             async for attempt_manager in AsyncRetrying(
@@ -329,12 +437,15 @@ class LLMClient:
                 reraise=True,
             ):
                 with attempt_manager:
-                    return await call()
+                    return await call_with_circuit_breaker()
 
         last_exc: Exception | None = None
         for attempt_index in range(max_attempts):
             try:
-                return await call()
+                return await call_with_circuit_breaker()
+            except CircuitBreakerOpenError:
+                # Don't retry if circuit is open - fail fast
+                raise
             except Exception as exc:
                 last_exc = exc
                 if attempt_index + 1 >= max_attempts or not _is_retryable(exc):
