@@ -6,9 +6,14 @@ fallback to stdlib logging if structlog is missing.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import sys
+import uuid
 from typing import Any
+
+# Context variable for run correlation ID
+_run_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("run_id", default=None)
 
 
 def _configure_stdlib_fallback(level: str = "INFO") -> None:
@@ -64,3 +69,31 @@ def get_logger(name: str) -> Any:
     if _STRUCTLOG_AVAILABLE:
         return structlog.get_logger(name)
     return logging.getLogger(name)
+
+
+def set_run_id(run_id: str | None = None) -> str:
+    """Set the run correlation ID for the current context. Returns the ID."""
+    if run_id is None:
+        run_id = uuid.uuid4().hex[:12]
+    _run_id_var.set(run_id)
+    return run_id
+
+
+def get_run_id() -> str | None:
+    """Get the current run correlation ID."""
+    return _run_id_var.get()
+
+
+def clear_run_id() -> None:
+    """Clear the run correlation ID."""
+    _run_id_var.set(None)
+
+
+def bind_run_context(logger: Any, **kwargs: Any) -> Any:
+    """Bind run context (run_id, cycle, task_id, etc.) to a logger."""
+    run_id = get_run_id()
+    if run_id:
+        kwargs.setdefault("run_id", run_id)
+    if _STRUCTLOG_AVAILABLE and hasattr(logger, "bind"):
+        return logger.bind(**kwargs)
+    return logger

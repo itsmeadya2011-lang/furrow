@@ -22,6 +22,16 @@ class FakeWorker:
         return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
 
 
+class FailingWorker:
+    """Worker that always fails, for testing no-progress guard."""
+    def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+        self.task = task
+        self._order = None
+
+    async def run(self):
+        return WorkerResult(summary=f"failed {self.task.id}", success=False, files_changed=[], error="boom")
+
+
 class FakePlanner:
     def __init__(self, tasks=None, raise_valueerror=False, raise_runtimeerror=False):
         self.tasks = (
@@ -225,7 +235,7 @@ async def test_max_parallel(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_progress_guard(tmp_path, monkeypatch):
-    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingWorker)
     settings = make_settings(tmp_path, max_cycles=10)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
@@ -807,17 +817,26 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
             calls.append(self.task.id)
             return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
 
+    class DynamicPlanner:
+        """Planner that returns different task descriptions on subsequent calls."""
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                tasks = [TaskModel(id="t1", description="do t1")]
+            else:
+                tasks = [TaskModel(id="t1", description="do t1 differently")]
+            return Plan(tasks=tasks, rationale="r")
+
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
     settings = make_settings(tmp_path, max_cycles=5)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.planner = DynamicPlanner()
     orch.tester = FakeTester(passed=False)
-    await orch.run()  # cycle 1
-
-    # Now change the plan description for next cycle
-    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
-    await orch.run()  # cycle 2
+    await orch.run()  # runs 2 cycles (second cycle changes description)
     assert len(calls) == 2
     assert orch.tasks[0].attempts == 2
 

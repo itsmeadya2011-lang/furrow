@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +13,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_run_id, set_run_id
 
 _UNSET = object()
 
@@ -50,6 +52,9 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        # Run correlation ID for structured logging
+        self.run_id = get_run_id() or uuid.uuid4().hex[:12]
+        set_run_id(self.run_id)
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -162,40 +167,53 @@ class Orchestrator:
             return text.replace("[", "\\[")
         return str(escape(text))
 
+    def _event_data(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Build event data dict with run_id and cycle."""
+        data = {"run_id": self.run_id, "cycle": self.cycles}
+        if extra:
+            data.update(extra)
+        return data
+
     async def run(self) -> RunResult:
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
             self.event_bus.emit(Event(type=EventType.LOG,
-                                      message="no state file found, starting fresh"))
+                                      message="no state file found, starting fresh",
+                                      data=self._event_data()))
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
+            # Check total cost budget at start of cycle (for resumed runs)
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded: ${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f}"
+                self.event_bus.emit(Event(type=EventType.LOG, message=self._stopped_reason, data=self._event_data()))
+                break
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
-            self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data=self._event_data()))
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e), data=self._event_data()))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
-                                    data={"rationale": plan.rationale, "tasks": len(plan.tasks)}))
+                                    data=self._event_data({"rationale": plan.rationale, "tasks": len(plan.tasks)})))
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
             if not plan.tasks:
                 self.event_bus.emit(
-                    Event(type=EventType.LOG, message="no tasks planned - goal complete")
+                    Event(type=EventType.LOG, message="no tasks planned - goal complete", data=self._event_data())
                 )
                 self._stopped_reason = "goal complete"
                 break
@@ -205,18 +223,18 @@ class Orchestrator:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e), data=self._event_data()))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
-            self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
+            self.event_bus.emit(Event(type=EventType.TEST_STARTED, data=self._event_data()))
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e), data=self._event_data()))
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -227,7 +245,7 @@ class Orchestrator:
             self.event_bus.emit(
                 Event(
                     type=EventType.TEST_FINISHED,
-                    data={"passed": test_result.passed, "summary": test_result.summary},
+                    data=self._event_data({"passed": test_result.passed, "summary": test_result.summary}),
                 )
             )
             summary = self._escape(self._one_line(test_result.summary))
@@ -255,6 +273,17 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+
+            # Cost budget enforcement
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded: ${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f}"
+                self.event_bus.emit(Event(type=EventType.LOG, message=self._stopped_reason, data=self._event_data()))
+                break
+            if self.settings.max_cost_per_cycle_usd and cycle_usage.cost_usd >= self.settings.max_cost_per_cycle_usd:
+                self._stopped_reason = f"per-cycle cost budget exceeded: ${cycle_usage.cost_usd:.6f} >= ${self.settings.max_cost_per_cycle_usd:.6f}"
+                self.event_bus.emit(Event(type=EventType.LOG, message=self._stopped_reason, data=self._event_data()))
+                break
+
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -265,22 +294,41 @@ class Orchestrator:
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
             ))
-            self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+            self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data=self._event_data()))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+
+            # Enhanced no-progress detection: track multiple progress signals
+            files_changed_this_cycle = len({f for t in plan.tasks for f in (getattr(t, "files_changed", None) or [])})
+            tasks_completed_this_cycle = sum(1 for t in plan.tasks if t.status == "completed")
+            tests_actually_ran = not skipped
+
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
+
+            # Progress is made if any of these occurred:
+            # - Plan signature changed (new tasks or modified descriptions)
+            # - Files were actually changed
+            # - Tasks were completed
+            # - Tests ran and passed (strongest signal)
+            progress_made = (
+                sig != self._prev_sig
+                or files_changed_this_cycle > 0
+                or tasks_completed_this_cycle > 0
+                or (test_result.passed and tests_actually_ran)
+            )
+
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if no_signal and not progress_made:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                if self._no_progress >= 3:  # Allow 3 cycles of no progress before stopping
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
                     guard_tripped = True
             else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
+                if progress_made:
                     self._no_progress = 0
                 self._prev_sig = sig
 
@@ -300,11 +348,12 @@ class Orchestrator:
                 # which would tell consumers the state was saved when it was not.
                 self.event_bus.emit(
                     Event(type=EventType.ERROR,
-                         message=f"could not save state to {self.state_store.path}: {e}")
+                         message=f"could not save state to {self.state_store.path}: {e}",
+                         data=self._event_data())
                 )
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
-                                        data={"path": str(self.state_store.path)}))
+                                        data=self._event_data({"path": str(self.state_store.path)})))
             if guard_tripped:
                 break
 
@@ -315,6 +364,9 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        self.event_bus.emit(Event(type=EventType.LOG,
+                                 message=f"Run finished: {self._stopped_reason}",
+                                 data=self._event_data()))
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
@@ -325,7 +377,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
-        return RunResult(
+        result = RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
             tasks_completed=completed,
@@ -338,6 +390,7 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+        return result
 
     def _context(self) -> str:
         if self._feedback:
@@ -422,12 +475,13 @@ class Orchestrator:
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
-                                        message=f"task {task.id} already completed - skipping"))
+                                        message=f"task {task.id} already completed - skipping",
+                                        data=self._event_data({"task": task.id})))
                 return
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
-                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
+                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data=self._event_data({"task": task.id})))
                 try:
                     result = await worker_for(task).run()
                 except asyncio.CancelledError:
@@ -444,18 +498,18 @@ class Orchestrator:
                         Event(
                             type=EventType.ERROR,
                             message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
+                            data=self._event_data({"task": task.id, "error": task.error,
+                                  "attempts": task.attempts}),
                         )
                     )
                     self.event_bus.emit(
                         Event(
                             type=EventType.TASK_FINISHED,
-                            data={
+                            data=self._event_data({
                                 "task": task.id,
                                 "success": False,
                                 "summary": str(task.error or ""),
-                            },
+                            }),
                         )
                     )
                     task_id = self._escape(task.id)
@@ -465,7 +519,8 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.attempts} of {max_retries + 1})",
+                                 data=self._event_data({"task": task.id}))
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -487,11 +542,11 @@ class Orchestrator:
                     self.event_bus.emit(
                         Event(
                             type=EventType.TASK_FINISHED,
-                            data={
+                            data=self._event_data({
                                 "task": task.id,
                                 "success": task.status == "completed",
                                 "summary": str(task.result or ""),
-                            },
+                            }),
                         )
                     )
                     task_id = self._escape(task.id)
@@ -503,7 +558,8 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.attempts} of {max_retries + 1})",
+                                 data=self._event_data({"task": task.id}))
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -518,18 +574,18 @@ class Orchestrator:
                         Event(
                             type=EventType.ERROR,
                             message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
+                            data=self._event_data({"task": task.id, "error": task.error,
+                                  "attempts": task.attempts}),
                         )
                     )
                     self.event_bus.emit(
                         Event(
                             type=EventType.TASK_FINISHED,
-                            data={
+                            data=self._event_data({
                                 "task": task.id,
                                 "success": False,
                                 "summary": str(task.error or ""),
-                            },
+                            }),
                         )
                     )
                     task_id = self._escape(task.id)
@@ -539,7 +595,8 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.attempts} of {max_retries + 1})",
+                                 data=self._event_data({"task": task.id}))
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -568,14 +625,14 @@ class Orchestrator:
                         Event(
                             type=EventType.ERROR,
                             message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error},
+                            data=self._event_data({"task": task.id, "error": task.error}),
                         )
                     )
                     self.event_bus.emit(
                         Event(
                             type=EventType.TASK_FINISHED,
-                            data={"task": task.id, "success": False,
-                                  "summary": task.error},
+                            data=self._event_data({"task": task.id, "success": False,
+                                  "summary": task.error}),
                         )
                     )
 
@@ -606,6 +663,7 @@ class Orchestrator:
                         Event(
                             type=EventType.LOG,
                             message=f"task {t.id} already failed - not retrying",
+                            data=self._event_data({"task": t.id}),
                         )
                     )
                     unavailable.add(t.id)

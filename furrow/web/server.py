@@ -152,6 +152,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 <pre id="log"></pre>
+<div class="panel" id="deps-panel" style="display:none;">
+  <div class="panel-head">
+    <span class="panel-id">Task Dependencies</span>
+    <button id="deps-toggle" style="margin-left:auto; padding:.2rem .5rem; font-size:.8rem;">Hide</button>
+  </div>
+  <div id="deps-graph" style="font-family: monospace; font-size: .9rem; white-space: pre-wrap; overflow: auto; max-height: 300px;"></div>
+</div>
 <div class="panels" id="tasks"></div>
 <script>
   const logEl = document.getElementById('log');
@@ -223,8 +230,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       hint.className = 'panel-empty';
       hint.textContent = 'No run yet \u2014 enter a goal and click Start.';
       tasksEl.appendChild(hint);
+      // Hide dependency panel when no tasks
+      document.getElementById('deps-panel').style.display = 'none';
       return;
     }
+    // Show dependency panel
+    document.getElementById('deps-panel').style.display = 'block';
+    renderDependencyGraph(list);
     list.forEach(function (task) {
       const status = text(task.status) || 'pending';
 
@@ -253,6 +265,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      // Show dependencies
+      const deps = task.dependencies || [];
+      if (deps.length > 0) {
+        const depsEl = document.createElement('span');
+        depsEl.textContent = 'depends on: ' + deps.map(d => '#' + d).join(', ');
+        depsEl.style.marginLeft = '1rem';
+        depsEl.style.color = '#8a93a5';
+        depsEl.style.fontSize = '0.85rem';
+        meta.appendChild(depsEl);
+      }
+
+      // Show files changed
+      const filesChanged = task.files_changed || [];
+      if (filesChanged.length > 0) {
+        const filesEl = document.createElement('span');
+        filesEl.textContent = 'files: ' + filesChanged.join(', ');
+        filesEl.style.marginLeft = '1rem';
+        filesEl.style.color = '#4c8dff';
+        filesEl.style.fontSize = '0.85rem';
+        meta.appendChild(filesEl);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
@@ -274,6 +308,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       tasksEl.appendChild(panel);
     });
+  }
+
+  function renderDependencyGraph(tasks) {
+    const depsEl = document.getElementById('deps-graph');
+    const toggleEl = document.getElementById('deps-toggle');
+    const panelEl = document.getElementById('deps-panel');
+
+    // Build adjacency list
+    const taskMap = new Map();
+    tasks.forEach(t => taskMap.set(text(t.id), t));
+
+    // Simple text-based graph rendering
+    let output = '';
+    tasks.forEach(task => {
+      const id = text(task.id);
+      const status = text(task.status) || 'pending';
+      const deps = task.dependencies || [];
+      const statusIcon = status === 'completed' ? '✓' :
+                         status === 'running' ? '⟳' :
+                         status === 'failed' ? '✗' :
+                         status === 'blocked' ? '⊘' : '○';
+      output += statusIcon + ' #' + id + ': ' + text(task.description).slice(0, 60) + '\n';
+      if (deps.length > 0) {
+        deps.forEach(dep => {
+          const depTask = taskMap.get(dep);
+          const depStatus = depTask ? (text(depTask.status) || 'pending') : 'unknown';
+          const depIcon = depStatus === 'completed' ? '✓' :
+                          depStatus === 'running' ? '⟳' :
+                          depStatus === 'failed' ? '✗' :
+                          depStatus === 'blocked' ? '⊘' : '○';
+          output += '   ↳ depends on: #' + dep + ' ' + depIcon + ' ' + text(depTask?.description || '').slice(0, 40) + '\n';
+        });
+      }
+      output += '\n';
+    });
+
+    depsEl.textContent = output || 'No dependencies';
+
+    // Toggle handler
+    toggleEl.onclick = function() {
+      const isHidden = depsEl.style.display === 'none';
+      depsEl.style.display = isHidden ? 'block' : 'none';
+      toggleEl.textContent = isHidden ? 'Hide' : 'Show';
+    };
   }
 
   async function loadState() {

@@ -721,6 +721,10 @@ class WorkerAgent:
         parts.append(f"Task: {self.task.description}")
         parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
         parts.append(f"Workspace: {self.workspace}")
+        # Early-exit hint: if the task can be completed by reading/analyzing
+        # existing code without making changes, respond with a summary immediately.
+        if self.task.files and all(f.endswith(('.py', '.js', '.ts', '.json', '.md', '.txt', '.yaml', '.yml')) for f in self.task.files):
+            parts.append("Note: If this task only requires reading/analyzing existing files and no modifications, provide your analysis as a text response with NO tool calls to complete immediately.")
         return "\n".join(parts)
 
     async def _execute_tool(self, tc: ToolCall) -> str:
