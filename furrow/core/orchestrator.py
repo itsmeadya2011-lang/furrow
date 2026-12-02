@@ -365,6 +365,10 @@ class Orchestrator:
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
+                        # The retry budget is enforced within a cycle, not across
+                        # cycles: give the task a fresh attempt counter so it can
+                        # use the full budget again in this cycle.
+                        old.attempts = 0
                     else:
                         pt.status = "failed"
                 elif old.status == "blocked":
@@ -557,7 +561,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

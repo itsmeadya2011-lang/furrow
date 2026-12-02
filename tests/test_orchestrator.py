@@ -710,6 +710,51 @@ async def test_merge_plan_retries_failed_with_attempts_left(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_merge_plan_resets_attempts_when_retrying_failed_task(tmp_path, monkeypatch):
+    """The retry budget is enforced within a cycle: a failed task with
+    remaining retries gets a fresh attempt counter when it is reset to pending."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 1  # used one attempt in a previous cycle
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 0  # fresh attempt counter for this cycle
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_keeps_attempts_when_exhausted_task_stays_failed(tmp_path, monkeypatch):
+    """An exhausted failed task stays failed and keeps its attempt counter."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 1  # exhausted budget (max_task_retries == 0)
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "failed"
+    assert plan.tasks[0].attempts == 1  # unchanged
+
+
+@pytest.mark.asyncio
 async def test_merge_plan_keeps_recorded_result_and_error_when_plan_is_none(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
