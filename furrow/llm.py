@@ -407,7 +407,7 @@ class LLMClient:
             usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
         except Exception:
             usage.cost_usd = 0.0
-        self.total_usage.add(usage)
+        self.total_usage.add_by_model(model, usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _complete_openai(
@@ -440,7 +440,7 @@ class LLMClient:
             usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
         except Exception:
             usage.cost_usd = 0.0
-        self.total_usage.add(usage)
+        self.total_usage.add_by_model(model, usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _chat_anthropic(
@@ -489,7 +489,7 @@ class LLMClient:
             usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
         except Exception:
             usage.cost_usd = 0.0
-        self.total_usage.add(usage)
+        self.total_usage.add_by_model(model, usage)
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -549,7 +549,7 @@ class LLMClient:
             usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
         except Exception:
             usage.cost_usd = 0.0
-        self.total_usage.add(usage)
+        self.total_usage.add_by_model(model, usage)
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,

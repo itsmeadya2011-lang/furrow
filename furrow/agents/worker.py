@@ -750,6 +750,10 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "apply_diff":
+            return await self._apply_diff(
+                str(args.get("path", "")), str(args.get("diff", ""))
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +906,145 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _apply_diff(self, path: str, diff: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not diff.strip():
+            return "error: empty diff"
+        try:
+            # Read current file content
+            if resolved.exists():
+                current_content = resolved.read_text(encoding="utf-8")
+            else:
+                current_content = ""
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+
+        # Apply the unified diff using the patch command
+        try:
+            import tempfile
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".patch", delete=False) as pf:
+                pf.write(diff)
+                patch_file = pf.name
+
+            # Try using patch command first
+            import shutil
+            patch_cmd = shutil.which("patch")
+            if patch_cmd:
+                result = await self._run_patch_command(patch_cmd, patch_file, resolved)
+                if result is not None:
+                    return result
+        except Exception:
+            pass
+
+        # Fallback: manual diff application using difflib
+        try:
+            new_content = self._apply_unified_diff(current_content, diff)
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(new_content, encoding="utf-8")
+            rel = str(resolved.relative_to(self.workspace.resolve()))
+            self.files_changed.add(rel)
+            return f"applied diff to {path}"
+        except Exception as exc:
+            return f"error: failed to apply diff: {exc}"
+
+    def _apply_unified_diff(self, original: str, diff: str) -> str:
+        """Apply a unified diff to original content. Returns new content."""
+        import difflib
+        original_lines = original.splitlines(keepends=True)
+        diff_lines = diff.splitlines(keepends=True)
+
+        # Parse the unified diff
+        i = 0
+        while i < len(diff_lines):
+            line = diff_lines[i]
+            if line.startswith("---") or line.startswith("+++"):
+                i += 1
+                continue
+            if line.startswith("@@"):
+                # Parse hunk header: @@ -start,count +start,count @@
+                import re
+                match = re.match(r"^@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", line)
+                if not match:
+                    i += 1
+                    continue
+                old_start = int(match.group(1)) - 1  # Convert to 0-indexed
+                old_count = int(match.group(2)) if match.group(2) else 1
+                new_start = int(match.group(3)) - 1
+                new_count = int(match.group(4)) if match.group(4) else 1
+
+                # Collect hunk lines
+                hunk_lines = []
+                i += 1
+                while i < len(diff_lines) and not diff_lines[i].startswith("@@"):
+                    hunk_lines.append(diff_lines[i])
+                    i += 1
+
+                # Apply hunk
+                original_lines = self._apply_hunk(original_lines, old_start, old_count, hunk_lines)
+                continue
+            i += 1
+
+        return "".join(original_lines)
+
+    def _apply_hunk(self, lines: list[str], start: int, count: int, hunk_lines: list[str]) -> list[str]:
+        """Apply a single diff hunk to lines."""
+        result = []
+        result.extend(lines[:start])
+        src_idx = start
+        for line in hunk_lines:
+            if line.startswith(" "):
+                # Context line - must match
+                if src_idx < len(lines) and lines[src_idx].rstrip("\n") == line[1:].rstrip("\n"):
+                    result.append(lines[src_idx])
+                    src_idx += 1
+                else:
+                    raise ValueError(f"Context mismatch at line {src_idx}")
+            elif line.startswith("-"):
+                # Deleted line - skip in source
+                if src_idx < len(lines) and lines[src_idx].rstrip("\n") == line[1:].rstrip("\n"):
+                    src_idx += 1
+                else:
+                    raise ValueError(f"Delete mismatch at line {src_idx}")
+            elif line.startswith("+"):
+                # Added line
+                result.append(line[1:] + "\n")
+            else:
+                raise ValueError(f"Invalid diff line: {line[:50]}")
+        # Add remaining context lines
+        result.extend(lines[src_idx:src_idx + (count - (src_idx - start))])
+        result.extend(lines[src_idx + (count - (src_idx - start)):])
+        return result
+
+    async def _run_patch_command(self, patch_cmd: str, patch_file: str, target: Path) -> str | None:
+        """Try to apply patch using the patch command. Returns result string or None if failed."""
+        import os
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                patch_cmd, "-p0", "-i", patch_file,
+                cwd=str(self.workspace),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            out = stdout.decode("utf-8", errors="replace")
+            err = stderr.decode("utf-8", errors="replace")
+            if proc.returncode == 0:
+                rel = str(target.relative_to(self.workspace.resolve()))
+                self.files_changed.add(rel)
+                os.unlink(patch_file)
+                return f"applied diff to {target}"
+            os.unlink(patch_file)
+            return None
+        except Exception:
+            try:
+                os.unlink(patch_file)
+            except Exception:
+                pass
+            return None
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

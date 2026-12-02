@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import os
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class Provider(str, Enum):
@@ -78,6 +82,8 @@ class Usage(BaseModel):
     output_tokens: int = 0
     calls: int = 0
     cost_usd: float = 0.0
+    # Per-model breakdown: model_name -> Usage
+    by_model: dict[str, "Usage"] = Field(default_factory=dict)
 
     @property
     def total_tokens(self) -> int:
@@ -91,6 +97,31 @@ class Usage(BaseModel):
         self.calls += other.calls
         self.cost_usd += other.cost_usd
         return self
+
+    def add_by_model(self, model: str, other: Usage) -> Usage:
+        """Accumulate *other* into the per-model bucket and return self."""
+        if model not in self.by_model:
+            self.by_model[model] = Usage()
+        bucket = self.by_model[model]
+        bucket.input_tokens += other.input_tokens
+        bucket.output_tokens += other.output_tokens
+        bucket.calls += other.calls
+        bucket.cost_usd += other.cost_usd
+        self.add(other)
+        return self
+
+    def model_breakdown(self) -> dict[str, dict[str, Any]]:
+        """Return a summary dict for each model."""
+        return {
+            model: {
+                "input_tokens": u.input_tokens,
+                "output_tokens": u.output_tokens,
+                "total_tokens": u.total_tokens,
+                "calls": u.calls,
+                "cost_usd": u.cost_usd,
+            }
+            for model, u in self.by_model.items()
+        }
 
 
 class RunResult(BaseModel):
@@ -139,6 +170,40 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if isinstance(v, str):
+            level = v.upper()
+            valid = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+            if level in valid:
+                return level
+        return "INFO"
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _validate_provider(cls, v: Any) -> Provider:
+        if isinstance(v, Provider):
+            return v
+        if isinstance(v, str):
+            try:
+                return Provider(v.lower())
+            except ValueError:
+                pass
+        return Provider.ANTHROPIC
+
+    @model_validator(mode="after")
+    def _validate_api_keys(self) -> "Settings":
+        """Validate that required API keys are present for the selected provider."""
+        if self.provider == Provider.ANTHROPIC and not (self.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")):
+            logger.warning("ANTHROPIC_API_KEY not set - Anthropic requests will fail")
+        elif self.provider == Provider.OPENAI and not (self.openai_api_key or os.getenv("OPENAI_API_KEY")):
+            logger.warning("OPENAI_API_KEY not set - OpenAI requests will fail")
+        elif self.provider == Provider.OLLAMA:
+            # Ollama doesn't require an API key, just a base URL
+            pass
+        return self
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""

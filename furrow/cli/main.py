@@ -47,7 +47,23 @@ def _run_settings(
     if workspace is not None:
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
-    return Settings.model_validate(merged)
+    try:
+        return Settings.model_validate(merged)
+    except Exception as exc:
+        click.secho(f"Invalid configuration: {exc}", fg="red")
+        raise SystemExit(1)
+
+
+def _validate_workspace(workspace: Path) -> Path:
+    """Validate and resolve the workspace path."""
+    resolved = workspace.resolve()
+    if not resolved.exists():
+        click.secho(f"Workspace does not exist: {workspace}", fg="red")
+        raise SystemExit(1)
+    if not resolved.is_dir():
+        click.secho(f"Workspace is not a directory: {workspace}", fg="red")
+        raise SystemExit(1)
+    return resolved
 
 
 def _result_line(passed: bool | None, skipped: bool, tests_run: int) -> tuple[str, str]:
@@ -83,6 +99,15 @@ def _print_summary(result: RunResult) -> None:
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"  LLM cost:        ${cost:.6f}")
+        # Per-model breakdown
+        if hasattr(usage, "model_breakdown"):
+            breakdown = usage.model_breakdown()
+            if breakdown:
+                click.echo("  LLM cost by model:")
+                for model, u in breakdown.items():
+                    total_tokens = u["total_tokens"]
+                    cost_usd = u["cost_usd"]
+                    click.echo(f"    {model}: {u['calls']} calls, {total_tokens} tokens, ${cost_usd:.6f}")
     files_changed = getattr(result, "files_changed", None) or []
     if files_changed:
         click.echo(f"  Files changed:    {', '.join(files_changed)}")
@@ -112,6 +137,15 @@ def _print_state(state: RunState) -> None:
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"  LLM cost:        ${cost:.6f}")
+        # Per-model breakdown
+        if hasattr(usage, "model_breakdown"):
+            breakdown = usage.model_breakdown()
+            if breakdown:
+                click.echo("  LLM cost by model:")
+                for model, u in breakdown.items():
+                    total_tokens = u["total_tokens"]
+                    cost_usd = u["cost_usd"]
+                    click.echo(f"    {model}: {u['calls']} calls, {total_tokens} tokens, ${cost_usd:.6f}")
     if state.tasks:
         click.echo("Tasks:")
         for task in state.tasks:
@@ -211,7 +245,8 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    ws = _validate_workspace(workspace) if workspace else Path.cwd()
+    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=ws)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -224,7 +259,8 @@ def start(
 )
 def status(workspace: Path | None) -> None:
     """Show the state of the persisted Furrow run."""
-    run_settings = _run_settings(workspace=workspace)
+    ws = _validate_workspace(workspace) if workspace else Path.cwd()
+    run_settings = _run_settings(workspace=ws)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
@@ -242,7 +278,8 @@ def status(workspace: Path | None) -> None:
 )
 def reset(workspace: Path | None) -> None:
     """Delete the persisted Furrow run state."""
-    run_settings = _run_settings(workspace=workspace)
+    ws = _validate_workspace(workspace) if workspace else Path.cwd()
+    run_settings = _run_settings(workspace=ws)
     store = StateStore(run_settings.state_path())
     if store.exists():
         store.clear()
@@ -261,7 +298,8 @@ def reset(workspace: Path | None) -> None:
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    ws = _validate_workspace(workspace) if workspace else Path.cwd()
+    run_settings = _run_settings(max_cycles=max_cycles, workspace=ws)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

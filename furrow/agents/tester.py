@@ -214,6 +214,14 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_cargo = (self.workspace / "Cargo.toml").is_file()
+        has_go_mod = (self.workspace / "go.mod").is_file()
+        has_deno = (self.workspace / "deno.json").is_file() or (self.workspace / "deno.jsonc").is_file()
+        has_mix = (self.workspace / "mix.exs").is_file()
+        has_gradle = (self.workspace / "build.gradle").is_file() or (self.workspace / "build.gradle.kts").is_file()
+        has_maven = (self.workspace / "pom.xml").is_file()
+        has_sbt = (self.workspace / "build.sbt").is_file()
+        has_zig = (self.workspace / "build.zig").is_file()
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
         if has_tests_dir and (
@@ -224,7 +232,7 @@ class TesterAgent:
         # Check for Node.js test runners
         if has_package:
             # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            for pattern in ["jest.config.*", "vitest.config.*", "playwright.config.*", "cypress.config.*"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -263,15 +271,25 @@ class TesterAgent:
 
         # A bare tests/ directory with no other language markers -> pytest
         if has_tests_dir:
-            has_cargo = (self.workspace / "Cargo.toml").is_file()
-            has_go_mod = (self.workspace / "go.mod").is_file()
-            if not has_package and not has_cargo and not has_go_mod:
+            if not has_package and not has_cargo and not has_go_mod and not has_deno and not has_mix and not has_gradle and not has_maven and not has_sbt and not has_zig:
                 return [sys.executable, "-m", "pytest", "-q"]
 
-        if (self.workspace / "Cargo.toml").is_file():
+        if has_cargo:
             return ["cargo", "test", "-q"]
-        if (self.workspace / "go.mod").is_file():
+        if has_go_mod:
             return ["go", "test", "./..."]
+        if has_deno:
+            return ["deno", "test", "--allow-all"]
+        if has_mix:
+            return ["mix", "test"]
+        if has_gradle:
+            return ["./gradlew", "test"]
+        if has_maven:
+            return ["mvn", "test"]
+        if has_sbt:
+            return ["sbt", "test"]
+        if has_zig:
+            return ["zig", "build", "test"]
 
         # Makefile with a `test:` target
         makefile = self.workspace / "Makefile"
