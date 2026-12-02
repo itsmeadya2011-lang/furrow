@@ -199,6 +199,22 @@ class TesterAgent:
         with contextlib.suppress(Exception):
             await proc.wait()
 
+    def _js_test_command(self) -> list[str]:
+        """Return the JavaScript test command for the workspace.
+
+        The package manager is chosen from the lockfile present: Bun
+        (``bun.lockb``/``bun.lock``), then pnpm, then Yarn, falling back to
+        npm. ``bun test`` runs the suite directly; the others delegate to the
+        package's ``test`` script.
+        """
+        if (self.workspace / "bun.lockb").is_file() or (self.workspace / "bun.lock").is_file():
+            return ["bun", "test"]
+        if (self.workspace / "pnpm-lock.yaml").is_file():
+            return ["pnpm", "test", "--silent"]
+        if (self.workspace / "yarn.lock").is_file():
+            return ["yarn", "test", "--silent"]
+        return ["npm", "test", "--silent"]
+
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
@@ -223,33 +239,22 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
+            # A jest/vitest config or a "test" script selects the JS runner;
+            # the package manager is resolved from the lockfile (bun/pnpm/yarn/npm).
             for pattern in ["jest.config.*", "vitest.config.*"]:
-                for _f in self.workspace.glob(pattern):
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
-            # Check package.json for test script
+                if any(self.workspace.glob(pattern)):
+                    return self._js_test_command()
+            # Check package.json for a test script
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
                 scripts = pkg_data.get("scripts", {})
                 if "test" in scripts:
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                    return self._js_test_command()
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
-            if (self.workspace / "pnpm-lock.yaml").is_file():
-                return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
-                return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+            # Fallback: a package.json with no test script still uses the JS runner.
+            return self._js_test_command()
 
         python_markers = [
             "pyproject.toml",

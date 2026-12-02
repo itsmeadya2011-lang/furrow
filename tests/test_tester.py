@@ -60,6 +60,36 @@ def test_detect_packagejson(tmp_path):
     assert cmd is not None and "npm" in cmd
 
 
+def test_detect_bun_lockb(tmp_path):
+    """A package.json with a Bun lockfile uses `bun test`."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "bun test"}}')
+    (tmp_path / "bun.lockb").write_bytes(b"\x00")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["bun", "test"]
+
+
+def test_detect_bun_lock_text(tmp_path):
+    """The text Bun lockfile (bun.lock) is detected too."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "bun.lock").write_text("{}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["bun", "test"]
+
+
+def test_detect_pnpm_and_yarn(tmp_path):
+    """pnpm and Yarn lockfiles select their respective runners."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    assert run(agent.detect_command()) == ["pnpm", "test", "--silent"]
+
+    (tmp_path / "pnpm-lock.yaml").unlink()
+    (tmp_path / "yarn.lock").write_text("")
+    assert run(agent.detect_command()) == ["yarn", "test", "--silent"]
+
+
 def test_detect_command_unreadable_package_json_falls_back(tmp_path):
     """An unreadable / non-UTF-8 package.json must not crash detection.
 

@@ -48,6 +48,7 @@ IGNORED_DIRECTORIES = frozenset(
         ".ruff_cache",
         ".idea",
         ".vscode",
+        ".bun",
         "__pycache__",
         "build",
         "dist",

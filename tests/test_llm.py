@@ -1149,6 +1149,8 @@ def test_list_files_skips_generated_directories(tmp_path):
     (tmp_path / "node_modules" / "pkg" / "index.js").write_text("x")
     (tmp_path / ".furrow").mkdir()
     (tmp_path / ".furrow" / "state.json").write_text("{}")
+    (tmp_path / ".bun").mkdir()
+    (tmp_path / ".bun" / "cache").write_text("x")
     (tmp_path / "pkg.egg-info").mkdir()
     (tmp_path / "pkg.egg-info" / "PKG-INFO").write_text("x")
 
