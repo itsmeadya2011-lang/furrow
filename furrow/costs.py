@@ -17,6 +17,7 @@ circular.  Token counts are therefore read by duck typing instead.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -159,21 +160,13 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
     return table
 
 
-def price_for_model(
-    model: str, pricing: Mapping[str, ModelPricing] | None = None
+def _price_for_model_impl(
+    model: str, table: dict[str, ModelPricing]
 ) -> ModelPricing | None:
-    """Resolve a model id to its price, or ``None`` when the model is unknown.
-
-    A provider prefix (``anthropic/``, ``openai/``, ...) is stripped first, then
-    an exact match is attempted against the merged table (user overrides win
-    over :data:`DEFAULT_PRICING`), and finally the longest matching key prefix
-    is used (so ``claude-sonnet-4-20250514`` resolves through
-    ``claude-sonnet-4``).  Never raises.
-    """
+    """Core lookup logic shared by cached and non-cached paths."""
     try:
         if not isinstance(model, str) or not model.strip():
             return None
-        table = _merged_pricing(pricing)
         exact_candidates = _candidates(model)
         for candidate in exact_candidates:
             if candidate in table:
@@ -197,6 +190,29 @@ def price_for_model(
         return None
     except Exception:
         return None
+
+
+@lru_cache(maxsize=128)
+def _price_for_model_cached(model: str) -> ModelPricing | None:
+    """Cached lookup using only the default pricing table."""
+    return _price_for_model_impl(model, DEFAULT_PRICING)
+
+
+def price_for_model(
+    model: str, pricing: Mapping[str, ModelPricing] | None = None
+) -> ModelPricing | None:
+    """Resolve a model id to its price, or ``None`` when the model is unknown.
+
+    A provider prefix (``anthropic/``, ``openai/``, ...) is stripped first, then
+    an exact match is attempted against the merged table (user overrides win
+    over :data:`DEFAULT_PRICING`), and finally the longest matching key prefix
+    is used (so ``claude-sonnet-4-20250514`` resolves through
+    ``claude-sonnet-4``).  Never raises.
+    """
+    if pricing is None:
+        return _price_for_model_cached(model)
+    table = _merged_pricing(pricing)
+    return _price_for_model_impl(model, table)
 
 
 def _token_count(usage: Any, field: str) -> float:

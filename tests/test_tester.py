@@ -95,6 +95,47 @@ def test_detect_empty(tmp_path):
     assert cmd is None
 
 
+def test_detect_mixed_language_picks_one_consistently(tmp_path):
+    """A project with Rust + Python + Node markers resolves to a single command.
+
+    Detection must be deterministic: repeated calls return the same command
+    rather than alternating between runners. ``package.json`` is checked before
+    the Python markers, so the npm fallback wins.
+    """
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    first = run(agent.detect_command())
+    second = run(agent.detect_command())
+    assert first is not None
+    assert first == second
+    assert first == ["npm", "test", "--silent"]
+
+
+def test_detect_only_cargo(tmp_path):
+    """A project with only Cargo.toml uses cargo test."""
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["cargo", "test", "-q"]
+
+
+def test_detect_only_go_mod(tmp_path):
+    """A project with only go.mod uses go test."""
+    (tmp_path / "go.mod").write_text("module example.com/x\n\ngo 1.21\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["go", "test", "./..."]
+
+
+def test_detect_empty_directory_returns_none(tmp_path):
+    """An empty directory has no detectable test runner."""
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
 def test_detect_command_override_via_settings(tmp_path):
     """Explicit test_command in settings overrides all detection."""
     settings = Settings(_env_file=None, workspace=tmp_path, test_command="pytest -x -v")

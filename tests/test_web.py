@@ -297,6 +297,31 @@ def test_api_start_rejects_a_second_run(
     assert body["error"] == "a run is already in progress"
 
 
+def test_api_start_refuses_a_second_run_while_one_is_active(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second start while a run is active is refused with 409 and starts nothing.
+
+    The first run is started for real (a hanging orchestrator keeps it active)
+    so the refusal is exercised through the endpoint, not by poking the registry.
+    """
+    monkeypatch.setattr("furrow.web.server.Orchestrator", HangingOrchestrator)
+
+    client.post("/api/start", json={"goal": "build it"})
+    assert _wait_until(lambda: server._CURRENT.get("running") is True), (
+        "the run never started"
+    )
+
+    response = client.post("/api/start", json={"goal": "ship it"})
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["started"] is False
+    assert body["error"] == "a run is already in progress"
+    assert server._CURRENT.get("running") is True, "the active run must not be touched"
+    assert server._CURRENT.get("orchestrator") is not None
+
+
 def test_api_status(client: TestClient, fake_orchestrator: type[FakeOrchestrator]) -> None:
     client.post("/api/start", json={"goal": "build it"})
 
@@ -640,6 +665,24 @@ def test_api_start_rejects_a_negative_max_cycles_without_starting_a_run(
     assert server._CURRENT.get("running") is False
 
 
+def test_api_start_validation_error_returns_detail_body(client: TestClient) -> None:
+    """A rejected start payload returns 422 with a structured ``detail`` body.
+
+    Pydantic validation failures are reported by FastAPI as a ``detail`` list
+    describing each invalid field.
+    """
+    response = client.post("/api/start", json={"goal": "x", "max_cycles": -1})
+
+    assert response.status_code == 422
+    body = response.json()
+    assert "detail" in body, f"expected a detail key, got {body}"
+    details = body["detail"]
+    assert isinstance(details, list) and details, "the detail list must not be empty"
+    assert any(
+        "max_cycles" in str(error.get("loc", ())) for error in details
+    ), "the validation error must name max_cycles"
+
+
 def test_run_settings_applies_a_valid_max_cycles_override() -> None:
     """A valid override is applied to the settings of the run."""
     original = server.settings.max_cycles
@@ -773,6 +816,29 @@ async def test_api_stop_does_nothing_when_task_already_done(client: TestClient) 
         assert body["error"] == "no run in progress"
     finally:
         server._reset_registry()
+
+
+def test_api_stop_during_an_active_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/stop while a run is active cancels it and returns stopped True.
+
+    The run is started for real (a hanging orchestrator keeps it active) so the
+    stop endpoint is exercised against a live background task.
+    """
+    monkeypatch.setattr("furrow.web.server.Orchestrator", HangingOrchestrator)
+
+    client.post("/api/start", json={"goal": "build it"})
+    assert _wait_until(lambda: server._CURRENT.get("running") is True), (
+        "the run never started"
+    )
+
+    response = client.post("/api/stop")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["stopped"] is True
+    assert server._CURRENT.get("running") is False
 
 
 def test_index_contains_stop_button(client: TestClient) -> None:

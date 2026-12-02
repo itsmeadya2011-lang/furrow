@@ -27,12 +27,14 @@ logger = logging.getLogger(__name__)
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
+PROVIDER_HELP = "Override the LLM provider (default: from FURROW_PROVIDER env var)."
 
 
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    provider: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -46,6 +48,8 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if provider is not None:
+        updates["provider"] = provider
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -197,12 +201,19 @@ def main() -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+@click.option(
+    "--provider",
+    type=click.Choice(["anthropic", "openai", "ollama"]),
+    default=None,
+    help=PROVIDER_HELP,
+)
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
+    provider: str | None,
     resume: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -211,7 +222,9 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model, max_cycles=max_cycles, workspace=workspace, provider=provider
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -259,9 +272,15 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--provider",
+    type=click.Choice(["anthropic", "openai", "ollama"]),
+    default=None,
+    help=PROVIDER_HELP,
+)
+def resume(workspace: Path | None, max_cycles: int | None, provider: str | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace, provider=provider)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
