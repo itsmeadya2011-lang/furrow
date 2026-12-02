@@ -110,6 +110,9 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        files_changed = sorted(
+            {f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])}
+        )
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -117,6 +120,9 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            "skipped": bool(getattr(self, "_tests_skipped", False)),
+            "files_changed": files_changed,
         }
 
     def _console(self) -> Any:
@@ -361,7 +367,10 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The task is re-scoped (different description or files):
+                        # it counts as new work, so reset its attempt budget.
                         pt.status = "pending"
+                        old.attempts = 0
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
@@ -557,7 +566,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
