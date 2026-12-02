@@ -786,3 +786,55 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_contains_run_error_element(client: TestClient) -> None:
+    """The served page includes a run-error element for surfacing run errors."""
+    html = client.get("/").text
+    assert 'id="run-error"' in html
+
+
+def test_index_script_binds_run_error_and_reads_body_error(client: TestClient) -> None:
+    """The inline script binds getElementById('run-error') and passes body.error to renderStatus."""
+    script = _inline_script(client)
+
+    # The script declares runErrorEl
+    assert "const runErrorEl = document.getElementById('run-error');" in script
+    # The script passes body.error to renderStatus
+    assert "renderStatus(status, result, running, body.error);" in script
+    # The script sets runErrorEl.textContent and style.display based on error
+    assert "runErrorEl.textContent = text(error);" in script
+    assert "runErrorEl.style.display = error ? '' : 'none';" in script
+
+
+def test_index_script_render_status_shows_idle(client: TestClient) -> None:
+    """The renderStatus function shows 'idle' when there is no status and no result."""
+    script = _inline_script(client)
+
+    # The state line has an idle branch:
+    # running ? 'running' : ((status || result) ? 'stopped' : 'idle')
+    assert ": 'idle'" in script
+    # More specifically, check the ternary structure
+    assert "running ? 'running' : ((status || result) ? 'stopped' : 'idle')" in script
+
+
+def test_run_honors_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """server.run() passes log_level=settings.log_level.lower() to uvicorn.run."""
+    captured: dict[str, Any] = {}
+
+    def fake_run(app: Any, host: str, port: int, log_level: str) -> None:
+        captured["host"] = host
+        captured["port"] = port
+        captured["log_level"] = log_level
+
+    monkeypatch.setattr("furrow.web.server.uvicorn.run", fake_run)
+    # The isolated_server fixture monkeypatches server.settings, so we modify that directly
+    original_level = server.settings.log_level
+    try:
+        server.settings.log_level = "DEBUG"
+        server.run(host="127.0.0.1", port=8000)
+        assert captured["log_level"] == "debug"
+        assert captured["host"] == "127.0.0.1"
+        assert captured["port"] == 8000
+    finally:
+        server.settings.log_level = original_level

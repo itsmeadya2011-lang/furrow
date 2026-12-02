@@ -148,6 +148,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>cycle <b id="cycle">\u2014</b></span>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
+    <span id="run-error" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
 </div>
@@ -161,6 +162,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const cycleEl = document.getElementById('cycle');
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
+  const runErrorEl = document.getElementById('run-error');
   const usageEl = document.getElementById('usage');
   let socket = null;
   let lastSummary = null;
@@ -194,16 +196,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return 'unknown';
   }
 
-  function renderStatus(status, result, running) {
+  function renderStatus(status, result, running, error) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
     cycleEl.textContent =
       text(status && status.cycles !== undefined ? status.cycles : '\u2014');
-    stateEl.textContent = running ? 'running' : 'stopped';
+    stateEl.textContent = running ? 'running' : ((status || result) ? 'stopped' : 'idle');
     const reason =
       text(status && status.stopped_reason) ||
       text(result && result.stopped_reason) || '';
     stoppedReasonEl.textContent = reason;
     stoppedReasonEl.style.display = reason ? '' : 'none';
+    runErrorEl.textContent = text(error);
+    runErrorEl.style.display = error ? '' : 'none';
     const usage = (status && status.usage) || (result && result.usage) || {};
     const calls = Number(usage.calls) || 0;
     const total = (Number(usage.input_tokens) || 0) +
@@ -293,7 +297,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const running = body.running === true;
       const status = body.status || null;
       const result = body.result || null;
-      renderStatus(status, result, running);
+      renderStatus(status, result, running, body.error);
       if (status && status.tasks) { renderTasks(status.tasks); }
       if (body.result) {
         const summary = text(body.result.summary);
@@ -765,4 +769,4 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Furrow web server."""
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, log_level=settings.log_level.lower())

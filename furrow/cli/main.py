@@ -206,12 +206,20 @@ def start(
     resume: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
+    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
     if goal is None:
-        goal = click.prompt("Enter your goal for Furrow")
+        if resume:
+            store = StateStore(run_settings.state_path())
+            state = store.load()
+            if state is None:
+                click.secho("No furrow run state found to resume.", fg="red")
+                raise SystemExit(1)
+            goal = state.original_goal or state.goal
+        else:
+            goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 

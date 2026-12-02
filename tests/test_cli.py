@@ -204,6 +204,31 @@ def test_start_max_cycles_negative_rejected(
     assert result.exit_code != 0
 
 
+def test_start_resume_with_saved_state(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """start --resume with no goal and a saved state resumes with the persisted original_goal."""
+    _write_state(tmp_path)  # original_goal = "ship it"
+
+    result = runner.invoke(main, ["start", "--resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
+def test_start_resume_without_saved_state_exits_1(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """start --resume with no goal and no saved state exits 1 and does not
+    construct the orchestrator."""
+    result = runner.invoke(main, ["start", "--resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "No furrow run state found to resume." in result.output
+    assert fake_orchestrator.init_kwargs == {}
+
+
 def test_resume_max_cycles_negative_rejected(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
