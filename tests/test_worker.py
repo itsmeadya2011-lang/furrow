@@ -1381,6 +1381,29 @@ async def test_list_files_no_note_when_under_cap(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_list_files_prefixes_subdirectory_paths(tmp_path):
+    """Listing a subdirectory returns paths relative to the workspace root."""
+    from furrow.config import TaskModel
+
+    sub = tmp_path / "subdir"
+    sub.mkdir()
+    (sub / "main.py").write_text("x")
+    (sub / "helper.py").write_text("y")
+    (tmp_path / "top.py").write_text("z")
+    client = FakeLLMClient([])
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("subdir")
+
+    assert "subdir/main.py" in out
+    assert "subdir/helper.py" in out
+    # A path that is not under the requested subdir must not appear.
+    assert "top.py" not in out
+
+
+@pytest.mark.asyncio
 async def test_read_file_reports_total_size(tmp_path):
     """A truncated read reports the file's total size, not just the marker."""
     from furrow.config import TaskModel

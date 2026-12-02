@@ -813,11 +813,23 @@ class WorkerAgent:
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
+        # Entries returned by list_files are relative to *resolved*, which may
+        # be a subdirectory of the workspace. Prefix them so every entry is
+        # relative to the workspace root.
+        try:
+            prefix = str(resolved.relative_to(base))
+        except ValueError:
+            prefix = ""
+        if prefix and prefix != ".":
+            prefix += "/"
         for e in entries[:MAX_LIST_ENTRIES]:
-            try:
-                rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
-            except ValueError:
-                rels.append(str(e))
+            if Path(e).is_absolute():
+                try:
+                    rels.append(str(Path(e).relative_to(base)))
+                except ValueError:
+                    rels.append(str(e))
+            else:
+                rels.append(prefix + e)
         text = "\n".join(rels)
         omitted = total - len(rels)
         if omitted > 0:
