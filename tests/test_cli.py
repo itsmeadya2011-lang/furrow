@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -134,6 +134,17 @@ def test_start_blank_goal_exits_with_error(
     assert result.exit_code == 1
     assert "Goal cannot be empty." in result.output
     assert fake_orchestrator.init_kwargs == {}
+
+
+def test_version_flag_shows_package_version(
+    runner: CliRunner,
+) -> None:
+    """The --version flag prints the package version and exits 0."""
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert "furrow" in result.output
+    assert "0.1.0" in result.output
 
 
 def test_status_without_state(runner: CliRunner, tmp_path: Path) -> None:
@@ -763,3 +774,67 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_prints_cycle_history(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command displays per-cycle history entries."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="ship it",
+                plan_rationale="Add a new module",
+                task_summaries=["t1: write module (completed)"],
+                tests_passed=True,
+                test_summary="2 passed",
+                timestamp="2026-12-02T01:30:00+00:00",
+                usage=Usage(input_tokens=1000, output_tokens=500, calls=3),
+            ),
+            HistoryEntry(
+                cycle=2,
+                goal="ship it",
+                plan_rationale="Fix failing tests",
+                task_summaries=["t2: fix tests (failed)"],
+                tests_passed=False,
+                test_summary="1 failed: test_x",
+                timestamp="2026-12-02T01:31:00+00:00",
+                usage=Usage(input_tokens=800, output_tokens=400, calls=2),
+            ),
+        ],
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Cycle history:" in result.output
+    assert "cycle 1" in result.output
+    assert "cycle 2" in result.output
+    assert "passed" in result.output
+    assert "failed" in result.output
+    assert "Add a new module" in result.output
+    assert "Fix failing tests" in result.output
+    assert "2 passed" in result.output
+    assert "1 failed: test_x" in result.output
+    assert "3 calls, 1500 tokens" in result.output
+    assert "2 calls, 1200 tokens" in result.output
+
+
+def test_status_omits_cycle_history_when_empty(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command omits cycle history when there is none."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=0,
+        tasks=[],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Cycle history:" not in result.output

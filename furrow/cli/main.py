@@ -123,6 +123,30 @@ def _print_state(state: RunState) -> None:
     else:
         click.echo("Tasks:  (none)")
 
+    history = getattr(state, "history", None) or []
+    if history:
+        click.echo("Cycle history:")
+        for entry in history:
+            tests_passed = getattr(entry, "tests_passed", None)
+            if tests_passed is True:
+                verdict = "passed"
+            elif tests_passed is False:
+                verdict = "failed"
+            else:
+                verdict = "skipped"
+            usage = getattr(entry, "usage", None)
+            usage_str = ""
+            if usage is not None and usage.calls > 0:
+                usage_str = f" ({usage.calls} calls, {usage.total_tokens} tokens)"
+            click.echo(
+                f"  cycle {entry.cycle}  [{entry.timestamp}]  {verdict}{usage_str}"
+            )
+            if entry.plan_rationale:
+                click.echo(f"    plan: {entry.plan_rationale}")
+            test_summary = " ".join((getattr(entry, "test_summary", "") or "").split())
+            if test_summary:
+                click.echo(f"    test: {test_summary}")
+
 
 async def _release_client(client: Any) -> None:
     """Release the HTTP resources of an LLM client, when it supports closing.
@@ -181,9 +205,15 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         sys.exit(1)
 
 
-@click.group()
-def main() -> None:
+@click.group(invoke_without_command=True)
+@click.option("--version", is_flag=True, help="Show the version and exit.")
+def main(version: bool) -> None:
     """Furrow - an autonomous coding agent."""
+    if version:
+        from importlib.metadata import version as _version
+
+        click.echo(f"furrow {_version('furrow')}")
+        raise SystemExit(0)
     configure_logging(settings.log_level)
 
 
