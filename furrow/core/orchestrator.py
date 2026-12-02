@@ -117,6 +117,9 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tests_run": self._tests_run,
+            "skipped": self._tests_skipped,
+            "passed": self._last_test_passed,
         }
 
     def _console(self) -> Any:
@@ -325,6 +328,17 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
+        self.event_bus.emit(Event(
+            type=EventType.DONE,
+            message=self._stopped_reason,
+            data={
+                "cycles": self.cycles,
+                "stopped_reason": self._stopped_reason,
+                "passed": bool(self._last_test_passed),
+                "skipped": bool(self._tests_skipped),
+                "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            },
+        ))
         return RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
