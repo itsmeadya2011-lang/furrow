@@ -48,7 +48,8 @@ DENIED_PROGRAMS = frozenset(
 # turn with no tool calls is a failure rather than a completed task.
 TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
 
-# Maximum number of entries returned by the ``list_files`` tool.
+# Default maximum number of entries returned by the ``list_files`` tool.
+# Can be overridden via FURROW_MAX_LIST_ENTRIES / Settings.max_list_entries.
 MAX_LIST_ENTRIES = 500
 
 # Maximum number of characters returned by the ``read_file`` tool.
@@ -807,13 +808,15 @@ class WorkerAgent:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
-        # context, and tell the model when entries were left out so it knows
-        # to list a subdirectory instead of assuming it saw everything.
+        # Cap the listing so huge trees cannot flood the context, and tell the
+        # model when entries were left out so it knows to list a subdirectory
+        # instead of assuming it saw everything. The limit is configurable via
+        # Settings.max_list_entries (FURROW_MAX_LIST_ENTRIES).
+        max_entries = self.settings.max_list_entries
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
-        for e in entries[:MAX_LIST_ENTRIES]:
+        for e in entries[:max_entries]:
             try:
                 rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
             except ValueError:

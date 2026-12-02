@@ -50,8 +50,11 @@ class LoopingLLMClient(FakeLLMClient):
         return self.response
 
 
-def make_settings(tmp_path, iters=12):
-    return Settings(workspace=tmp_path, max_worker_iterations=iters)
+def make_settings(tmp_path, iters=12, max_list_entries=None):
+    kwargs = {"workspace": tmp_path, "max_worker_iterations": iters}
+    if max_list_entries is not None:
+        kwargs["max_list_entries"] = max_list_entries
+    return Settings(**kwargs)
 
 
 @pytest.mark.asyncio
@@ -1350,9 +1353,8 @@ async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
 
     for i in range(5):
         (tmp_path / f"f{i}.txt").write_text("x")
-    monkeypatch.setattr("furrow.agents.worker.MAX_LIST_ENTRIES", 3)
     client = FakeLLMClient([])
-    settings = make_settings(tmp_path)
+    settings = make_settings(tmp_path, max_list_entries=3)
     task = TaskModel(id="1", description="list")
     agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
 

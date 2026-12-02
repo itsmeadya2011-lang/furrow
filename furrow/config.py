@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from furrow.costs import ModelPricing
+from furrow.costs import ModelPricing, PRICING_SNAPSHOT_DATE
 
 
 class Provider(str, Enum):
@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    max_list_entries: int = Field(default=500, ge=1)
+    pricing_snapshot_date: str = PRICING_SNAPSHOT_DATE
 
     @field_validator("test_command", mode="before")
     @classmethod
