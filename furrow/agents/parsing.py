@@ -15,14 +15,16 @@ def strip_code_fences(text: str) -> str:
     if not isinstance(text, str):
         text = str(text)
 
-    fence_pattern = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+    # Match fenced blocks with optional language specifier: ```lang\ncontent\n```
+    # or ```\ncontent\n``` (without language)
+    fence_pattern = re.compile(r"```[^\n]*\n(.*?)\n```", re.DOTALL)
     matches = fence_pattern.findall(text)
     if len(matches) == 1:
         return matches[0]
-    result = re.sub(r"```[^\n]*\n", "", text)
+    # Fallback: remove all fence lines
+    result = re.sub(r"```[^\n]*\n?", "", text)
     result = re.sub(r"\n```[ \t]*$", "", result)
-    result = re.sub(r"^```[^\n]*\n", "", result)
-    result = re.sub(r"```[ \t]*$", "", result)
+    result = re.sub(r"^```[^\n]*\n?", "", result)
     return result
 
 

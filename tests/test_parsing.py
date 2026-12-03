@@ -173,3 +173,71 @@ def test_parse_test_result_falls_back_on_recursionerror(monkeypatch):
     monkeypatch.setattr(parsing.json, "loads", _raise_recursionerror)
     r = parsing.parse_test_result("[[1]]")
     assert isinstance(r, TestResult)
+
+
+def test_strip_code_fences_single_block():
+    """Test that a single fenced block is extracted correctly."""
+    text = "```json\n{\"key\": \"value\"}\n```"
+    result = parsing.strip_code_fences(text)
+    assert result == '{"key": "value"}'
+
+
+def test_strip_code_fences_single_block_no_language():
+    """Test that a single fenced block without language is extracted correctly."""
+    text = "```\n{\"key\": \"value\"}\n```"
+    result = parsing.strip_code_fences(text)
+    assert result == '{"key": "value"}'
+
+
+def test_strip_code_fences_multiple_blocks():
+    """Test that multiple fenced blocks are all stripped."""
+    text = "```json\n{\"a\": 1}\n```\n```json\n{\"b\": 2}\n```"
+    result = parsing.strip_code_fences(text)
+    # Multiple blocks: should strip all fence lines
+    assert "```" not in result
+    assert "a" in result
+    assert "b" in result
+
+
+def test_strip_code_fences_no_fences():
+    """Test that text without fences is returned as-is."""
+    text = '{"key": "value"}'
+    result = parsing.strip_code_fences(text)
+    assert result == '{"key": "value"}'
+
+
+def test_strip_code_fences_with_prose():
+    """Test that fences with surrounding prose extracts the fenced content when single."""
+    text = "Here is the result:\n```json\n{\"key\": \"value\"}\n```\nDone."
+    result = parsing.strip_code_fences(text)
+    assert "```" not in result
+    # With exactly one fenced block, the function extracts just the content
+    assert result == '{"key": "value"}'
+
+
+def test_strip_code_fences_non_string_input():
+    """Test that non-string input is converted to string."""
+    result = parsing.strip_code_fences(123)
+    assert result == "123"
+
+
+def test_parse_plan_with_code_fence_language():
+    """Test parsing plan with a language specifier in the fence."""
+    text = """```json
+{"tasks": [{"id": "1", "description": "task"}], "rationale": "reason"}
+```"""
+    plan = parsing.parse_plan(text)
+    assert isinstance(plan, Plan)
+    assert plan.rationale == "reason"
+    assert len(plan.tasks) == 1
+
+
+def test_parse_plan_with_code_fence_no_language():
+    """Test parsing plan with a fence but no language specifier."""
+    text = """```
+{"tasks": [{"id": "1", "description": "task"}], "rationale": "reason"}
+```"""
+    plan = parsing.parse_plan(text)
+    assert isinstance(plan, Plan)
+    assert plan.rationale == "reason"
+    assert len(plan.tasks) == 1
