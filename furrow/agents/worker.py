@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
+from furrow.core.process import kill_process_tree, run_command, truncate_output
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
 # Substring patterns that are denied in a command. They are matched
@@ -544,7 +543,27 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
 
 
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
-    """Report whether a single command segment violates the command policy."""
+    """Report whether a single command segment violates the command policy.
+
+    This function checks a shell command segment (split by ;, &&, ||, |, &, newline)
+    against multiple security policies:
+
+    1. Denied program names (first token): mkfs*, dd, fdisk, shutdown, etc.
+    2. Denied patterns: fork bombs, destructive rm/chmod patterns
+    3. Token-aware dangerous commands: rm -rf, chmod -R outside workspace
+    4. Force pushes: git push --force, git push -f, +refspec
+    5. Redirections outside workspace: > /etc/passwd, tee /etc/passwd
+    6. Shell wrappers: sudo, env, nohup hiding dangerous commands
+    7. Shell -c scripts: recursive inspection of bash -c '...'
+    8. Command substitutions: $(...), `...`, <(...), >(...)
+
+    Args:
+        segment: A single shell command segment.
+        workspace: The workspace root for path resolution.
+
+    Returns:
+        True if the segment is denied, False otherwise.
+    """
     normalized = _normalize_command(segment)
     if not normalized:
         return False
@@ -586,7 +605,25 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 
 
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
-    """Check a command - or the text of a command substitution - against the policy."""
+    """Recursively check a command text against the security policy.
+
+    This is the core validation function that handles:
+    - Full command text pattern matching
+    - Segment-by-segment validation (split by shell separators)
+    - Shell -c script arguments (recursive)
+    - Command substitutions: $(...), `...`, <(...), >(...) (recursive)
+
+    The depth parameter prevents infinite recursion from deeply nested
+    substitutions or shell invocations.
+
+    Args:
+        text: Command text to validate.
+        workspace: Workspace root for path resolution.
+        depth: Current recursion depth (max 3).
+
+    Returns:
+        True if any part of the text is denied, False otherwise.
+    """
     normalized = _normalize_command(text)
     # The whole text is checked against the pattern list as well, so that a
     # denied pattern cannot hide in an unusual position (inside quotes, in
@@ -612,14 +649,38 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
 
 
 def is_command_denied(command: str, workspace: Path) -> bool:
-    """Check if command is denied by security policy."""
+    """Check if a command is denied by the security policy.
+
+    This is the main entry point for command validation. It normalizes the
+    command and delegates to _text_is_denied for comprehensive checking
+    including segments, shell scripts, and command substitutions.
+
+    Args:
+        command: The full command string to validate.
+        workspace: The workspace root for path resolution.
+
+    Returns:
+        True if the command is denied, False if allowed.
+    """
     if not command or not command.strip():
         return False
     return _text_is_denied(command, workspace, depth=0)
 
 
 def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
-    """Return the absolute path for `path` inside `workspace`, or None when it escapes."""
+    """Resolve a path relative to the workspace, returning None if it escapes.
+
+    This is the core sandboxing function that ensures all file operations
+    stay within the workspace directory. It resolves symlinks and normalizes
+    the path before checking.
+
+    Args:
+        workspace: The workspace root directory.
+        path: The path to resolve (relative or absolute).
+
+    Returns:
+        Absolute Path if inside workspace, None if it escapes or is invalid.
+    """
     base = Path(workspace).resolve()
     if not path:
         return None
@@ -715,13 +776,97 @@ class WorkerAgent:
         )
 
     def _initial_text(self) -> str:
+        """Build the initial context message for the worker.
+
+        Provides comprehensive context including the overall goal, task details,
+        dependencies, previous attempts, and relevant workspace state.
+        """
         parts = []
         if self.goal:
             parts.append(f"Overall goal: {self.goal}")
+
         parts.append(f"Task: {self.task.description}")
-        parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
+        parts.append(f"Task ID: {self.task.id}")
+
+        if self.task.files:
+            parts.append(f"Files to touch: {', '.join(self.task.files)}")
+        else:
+            parts.append("Files to touch: any (determine from context)")
+
+        if self.task.dependencies:
+            parts.append(f"Dependencies (must complete first): {', '.join(self.task.dependencies)}")
+
+        # Include previous attempt info if this is a retry
+        if self.task.attempts > 0:
+            parts.append(f"Previous attempts: {self.task.attempts}")
+            if self.task.result:
+                parts.append(f"Previous result: {self.task.result}")
+            if self.task.error:
+                parts.append(f"Previous error: {self.task.error}")
+            if self.task.files_changed:
+                parts.append(f"Files changed in previous attempts: {', '.join(self.task.files_changed)}")
+
         parts.append(f"Workspace: {self.workspace}")
+
+        # Add guidance based on task characteristics
+        guidance = self._build_guidance()
+        if guidance:
+            parts.append(guidance)
+
         return "\n".join(parts)
+
+    def _build_guidance(self) -> str:
+        """Build task-specific guidance based on the task description and files."""
+        guidance_parts = []
+        desc_lower = self.task.description.lower()
+
+        # Detect common task types and provide targeted guidance
+        if any(kw in desc_lower for kw in ("test", "pytest", "unit test")):
+            guidance_parts.append(
+                "Guidance: Focus on writing clear, maintainable tests. "
+                "Follow existing test patterns in the codebase. "
+                "Run tests after writing to verify they pass."
+            )
+        elif any(kw in desc_lower for kw in ("refactor", "clean up", "simplify")):
+            guidance_parts.append(
+                "Guidance: Make minimal, focused changes. Preserve existing behavior. "
+                "Run tests frequently to ensure no regressions."
+            )
+        elif any(kw in desc_lower for kw in ("fix", "bug", "error", "issue")):
+            guidance_parts.append(
+                "Guidance: First reproduce the issue, then implement a minimal fix. "
+                "Add a test case if possible to prevent regression."
+            )
+        elif any(kw in desc_lower for kw in ("implement", "add", "create", "build")):
+            guidance_parts.append(
+                "Guidance: Follow existing code patterns and conventions. "
+                "Write tests for new functionality. Keep changes focused and atomic."
+            )
+        elif any(kw in desc_lower for kw in ("delete", "remove", "cleanup")):
+            guidance_parts.append(
+                "Guidance: Ensure nothing depends on the code being removed. "
+                "Run tests to verify no regressions."
+            )
+
+        if self.task.files:
+            # Check if files are likely new or existing
+            existing = []
+            new = []
+            for f in self.task.files:
+                resolved = resolve_in_workspace(self.workspace, f)
+                if resolved and resolved.exists():
+                    existing.append(f)
+                else:
+                    new.append(f)
+            if existing:
+                guidance_parts.append(f"Existing files to modify: {', '.join(existing)}")
+            if new:
+                guidance_parts.append(f"New files to create: {', '.join(new)}")
+
+        if not guidance_parts:
+            return ""
+
+        return "Guidance:\n" + "\n".join(f"  - {g}" for g in guidance_parts)
 
     async def _execute_tool(self, tc: ToolCall) -> str:
         name = tc.name
@@ -771,6 +916,11 @@ class WorkerAgent:
             return None
         return None
 
+    @staticmethod
+    async def _kill_process_tree(proc, new_session: bool) -> None:
+        """Kill a timed-out process and reap it, delegating to the shared helper."""
+        await kill_process_tree(proc, new_session)
+
     async def _read_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
@@ -797,6 +947,9 @@ class WorkerAgent:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        # Invalidate cache for the parent directory and workspace root
+        self.client.invalidate_list_files_cache(resolved.parent)
+        self.client.invalidate_list_files_cache(self.workspace)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
     async def _list_files(self, path: str) -> str:
@@ -901,6 +1054,9 @@ class WorkerAgent:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        # Invalidate cache for the parent directory and workspace root
+        self.client.invalidate_list_files_cache(resolved.parent)
+        self.client.invalidate_list_files_cache(self.workspace)
         return f"deleted {path}"
 
     async def _run_command(self, command: str) -> str:
@@ -917,71 +1073,18 @@ class WorkerAgent:
         except ValueError:
             return "error: could not parse command"
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
-        # On POSIX the command runs in its own session/process group so that a
-        # timeout can kill the whole tree (children and grandchildren included)
-        # instead of leaking orphans. On other platforms we fall back to
-        # killing the direct child only.
-        new_session = os.name == "posix"
-        spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
-        try:
-            if os.name == "posix":
-                proc = await asyncio.create_subprocess_exec(
-                    "/bin/sh", "-c", command,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            else:
-                parts = shlex.split(command)
-                if not parts:
-                    return "error: empty command"
-                proc = await asyncio.create_subprocess_exec(
-                    *parts,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-        except (OSError, ValueError, RuntimeError) as exc:
-            return f"error: {exc}"
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            await self._kill_process_tree(proc, new_session)
+        returncode, stdout, stderr = await run_command(
+            command=command,
+            cwd=str(self.workspace),
+            timeout=timeout,
+            shell=True,
+        )
+        if returncode == 1 and stdout == "" and stderr.startswith("error:"):
+            return stderr
+        if returncode == 1 and stdout == "" and stderr.startswith("command timed out"):
             return "command timed out"
-        out = stdout.decode("utf-8", errors="replace")
-        err = stderr.decode("utf-8", errors="replace")
-        combined = out + "\n[stderr]\n" + err if err.strip() else out
-        cap = 20000
-        if len(combined) > cap:
-            combined = "[... output truncated ...]\n" + combined[-cap:]
-        if proc.returncode is not None and proc.returncode != 0:
-            combined += f"\n[exit status {proc.returncode}]"
+        combined = stdout + "\n[stderr]\n" + stderr if stderr.strip() else stdout
+        combined = truncate_output(combined)
+        if returncode is not None and returncode != 0:
+            combined += f"\n[exit status {returncode}]"
         return combined
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
-        """Kill a timed-out command together with every process it spawned."""
-        if new_session:
-            try:
-                pgid = os.getpgid(proc.pid)
-            except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()

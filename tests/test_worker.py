@@ -37,6 +37,10 @@ class FakeLLMClient:
     def list_files(self, directory):
         return [str(p) for p in Path(directory).rglob("*") if p.is_file()]
 
+    def invalidate_list_files_cache(self, directory=None):
+        """No-op cache invalidation for the test double."""
+        return None
+
 
 class LoopingLLMClient(FakeLLMClient):
     """Fake client that always answers with the same tool-calling response."""

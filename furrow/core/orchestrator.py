@@ -85,7 +85,12 @@ class Orchestrator:
                 self._resume_state_missing = True
 
     def _client_usage(self) -> Usage:
-        """Cumulative usage of the LLM client (zero when the client does not report it)."""
+        """Get cumulative usage from the LLM client.
+
+        Returns:
+            Usage object with tokens, calls, and cost, or zero Usage if
+            the client doesn't report usage.
+        """
         raw = getattr(self.client, "total_usage", None)
         if raw is None:
             return Usage()
@@ -97,6 +102,15 @@ class Orchestrator:
         )
 
     def _accumulate_usage(self) -> Usage:
+        """Calculate and accumulate usage for the current cycle.
+
+        Computes the delta between the current client usage and the usage
+        at the start of the cycle, adds it to the running total, and updates
+        the baseline for the next cycle.
+
+        Returns:
+            Usage for the current cycle.
+        """
         cumulative = self._client_usage()
         cycle_usage = Usage(
             input_tokens=max(0, cumulative.input_tokens - self._usage_seen.input_tokens),
@@ -163,6 +177,15 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        """Run the orchestration loop until completion or failure.
+
+        The loop consists of planning, executing tasks in parallel waves,
+        running tests, and updating the goal based on test results.
+        Continues until tests pass, max_cycles is reached, or no progress is made.
+
+        Returns:
+            RunResult with the final outcome, statistics, and usage information.
+        """
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -340,11 +363,26 @@ class Orchestrator:
         )
 
     def _context(self) -> str:
+        """Return the current feedback context for the planner.
+
+        Returns the accumulated test failure feedback if tests failed in the
+        previous cycle, otherwise an empty string.
+        """
         if self._feedback:
             return self._feedback
         return ""
 
     def _merge_plan(self, plan: Plan) -> None:
+        """Merge a new plan into the existing task list.
+
+        This preserves task state across cycles: completed tasks with the same
+        description and files are skipped, failed tasks with remaining retries
+        are reset to pending, and blocked tasks remain blocked. New tasks are
+        appended. Results and errors from previous executions are preserved.
+
+        Args:
+            plan: The new plan from the planner.
+        """
         self._skip_ids = set()
         by_id = {t.id: t for t in self.tasks}
         max_retries = max(0, self.settings.max_task_retries)
@@ -388,6 +426,19 @@ class Orchestrator:
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
+        """Plan execution waves based on task dependencies.
+
+        Tasks are grouped into waves where each wave contains tasks that can
+        run in parallel (all their dependencies are either completed or not
+        in the current plan). Tasks with unsatisfied dependencies are marked
+        as blocked.
+
+        Args:
+            tasks: List of tasks to schedule.
+
+        Returns:
+            List of waves, where each wave is a list of tasks that can run in parallel.
+        """
         ids = {t.id for t in tasks}
         waves: list[list[TaskModel]] = []
         done: set[str] = set()

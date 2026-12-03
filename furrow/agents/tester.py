@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +13,7 @@ from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
 from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
+from furrow.core.process import run_command, truncate_output
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
 
@@ -183,21 +182,6 @@ class TesterAgent:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -386,22 +370,29 @@ class TesterAgent:
             # suite may legitimately run for minutes.
             timeout = resolve_test_timeout(self.settings)
 
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
-
             spawn_failed = False
             spawn_error = ""
             timed_out = False
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
+                # Join the command parts into a shell command string
+                import shlex
+
+                shell_cmd = " ".join(shlex.quote(part) for part in cmd)
+                returncode, stdout, stderr = await run_command(
+                    command=shell_cmd,
                     cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
+                    timeout=timeout,
+                    shell=True,
                 )
+                if returncode == 1 and stdout == "" and stderr.startswith("error:"):
+                    spawn_failed = True
+                    spawn_error = stderr
+                    stdout = ""
+                    stderr = ""
+                elif returncode == 1 and stdout == "" and stderr.startswith("command timed out"):
+                    timed_out = True
+                    stdout = ""
+                    stderr = f"Test command timed out after {timeout:g}s."
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -412,27 +403,11 @@ class TesterAgent:
                     f"{type(exc).__name__}: {message}" if message else type(exc).__name__
                 )
                 returncode = 1
-                stdout = b""
-                stderr = b""
-            else:
-                try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
-                    timed_out = True
-                    returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
-                else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
+                stdout = ""
+                stderr = ""
 
-            combined = (
-                stdout.decode("utf-8", errors="replace")
-                + "\n"
-                + stderr.decode("utf-8", errors="replace")
-            )
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
+            combined = stdout + "\n" + stderr
+            combined = truncate_output(combined)
 
             llm_result: TestResult | None = None
             if not spawn_failed:

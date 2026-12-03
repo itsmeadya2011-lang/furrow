@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -258,6 +259,10 @@ class LLMClient:
         self._openai: AsyncOpenAI | None = None
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
+        # Cache for list_files: {directory_path: (timestamp, file_list)}
+        self._list_files_cache: dict[str, tuple[float, list[str]]] = {}
+        # Cache TTL in seconds (default 30 seconds)
+        self._list_files_cache_ttl: float = 30.0
 
     @property
     def anthropic(self) -> AsyncAnthropic:
@@ -576,10 +581,23 @@ class LLMClient:
         :data:`IGNORED_DIRECTORIES`): they are not first-party source and
         would otherwise bury the real files. A ``*.egg-info`` directory is
         skipped too. The result is sorted so the listing is deterministic.
+
+        Results are cached for a short TTL to avoid repeated directory walks
+        during a single worker task.
         """
         p = Path(directory)
+        cache_key = str(p.resolve())
+
+        # Check cache
+        now = time.monotonic()
+        if cache_key in self._list_files_cache:
+            cached_time, cached_results = self._list_files_cache[cache_key]
+            if now - cached_time < self._list_files_cache_ttl:
+                return cached_results
+
         if not p.exists():
             return []
+
         results: list[str] = []
         for root, dirs, files in os.walk(p):
             # Prune ignored directories in place so os.walk never descends.
@@ -591,4 +609,19 @@ class LLMClient:
             for name in files:
                 results.append(os.path.relpath(os.path.join(root, name), p))
         results.sort()
+
+        # Update cache
+        self._list_files_cache[cache_key] = (now, results)
         return results
+
+    def invalidate_list_files_cache(self, directory: str | Path | None = None) -> None:
+        """Invalidate the list_files cache.
+
+        Args:
+            directory: Specific directory to invalidate, or None to invalidate all.
+        """
+        if directory is None:
+            self._list_files_cache.clear()
+        else:
+            cache_key = str(Path(directory).resolve())
+            self._list_files_cache.pop(cache_key, None)
