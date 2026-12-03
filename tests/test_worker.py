@@ -1534,3 +1534,68 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_write_file_relative_to_valueerror_falls_back(tmp_path, monkeypatch):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # Simulate a symlinked workspace where the fully-resolved path is not
+    # relative to the workspace root. The first relative_to call (inside
+    # resolve_in_workspace) must succeed; the guarded call in _write_file must
+    # raise ValueError so the new except branch is exercised.
+    original = Path.relative_to
+    calls = {"n": 0}
+
+    def fake_relative_to(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise ValueError("symlinked workspace mismatch")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "relative_to", fake_relative_to)
+
+    out = await agent._write_file("keep.py", "print('hi')")
+
+    assert calls["n"] >= 2
+    assert out.startswith("wrote ")
+    assert (tmp_path / "keep.py").read_text() == "print('hi')"
+    # The fallback records the absolute resolved path.
+    assert any(f.endswith("keep.py") for f in agent.files_changed)
+
+
+@pytest.mark.asyncio
+async def test_delete_file_relative_to_valueerror_falls_back(tmp_path, monkeypatch):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    target = tmp_path / "gone.txt"
+    target.write_text("bye")
+
+    # Same symlink-mismatch simulation as the write test: first relative_to
+    # (resolve_in_workspace) passes, second (the guarded call) raises.
+    original = Path.relative_to
+    calls = {"n": 0}
+
+    def fake_relative_to(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise ValueError("symlinked workspace mismatch")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "relative_to", fake_relative_to)
+
+    out = await agent._delete_file("gone.txt")
+
+    assert calls["n"] >= 2
+    assert out.startswith("deleted")
+    assert not target.exists()
+    # The fallback records the absolute resolved path.
+    assert any(f.endswith("gone.txt") for f in agent.files_changed)

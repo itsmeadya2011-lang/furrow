@@ -795,7 +795,10 @@ class WorkerAgent:
             await self.client.write_file(resolved, content)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        rel = str(resolved.relative_to(self.workspace.resolve()))
+        try:
+            rel = str(resolved.relative_to(self.workspace.resolve()))
+        except ValueError:
+            rel = str(resolved)
         self.files_changed.add(rel)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
@@ -899,7 +902,10 @@ class WorkerAgent:
             await asyncio.to_thread(resolved.unlink)
         except OSError as exc:
             return f"error: {exc}"
-        rel = str(resolved.relative_to(self.workspace.resolve()))
+        try:
+            rel = str(resolved.relative_to(self.workspace.resolve()))
+        except ValueError:
+            rel = str(resolved)
         self.files_changed.add(rel)
         return f"deleted {path}"
 
