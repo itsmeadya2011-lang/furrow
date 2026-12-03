@@ -2,6 +2,7 @@
 
 Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
+    furrow test            run the project's test suite once (no agent loop)
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
@@ -12,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import signal
 import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
+from furrow.agents.tester import TesterAgent
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -33,6 +36,9 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -46,6 +52,12 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -164,14 +176,37 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         state_store=store,
         resume=resume,
     )
+    loop = asyncio.new_event_loop()
+    stop = {"cancelled": False}
+
+    def _signal_handler(signum: int, frame: Any) -> None:
+        stop["cancelled"] = True
+        try:
+            for task in asyncio.all_tasks(loop):
+                if not task.done():
+                    task.cancel()
+        except Exception:
+            pass
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _signal_handler)
+        except (OSError, ValueError):
+            pass
+
     try:
-        result = asyncio.run(_run_and_release(orchestrator))
+        result = loop.run_until_complete(_run_and_release(orchestrator))
     except KeyboardInterrupt:
+        click.echo("Furrow stopped by user.")
+        sys.exit(0)
+    except asyncio.CancelledError:
         click.echo("Furrow stopped by user.")
         sys.exit(0)
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+    finally:
+        loop.close()
     _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
@@ -192,6 +227,24 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Retry attempts for transient LLM errors.",
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Times a failed task is retried before it is marked failed.",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -202,6 +255,9 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -211,7 +267,14 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        workspace=workspace,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -258,10 +321,78 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def test(workspace: Path | None) -> None:
+    """Run the project's test suite once, without the agent loop."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    goal = state.original_goal if state is not None else "verify the codebase"
+    tester = TesterAgent(settings=run_settings, workspace=run_settings.workspace)
+
+    try:
+        result = asyncio.run(tester.run(goal, []))
+    except KeyboardInterrupt:
+        click.echo("Furrow stopped by user.")
+        sys.exit(0)
+    except Exception as exc:
+        click.secho(f"Furrow failed: {exc}", fg="red")
+        sys.exit(1)
+
+    if result.skipped:
+        click.secho("Test result: SKIPPED - no test runner detected.", fg="yellow")
+    elif result.passed:
+        click.secho("Test result: PASSED - all tests passed.", fg="green")
+    else:
+        click.secho("Test result: FAILED - tests did not pass.", fg="red")
+    click.echo(f"  Summary: {result.summary}")
+    if result.failures:
+        click.echo("  Failures:")
+        for failure in result.failures:
+            click.echo(f"    - {failure}")
+    sys.exit(0 if (result.passed or result.skipped) else 1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Retry attempts for transient LLM errors.",
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Times a failed task is retried before it is marked failed.",
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        workspace=workspace,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
