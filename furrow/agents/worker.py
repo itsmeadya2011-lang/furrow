@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -903,6 +904,36 @@ class WorkerAgent:
         self.files_changed.add(rel)
         return f"deleted {path}"
 
+    async def _snapshot_files(self) -> dict[str, str]:
+        """Return a mapping of relative file path to its content hash.
+
+        Uses the same ignore rules as ``list_files`` so generated/vendored
+        directories are never counted as changed files. Content hashing lets
+        us detect both newly created files and files whose contents changed.
+        """
+        base = self.workspace.resolve()
+        try:
+            entries = await asyncio.to_thread(self.client.list_files, base)
+        except (OSError, ValueError, RuntimeError):
+            return {}
+        hashes: dict[str, str] = {}
+        for entry in entries:
+            try:
+                rel = (
+                    str(Path(entry).relative_to(base))
+                    if Path(entry).is_absolute()
+                    else entry
+                )
+            except ValueError:
+                continue
+            full = base / rel
+            try:
+                data = full.read_bytes()
+            except OSError:
+                continue
+            hashes[rel] = hashlib.sha256(data).hexdigest()
+        return hashes
+
     async def _run_command(self, command: str) -> str:
         if not command.strip():
             return "error: empty command"
@@ -947,6 +978,10 @@ class WorkerAgent:
                 )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
+        # Snapshot the workspace before the command runs so that files created
+        # or modified by the command (e.g. ``echo > out.txt``, ``touch``,
+        # ``python script.py`` writing output) can be recorded as changed.
+        before = await self._snapshot_files()
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
@@ -960,6 +995,10 @@ class WorkerAgent:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
+        after = await self._snapshot_files()
+        for rel in sorted(after):
+            if rel not in before or after[rel] != before[rel]:
+                self.files_changed.add(rel)
         return combined
 
     @staticmethod

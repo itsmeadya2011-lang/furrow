@@ -763,3 +763,66 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_start_passes_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--max-worker-iterations`` reaches the run settings for ``start``."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--workspace", str(tmp_path), "--max-worker-iterations", "5"],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == 5
+
+
+def test_start_rejects_invalid_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--max-worker-iterations`` with 0 is rejected by Click's IntRange."""
+    result = runner.invoke(
+        main, ["start", "build a thing", "--max-worker-iterations", "0"]
+    )
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_resume_passes_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--max-worker-iterations`` reaches the run settings for ``resume``."""
+    _write_state(tmp_path)
+    result = runner.invoke(
+        main,
+        [
+            "resume",
+            "--workspace",
+            str(tmp_path),
+            "--max-worker-iterations",
+            "3",
+        ],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == 3
+
+
+def test_start_does_not_change_max_worker_iterations_when_omitted(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """Without ``--max-worker-iterations`` the default value is kept."""
+    from furrow.config import settings as global_settings
+
+    default = global_settings.max_worker_iterations
+    result = runner.invoke(
+        main, ["start", "build a thing", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_worker_iterations == default

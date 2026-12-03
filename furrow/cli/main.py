@@ -32,6 +32,7 @@ MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
+    max_worker_iterations: int | None = None,
     workspace: Path | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -44,6 +45,8 @@ def _run_settings(
         updates["model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
     if workspace is not None:
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
@@ -192,6 +195,12 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -202,6 +211,7 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    max_worker_iterations: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -211,7 +221,12 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        max_worker_iterations=max_worker_iterations,
+        workspace=workspace,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -259,9 +274,23 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_worker_iterations: int | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        max_worker_iterations=max_worker_iterations,
+        workspace=workspace,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

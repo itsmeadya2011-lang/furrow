@@ -1534,3 +1534,77 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_run_command_records_created_file(tmp_path):
+    """``run_command`` records a file it creates in files_changed."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="create")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    _ = await agent._run_command("echo hello > created.txt")
+    assert "created.txt" in agent.files_changed
+    assert (tmp_path / "created.txt").read_text().strip() == "hello"
+
+
+@pytest.mark.asyncio
+async def test_run_command_records_modified_file(tmp_path):
+    """``run_command`` records a file it modifies in files_changed."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "existing.txt").write_text("old")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="modify")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    _ = await agent._run_command("echo new > existing.txt")
+    assert "existing.txt" in agent.files_changed
+    assert (tmp_path / "existing.txt").read_text().strip() == "new"
+
+
+@pytest.mark.asyncio
+async def test_run_command_records_touched_file(tmp_path):
+    """``run_command`` records a file it touches in files_changed."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="touch")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    _ = await agent._run_command("touch touched.txt")
+    assert "touched.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_run_command_records_nothing_when_no_files_change(tmp_path):
+    """``run_command`` records nothing when the command changes no files."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="noop")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    _ = await agent._run_command("echo hi")
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_run_command_denied_records_nothing(tmp_path):
+    """``run_command`` that is denied records no changed files."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="denied")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._run_command("rm -rf /")
+    assert out == "error: command denied"
+    assert agent.files_changed == set()
