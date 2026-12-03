@@ -354,8 +354,9 @@ class Orchestrator:
                 old_desc = old.description
                 old_files = list(old.files)
                 # Preserve terminal states; only retry-eligible failed tasks may
-                # be reset to pending. Blocked tasks must remain blocked so that
-                # retry budgets and dependency outcomes are not lost across cycles.
+                # be reset to pending (with a fresh attempt counter so the retry
+                # budget is enforced per cycle). Blocked tasks must remain blocked
+                # so that dependency outcomes are not lost across cycles.
                 if old.status == "completed":
                     if old_desc == pt.description and old_files == pt.files:
                         pt.status = "completed"
@@ -365,6 +366,7 @@ class Orchestrator:
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
+                        pt.attempts = 0
                     else:
                         pt.status = "failed"
                 elif old.status == "blocked":

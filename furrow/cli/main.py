@@ -33,6 +33,11 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -46,6 +51,16 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
+    if command_timeout is not None:
+        updates["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        updates["test_timeout"] = test_timeout
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -198,12 +213,22 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option("--max-worker-iterations", type=click.IntRange(min=1), default=None, help="Maximum tool-call iterations per worker task.")
+@click.option("--max-retries", type=click.IntRange(min=0), default=None, help="Retry attempts for transient LLM errors.")
+@click.option("--max-task-retries", type=click.IntRange(min=0), default=None, help="Times a failed task is retried before it is marked failed.")
+@click.option("--command-timeout", type=click.FloatRange(min=0), default=None, help="Timeout in seconds for a worker run_command.")
+@click.option("--test-timeout", type=click.FloatRange(min=0), default=None, help="Timeout in seconds for the test command.")
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -211,7 +236,16 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -259,9 +293,30 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option("--max-worker-iterations", type=click.IntRange(min=1), default=None, help="Maximum tool-call iterations per worker task.")
+@click.option("--max-retries", type=click.IntRange(min=0), default=None, help="Retry attempts for transient LLM errors.")
+@click.option("--max-task-retries", type=click.IntRange(min=0), default=None, help="Times a failed task is retried before it is marked failed.")
+@click.option("--command-timeout", type=click.FloatRange(min=0), default=None, help="Timeout in seconds for a worker run_command.")
+@click.option("--test-timeout", type=click.FloatRange(min=0), default=None, help="Timeout in seconds for the test command.")
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
