@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 
@@ -1268,6 +1269,33 @@ async def test_usage_recorded_when_planner_raises(tmp_path, monkeypatch):
     assert result.usage.calls == 1
     assert result.usage.input_tokens == 10
     assert result.usage.output_tokens == 20
+
+
+@pytest.mark.asyncio
+async def test_context_includes_workspace_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    sub = tmp_path / "src"
+    sub.mkdir()
+    (sub / "app.py").write_text("print('hi')\n")
+    assert os.path.join("src", "app.py") in orch._context()
+
+
+@pytest.mark.asyncio
+async def test_context_includes_feedback_and_workspace_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    sub = tmp_path / "src"
+    sub.mkdir()
+    (sub / "app.py").write_text("print('hi')\n")
+    orch._feedback = "fix the bug"
+    ctx = orch._context()
+    assert "fix the bug" in ctx
+    assert os.path.join("src", "app.py") in ctx
 
 
 @pytest.mark.asyncio

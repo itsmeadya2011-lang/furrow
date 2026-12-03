@@ -340,9 +340,27 @@ class Orchestrator:
         )
 
     def _context(self) -> str:
+        parts: list[str] = []
         if self._feedback:
-            return self._feedback
-        return ""
+            parts.append(self._feedback)
+        listing = self._workspace_listing()
+        if listing:
+            parts.append("Workspace files:\n" + listing)
+        return "\n\n".join(parts)
+
+    def _workspace_listing(self, limit: int = 200) -> str:
+        """A capped, deterministic listing of first-party workspace files."""
+        try:
+            files = list(self.client.list_files(self.settings.workspace))
+        except Exception:
+            return ""
+        if not files:
+            return ""
+        shown = files[:limit]
+        lines = [f"- {name}" for name in shown]
+        if len(files) > limit:
+            lines.append(f"- ... ({len(files) - limit} more files not shown)")
+        return "\n".join(lines)
 
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
@@ -557,7 +575,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
