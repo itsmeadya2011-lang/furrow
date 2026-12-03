@@ -131,6 +131,11 @@ class Settings(BaseSettings):
     max_tokens: int = Field(default=4096, ge=1)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
+    # Custom test commands per project type (overrides auto-detection)
+    test_command_python: str | None = None
+    test_command_node: str | None = None
+    test_command_rust: str | None = None
+    test_command_go: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
 
     @field_validator("test_command", mode="before")

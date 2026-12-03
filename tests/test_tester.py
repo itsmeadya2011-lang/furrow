@@ -138,6 +138,56 @@ def test_detect_makefile_without_test_target_falls_through(tmp_path):
     assert cmd is None
 
 
+def test_detect_custom_test_command_python(tmp_path):
+    """Custom test_command_python in settings overrides auto-detection for Python."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command_python="pytest -x -v")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pytest", "-x", "-v"]
+
+
+def test_detect_custom_test_command_node(tmp_path):
+    """Custom test_command_node in settings overrides auto-detection for Node.js."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command_node="pnpm run test:ci")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "run", "test:ci"]
+
+
+def test_detect_custom_test_command_rust(tmp_path):
+    """Custom test_command_rust in settings overrides auto-detection for Rust."""
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = \"test\"\nversion = \"0.1.0\"\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command_rust="cargo test --all-features")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["cargo", "test", "--all-features"]
+
+
+def test_detect_custom_test_command_go(tmp_path):
+    """Custom test_command_go in settings overrides auto-detection for Go."""
+    (tmp_path / "go.mod").write_text("module test\ngo 1.21\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command_go="go test -race ./...")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["go", "test", "-race", "./..."]
+
+
+def test_global_test_command_overrides_custom(tmp_path):
+    """Global test_command takes priority over project-type-specific commands."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    settings = Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        test_command="make test-all",
+        test_command_python="pytest -x",
+    )
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["make", "test-all"]
+
+
 def test_node_project_with_tests_dir_uses_npm_not_pytest(tmp_path):
     """Node project (package.json) with tests/ dir still returns npm, not pytest."""
     (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
@@ -148,6 +198,82 @@ def test_node_project_with_tests_dir_uses_npm_not_pytest(tmp_path):
     assert cmd is not None
     assert "npm" in cmd
     assert "pytest" not in cmd
+
+
+def test_detect_vitest_config(tmp_path):
+    """Vitest config file is detected and runs vitest directly."""
+    (tmp_path / "package.json").write_text('{}')
+    (tmp_path / "vitest.config.ts").write_text("import { defineConfig } from 'vitest/config'\nexport default defineConfig({})")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "vitest" in cmd
+    assert "run" in cmd
+
+
+def test_detect_vitest_config_with_pnpm(tmp_path):
+    """Vitest config with pnpm lock uses pnpm exec vitest."""
+    (tmp_path / "package.json").write_text('{}')
+    (tmp_path / "vitest.config.ts").write_text("import { defineConfig } from 'vitest/config'\nexport default defineConfig({})")
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert cmd == ["pnpm", "exec", "vitest", "run"]
+
+
+def test_detect_playwright_config(tmp_path):
+    """Playwright config file is detected and runs playwright test directly."""
+    (tmp_path / "package.json").write_text('{}')
+    (tmp_path / "playwright.config.ts").write_text("import { defineConfig } from '@playwright/test'\nexport default defineConfig({})")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "playwright" in cmd
+    assert "test" in cmd
+
+
+def test_detect_playwright_config_with_yarn(tmp_path):
+    """Playwright config with yarn lock uses yarn playwright test."""
+    (tmp_path / "package.json").write_text('{}')
+    (tmp_path / "playwright.config.ts").write_text("import { defineConfig } from '@playwright/test'\nexport default defineConfig({})")
+    (tmp_path / "yarn.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert cmd == ["yarn", "playwright", "test"]
+
+
+def test_detect_jest_config(tmp_path):
+    """Jest config file is detected and runs jest directly."""
+    (tmp_path / "package.json").write_text('{}')
+    (tmp_path / "jest.config.js").write_text("module.exports = {}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "jest" in cmd
+
+
+def test_playwright_config_priority_over_package_json_test_script(tmp_path):
+    """Playwright config takes priority over package.json test script."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
+    (tmp_path / "playwright.config.ts").write_text("import { defineConfig } from '@playwright/test'\nexport default defineConfig({})")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "playwright" in cmd
+    assert "jest" not in cmd
+
+
+def test_vitest_config_priority_over_package_json_test_script(tmp_path):
+    """Vitest config takes priority over package.json test script."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
+    (tmp_path / "vitest.config.ts").write_text("import { defineConfig } from 'vitest/config'\nexport default defineConfig({})")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "vitest" in cmd
+    assert "jest" not in cmd
 
 
 def test_run_no_runner_is_reported_as_skipped(tmp_path):

@@ -200,13 +200,14 @@ class TesterAgent:
             await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
-        # 1. Explicit override via settings
+        # 1. Explicit override via settings (global)
         override = getattr(self.settings, "test_command", None)
         if override:
             parts = shlex.split(override)
             if parts:
                 return parts
 
+        # Check for project-type-specific custom test commands
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
         has_tests_dir = (self.workspace / "tests").is_dir()
@@ -214,23 +215,75 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_cargo = (self.workspace / "Cargo.toml").is_file()
+        has_go_mod = (self.workspace / "go.mod").is_file()
+
+        # Python projects - check custom command first
+        is_python = has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
+        if is_python:
+            custom = getattr(self.settings, "test_command_python", None)
+            if custom:
+                parts = shlex.split(custom)
+                if parts:
+                    return parts
+
+        # Node.js projects - check custom command first
+        is_node = has_package
+        if is_node:
+            custom = getattr(self.settings, "test_command_node", None)
+            if custom:
+                parts = shlex.split(custom)
+                if parts:
+                    return parts
+
+        # Rust projects - check custom command first
+        is_rust = has_cargo
+        if is_rust:
+            custom = getattr(self.settings, "test_command_rust", None)
+            if custom:
+                parts = shlex.split(custom)
+                if parts:
+                    return parts
+
+        # Go projects - check custom command first
+        is_go = has_go_mod
+        if is_go:
+            custom = getattr(self.settings, "test_command_go", None)
+            if custom:
+                parts = shlex.split(custom)
+                if parts:
+                    return parts
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
-        if has_tests_dir and (
-            has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
-        ):
+        if has_tests_dir and is_python:
             return [sys.executable, "-m", "pytest", "-q"]
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            # Check for playwright config first (most specific)
+            for pattern in ["playwright.config.*"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
+                        return ["pnpm", "exec", "playwright", "test"]
                     if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                        return ["yarn", "playwright", "test"]
+                    return ["npx", "playwright", "test"]
+            # Check for vitest config
+            for pattern in ["vitest.config.*"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "exec", "vitest", "run"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "vitest", "run"]
+                    return ["npx", "vitest", "run"]
+            # Check for jest config
+            for pattern in ["jest.config.*"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "exec", "jest"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "jest"]
+                    return ["npx", "jest"]
             # Check package.json for test script
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
@@ -263,14 +316,12 @@ class TesterAgent:
 
         # A bare tests/ directory with no other language markers -> pytest
         if has_tests_dir:
-            has_cargo = (self.workspace / "Cargo.toml").is_file()
-            has_go_mod = (self.workspace / "go.mod").is_file()
             if not has_package and not has_cargo and not has_go_mod:
                 return [sys.executable, "-m", "pytest", "-q"]
 
-        if (self.workspace / "Cargo.toml").is_file():
+        if has_cargo:
             return ["cargo", "test", "-q"]
-        if (self.workspace / "go.mod").is_file():
+        if has_go_mod:
             return ["go", "test", "./..."]
 
         # Makefile with a `test:` target

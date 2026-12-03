@@ -170,6 +170,7 @@ class Orchestrator:
                                       message="no state file found, starting fresh"))
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        self.event_bus.emit(Event(type=EventType.LOG, message=f"Using provider: {self.settings.provider.value}"))
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
@@ -193,6 +194,7 @@ class Orchestrator:
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+            self.event_bus.emit(Event(type=EventType.LOG, message=f"Planned {planned} {unit}"))
             if not plan.tasks:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")

@@ -4,7 +4,9 @@ Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
+    furrow reset           delete the persisted run state
     furrow web             serve the web UI
+    furrow init            initialize a Furrow project with config
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Any
 
 import click
 
-from furrow.config import RunResult, Settings, settings
+from furrow.config import RunResult, Settings, Provider, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.logging import configure_logging
@@ -33,6 +35,13 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    provider: str | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -42,8 +51,22 @@ def _run_settings(
     updates: dict[str, Any] = {}
     if model is not None:
         updates["model"] = model
+    if provider is not None:
+        updates["provider"] = Provider(provider)
+    if planner_model is not None:
+        updates["planner_model"] = planner_model
+    if worker_model is not None:
+        updates["worker_model"] = worker_model
+    if tester_model is not None:
+        updates["tester_model"] = tester_model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
+    if max_parallel_tasks is not None:
+        updates["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if test_command is not None:
+        updates["test_command"] = test_command
     if workspace is not None:
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
@@ -190,7 +213,14 @@ def main() -> None:
 @main.command()
 @click.argument("goal", required=False)
 @click.option("--model", default=None, help="Override the LLM model.")
+@click.option("--provider", type=click.Choice(["anthropic", "openai", "ollama"]), default=None, help="Override the LLM provider.")
+@click.option("--planner-model", default=None, help="Override the planner model.")
+@click.option("--worker-model", default=None, help="Override the worker model.")
+@click.option("--tester-model", default=None, help="Override the tester model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option("--max-parallel-tasks", type=int, default=None, help="Override max parallel tasks.")
+@click.option("--max-worker-iterations", type=int, default=None, help="Override max worker iterations.")
+@click.option("--test-command", default=None, help="Override the test command.")
 @click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
@@ -201,7 +231,14 @@ def main() -> None:
 def start(
     goal: str | None,
     model: str | None,
+    provider: str | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     max_cycles: int | None,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    test_command: str | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -211,7 +248,18 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        provider=provider,
+        planner_model=planner_model,
+        worker_model=worker_model,
+        tester_model=tester_model,
+        max_cycles=max_cycles,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        test_command=test_command,
+        workspace=workspace,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -258,10 +306,145 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def init(workspace: Path | None) -> None:
+    """Initialize a Furrow project with a .furrowignore file and example config."""
+    target = Path(workspace) if workspace is not None else Path.cwd()
+    target.mkdir(parents=True, exist_ok=True)
+
+    # Create .furrowignore
+    ignore_path = target / ".furrowignore"
+    if not ignore_path.exists():
+        ignore_content = """# Furrow ignore file
+# Add patterns to ignore when listing/searching files
+
+# Dependencies
+node_modules/
+venv/
+.env/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+dist/
+*.egg-info/
+target/
+out/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Furrow state
+.furrow/
+"""
+        ignore_path.write_text(ignore_content)
+        click.echo(f"Created {ignore_path}")
+    else:
+        click.echo(f"{ignore_path} already exists")
+
+    # Create example .env file
+    env_path = target / ".env.example"
+    if not env_path.exists():
+        env_content = """# Furrow configuration
+# Copy to .env and fill in your values
+
+# LLM Provider (anthropic, openai, ollama)
+FURROW_PROVIDER=anthropic
+
+# Main model (used when specific model not set)
+FURROW_MODEL=claude-sonnet-4-20250514
+
+# Planner model (for breaking down goals)
+FURROW_PLANNER_MODEL=claude-3-5-haiku-20241022
+
+# Worker model (for implementing tasks)
+FURROW_WORKER_MODEL=claude-3-5-sonnet-20241022
+
+# Tester model (for evaluating tests)
+FURROW_TESTER_MODEL=claude-3-5-sonnet-20241022
+
+# API Keys (only needed for the provider you use)
+# FURROW_ANTHROPIC_API_KEY=your-key-here
+# FURROW_OPENAI_API_KEY=your-key-here
+
+# Ollama base URL
+# FURROW_OLLAMA_BASE_URL=http://localhost:11434
+
+# Max parallel tasks
+# FURROW_MAX_PARALLEL_TASKS=5
+
+# Max cycles (0 = unlimited)
+# FURROW_MAX_CYCLES=0
+
+# Max worker iterations per task
+# FURROW_MAX_WORKER_ITERATIONS=12
+
+# Test command override
+# FURROW_TEST_COMMAND=pytest -x -v
+
+# Log level
+# FURROW_LOG_LEVEL=INFO
+"""
+        env_path.write_text(env_content)
+        click.echo(f"Created {env_path}")
+    else:
+        click.echo(f"{env_path} already exists")
+
+    click.secho("Furrow project initialized!", fg="green")
+    click.echo(f"Edit {env_path} and copy to .env to configure your API keys.")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option("--model", default=None, help="Override the LLM model.")
+@click.option("--provider", type=click.Choice(["anthropic", "openai", "ollama"]), default=None, help="Override the LLM provider.")
+@click.option("--planner-model", default=None, help="Override the planner model.")
+@click.option("--worker-model", default=None, help="Override the worker model.")
+@click.option("--tester-model", default=None, help="Override the tester model.")
+@click.option("--max-parallel-tasks", type=int, default=None, help="Override max parallel tasks.")
+@click.option("--max-worker-iterations", type=int, default=None, help="Override max worker iterations.")
+@click.option("--test-command", default=None, help="Override the test command.")
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    model: str | None,
+    provider: str | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    test_command: str | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        workspace=workspace,
+        model=model,
+        provider=provider,
+        planner_model=planner_model,
+        worker_model=worker_model,
+        tester_model=tester_model,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        test_command=test_command,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
