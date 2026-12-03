@@ -141,6 +141,142 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
+    # Jest/Vitest failure patterns
+    jest_failed_pattern = re.compile(
+        r"^\s*●\s+([^\n]+)\n\s+([^\n]+)", re.MULTILINE
+    )
+    for match in jest_failed_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"jest::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Jest summary failures
+    jest_summary_pattern = re.compile(
+        r"^\s*(?:FAIL|PASS)\s+([^\s]+\.(?:test|spec)\.(?:js|ts|jsx|tsx))", re.MULTILINE
+    )
+    for match in jest_summary_pattern.finditer(output):
+        file_path = match.group(1).strip()
+        location_key = f"jest::{file_path}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": file_path,
+                    "line": None,
+                    "test": None,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Go test failure patterns
+    go_fail_pattern = re.compile(
+        r"^--- FAIL:\s+(\S+)\s+\([\d.]+s\)\n(.*?)(?=^---|\n^===|\n^PASS|\n^FAIL|\n^ok|\n^FAIL|\Z)",
+        re.MULTILINE | re.DOTALL
+    )
+    for match in go_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"go::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Cargo test failure patterns
+    cargo_fail_pattern = re.compile(
+        r"^test\s+(\S+)\s+\.\.\.\s+FAILED", re.MULTILINE
+    )
+    for match in cargo_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        location_key = f"cargo::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": "test failed",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # RSpec failure patterns
+    rspec_fail_pattern = re.compile(
+        r"^\s*\d+\)\s+([^\n]+)\n\s+([^\n]+)", re.MULTILINE
+    )
+    for match in rspec_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"rspec::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # PHPUnit failure patterns
+    phpunit_fail_pattern = re.compile(
+        r"^\d+\)\s+([^\n\(]+)\([^\)]*\)\n([^\n]+)", re.MULTILINE
+    )
+    for match in phpunit_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"phpunit::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Maven/Gradle failure patterns
+    maven_fail_pattern = re.compile(
+        r"<<< FAILURE!\n(.*?)(?=<<<|\Z)", re.MULTILINE | re.DOTALL
+    )
+    for match in maven_fail_pattern.finditer(output):
+        error_msg = match.group(1).strip()
+        # Extract test class/method from error
+        test_match = re.search(r"(\w+\.\w+)\((\w+)\)", error_msg)
+        if test_match:
+            test_class = test_match.group(1)
+            test_method = test_match.group(2)
+            location_key = f"maven::{test_class}::{test_method}"
+            if location_key not in seen_locations:
+                failures.append(
+                    {
+                        "file": test_class,
+                        "line": None,
+                        "test": test_method,
+                        "error": error_msg,
+                    }
+                )
+                seen_locations.add(location_key)
+
     # Extract exception types and messages
     exception_pattern = re.compile(r"([A-Za-z]+Error|[A-Za-z]+Exception):\s*(.+)$", re.MULTILINE)
     if not failures:
@@ -272,6 +408,41 @@ class TesterAgent:
             return ["cargo", "test", "-q"]
         if (self.workspace / "go.mod").is_file():
             return ["go", "test", "./..."]
+
+        # Java: Maven or Gradle
+        if (self.workspace / "pom.xml").is_file():
+            return ["mvn", "test", "-q"]
+        if (self.workspace / "build.gradle").is_file() or (self.workspace / "build.gradle.kts").is_file():
+            return ["./gradlew", "test", "--quiet"]
+        if (self.workspace / "gradlew").is_file():
+            return ["./gradlew", "test", "--quiet"]
+
+        # C#: .NET
+        if any(self.workspace.glob("*.sln")) or any(self.workspace.glob("*.csproj")):
+            if (self.workspace / "dotnet").is_file() or (self.workspace / "dotnet.exe").is_file():
+                return ["./dotnet", "test", "--verbosity", "quiet"]
+            return ["dotnet", "test", "--verbosity", "quiet"]
+
+        # Ruby: RSpec
+        if (self.workspace / "Gemfile").is_file() or (self.workspace / "Rakefile").is_file():
+            if (self.workspace / "bin/rspec").is_file():
+                return ["./bin/rspec"]
+            return ["bundle", "exec", "rspec"]
+
+        # PHP: PHPUnit
+        if (self.workspace / "composer.json").is_file():
+            phpunit = self.workspace / "vendor/bin/phpunit"
+            if phpunit.is_file():
+                return [str(phpunit), "--testdox"]
+            return ["./vendor/bin/phpunit", "--testdox"]
+
+        # Python: tox
+        if (self.workspace / "tox.ini").is_file():
+            return ["tox"]
+
+        # Bazel
+        if (self.workspace / "WORKSPACE").is_file() or (self.workspace / "MODULE.bazel").is_file():
+            return ["bazel", "test", "//..."]
 
         # Makefile with a `test:` target
         makefile = self.workspace / "Makefile"

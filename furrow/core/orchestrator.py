@@ -108,6 +108,39 @@ class Orchestrator:
         self._usage_seen = cumulative
         return cycle_usage
 
+    def _emit_metrics_snapshot(self, phase: str) -> None:
+        """Emit a metrics snapshot event for observability."""
+        status_counts: dict[str, int] = {}
+        for t in self.tasks:
+            status_counts[t.status] = status_counts.get(t.status, 0) + 1
+
+        active_tasks = [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+        completed = sum(1 for t in active_tasks if t.status == "completed")
+        failed = sum(1 for t in active_tasks if t.status == "failed")
+        blocked = sum(1 for t in active_tasks if t.status == "blocked")
+        pending = sum(1 for t in active_tasks if t.status == "pending")
+        running = sum(1 for t in active_tasks if t.status == "running")
+
+        self.event_bus.emit(Event(
+            type=EventType.METRICS_SNAPSHOT,
+            data={
+                "phase": phase,
+                "cycle": self.cycles,
+                "total_tasks": len(self.tasks),
+                "active_tasks": len(active_tasks),
+                "completed": completed,
+                "failed": failed,
+                "blocked": blocked,
+                "pending": pending,
+                "running": running,
+                "status_breakdown": status_counts,
+                "total_cost_usd": self._usage.cost_usd,
+                "total_tokens": self._usage.total_tokens,
+                "total_calls": self._usage.calls,
+                "tests_run": self._tests_run,
+            }
+        ))
+
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
         return {
@@ -175,9 +208,19 @@ class Orchestrator:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
+            # Check cost budgets
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"max cost exceeded: ${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f}"
+                break
+            if self.settings.max_tokens_total and self._usage.total_tokens >= self.settings.max_tokens_total:
+                self._stopped_reason = f"max tokens exceeded: {self._usage.total_tokens} >= {self.settings.max_tokens_total}"
+                break
+
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            # Emit metrics snapshot at cycle start
+            self._emit_metrics_snapshot("cycle_start")
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
@@ -200,6 +243,11 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            self.event_bus.emit(Event(
+                type=EventType.PLAN_MERGED,
+                data={"active_tasks": len(self._active_ids), "skipped": len(self._skip_ids)}
+            ))
+            self._emit_metrics_snapshot("plan_merged")
             try:
                 await self._execute(plan)
             except asyncio.CancelledError:
@@ -266,6 +314,19 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+            self._emit_metrics_snapshot("cycle_end")
+            # Emit cost update
+            self.event_bus.emit(Event(
+                type=EventType.COST_UPDATE,
+                data={
+                    "cycle_cost_usd": cycle_usage.cost_usd,
+                    "cycle_tokens": cycle_usage.total_tokens,
+                    "cycle_calls": cycle_usage.calls,
+                    "total_cost_usd": self._usage.cost_usd,
+                    "total_tokens": self._usage.total_tokens,
+                    "total_calls": self._usage.calls,
+                }
+            ))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
@@ -305,6 +366,21 @@ class Orchestrator:
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
+            # Emit progress update
+            active = (
+                [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+            )
+            completed = sum(1 for t in active if t.status == "completed")
+            total = len(active) if active else len(self.tasks)
+            self.event_bus.emit(Event(
+                type=EventType.PROGRESS_UPDATE,
+                data={
+                    "completed": completed,
+                    "total": total,
+                    "percent": (completed / total * 100) if total > 0 else 0,
+                    "cycle": self.cycles,
+                }
+            ))
             if guard_tripped:
                 break
 
@@ -388,20 +464,54 @@ class Orchestrator:
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
+        """Plan execution waves using topological sort with priority ordering.
+
+        Tasks are grouped into waves where each wave contains tasks that can run
+        in parallel (all their dependencies are in previous waves or don't exist).
+        Within each wave, tasks are ordered by priority (more dependents first)
+        to maximize parallelism and unblock dependent tasks early.
+        """
         ids = {t.id for t in tasks}
+
+        # Build dependency graph and compute reverse dependencies (dependents)
+        dependents: dict[str, set[str]] = {t.id: set() for t in tasks}
+        for t in tasks:
+            for dep in t.dependencies:
+                if dep in ids:
+                    dependents[dep].add(t.id)
+
+        # Priority: tasks with more dependents should run earlier to unblock others
+        def task_priority(task: TaskModel) -> tuple[int, str]:
+            return (-len(dependents[task.id]), task.id)
+
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
         remaining = list(tasks)
+
         while remaining:
-            wave = [t for t in remaining if all(d in done or d not in ids for d in t.dependencies)]
-            if not wave:
+            # Find all tasks whose dependencies are satisfied
+            runnable = [
+                t for t in remaining
+                if all(d in done or d not in ids for d in t.dependencies)
+            ]
+            if not runnable:
+                # Circular dependency or missing external dependency
                 for t in remaining:
                     t.status = "blocked"
+                self.event_bus.emit(Event(
+                    type=EventType.LOG,
+                    message=f"Circular or missing dependency detected; blocking {len(remaining)} tasks"
+                ))
                 break
-            waves.append(wave)
-            for t in wave:
+
+            # Sort by priority: tasks that unblock more tasks first
+            runnable.sort(key=task_priority)
+            waves.append(runnable)
+
+            for t in runnable:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            remaining = [t for t in remaining if t not in runnable]
+
         return waves
 
     async def _execute(self, plan: Plan) -> None:
@@ -586,6 +696,10 @@ class Orchestrator:
             while retry_queue:
                 batch = retry_queue
                 retry_queue = []
+                self.event_bus.emit(Event(
+                    type=EventType.RETRY_STARTED,
+                    data={"tasks": [t.id for t in batch], "attempts": {t.id: t.attempts for t in batch}}
+                ))
                 await run_tasks(batch)
                 for t in batch:
                     if t.status == "pending" and t.attempts <= max_retries:
@@ -595,7 +709,11 @@ class Orchestrator:
         # blocks its dependents; a stale failed task from an earlier cycle (one
         # that is not part of the current plan) must not block a fresh task.
         unavailable: set[str] = set()
-        for wave in waves:
+        for wave_idx, wave in enumerate(waves):
+            self.event_bus.emit(Event(
+                type=EventType.WAVE_STARTED,
+                data={"wave": wave_idx, "tasks": [t.id for t in wave]}
+            ))
             runnable = []
             for t in wave:
                 if t.status == "failed":
@@ -617,6 +735,15 @@ class Orchestrator:
                 runnable.append(t)
             await run_tasks(runnable)
             await run_retries(runnable)
+            self.event_bus.emit(Event(
+                type=EventType.WAVE_FINISHED,
+                data={
+                    "wave": wave_idx,
+                    "completed": sum(1 for t in wave if t.status == "completed"),
+                    "failed": sum(1 for t in wave if t.status == "failed"),
+                    "blocked": sum(1 for t in wave if t.status == "blocked"),
+                }
+            ))
             for t in wave:
                 if t.status in {"failed", "blocked"}:
                     unavailable.add(t.id)

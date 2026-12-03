@@ -30,6 +30,14 @@ class EventType(str, Enum):
     STATE_SAVED = "state_saved"
     LOG = "log"
     ERROR = "error"
+    # New observability events
+    METRICS_SNAPSHOT = "metrics_snapshot"
+    WAVE_STARTED = "wave_started"
+    WAVE_FINISHED = "wave_finished"
+    RETRY_STARTED = "retry_started"
+    PLAN_MERGED = "plan_merged"
+    COST_UPDATE = "cost_update"
+    PROGRESS_UPDATE = "progress_update"
 
 
 @dataclass

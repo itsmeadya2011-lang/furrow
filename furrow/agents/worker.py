@@ -663,6 +663,8 @@ class WorkerAgent:
             }
         ]
         iterations = 0
+        consecutive_errors = 0
+        max_consecutive_errors = 3
         for i in range(max_iters):
             iterations = i + 1
             response: LLMResponse = await self.client.chat(
@@ -696,12 +698,30 @@ class WorkerAgent:
 
             # execute tools
             result_blocks: list[dict[str, Any]] = []
+            had_errors = False
             for tc in response.tool_calls:
-                result = await self._execute_tool(tc)
+                result = await self._execute_tool_with_retry(tc)
+                # Check if tool result indicates an error
+                if result.startswith("error:"):
+                    had_errors = True
                 result_blocks.append(
                     {"type": "tool_result", "tool_use_id": tc.id, "content": result}
                 )
             messages.append({"role": "user", "content": result_blocks})
+
+            # Track consecutive errors for early termination
+            if had_errors:
+                consecutive_errors += 1
+                if consecutive_errors >= max_consecutive_errors:
+                    return WorkerResult(
+                        summary=f"Too many consecutive tool errors ({consecutive_errors}), aborting",
+                        success=False,
+                        files_changed=sorted(self.files_changed),
+                        iterations=iterations,
+                        error="consecutive tool errors exceeded limit",
+                    )
+            else:
+                consecutive_errors = 0
 
         # budget exhausted: the worker was truncated, so this is NOT a success.
         # Reporting success here would make the orchestrator mark the task as
@@ -751,6 +771,22 @@ class WorkerAgent:
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
         return f"unknown tool: {name}"
+
+    async def _execute_tool_with_retry(self, tc: ToolCall, max_retries: int = 2) -> str:
+        """Execute a tool with retry logic for transient failures."""
+        last_error = None
+        for attempt in range(max_retries + 1):
+            result = await self._execute_tool(tc)
+            if not result.startswith("error:"):
+                return result
+            last_error = result
+            # For certain errors, don't retry
+            if any(x in result for x in ["path escapes workspace", "denied", "invalid tool"]):
+                break
+            if attempt < max_retries:
+                # Brief pause before retry
+                await asyncio.sleep(0.5 * (attempt + 1))
+        return f"error: {last_error} (retries exhausted)"
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:

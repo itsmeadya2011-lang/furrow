@@ -132,6 +132,42 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: .5rem;
+    margin-top: 1rem;
+  }
+  .metric-card {
+    border: 1px solid #2b3240;
+    border-radius: 6px;
+    padding: .5rem .75rem;
+    background: #171b23;
+  }
+  .metric-label {
+    font-size: .75rem; color: #8a93a5; text-transform: uppercase;
+  }
+  .metric-value {
+    font-size: 1.1rem; font-weight: 700; color: #f0f2f5;
+  }
+  .metric-value.cost { color: #f0b367; }
+  .metric-value.tokens { color: #4c8dff; }
+  .metric-value.calls { color: #57d38c; }
+  .progress-bar {
+    height: 6px;
+    background: #2b3240;
+    border-radius: 3px;
+    overflow: hidden;
+    margin-top: .5rem;
+  }
+  .progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #4c8dff, #57d38c);
+    transition: width 0.3s ease;
+  }
+  .wave-info {
+    font-size: .85rem; color: #8a93a5; margin-top: .25rem;
+  }
 </style>
 </head>
 <body>
@@ -151,6 +187,34 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
 </div>
+<div class="metrics-grid" id="metrics">
+  <div class="metric-card">
+    <div class="metric-label">Total Cost</div>
+    <div class="metric-value cost" id="metric-cost">$0.000000</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-label">Total Tokens</div>
+    <div class="metric-value tokens" id="metric-tokens">0</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-label">API Calls</div>
+    <div class="metric-value calls" id="metric-calls">0</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-label">Tasks</div>
+    <div class="metric-value" id="metric-tasks">0 / 0</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-label">Tests Run</div>
+    <div class="metric-value" id="metric-tests">0</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-label">Progress</div>
+    <div class="progress-bar">
+      <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+    </div>
+  </div>
+</div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
 <script>
@@ -162,6 +226,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const metricCostEl = document.getElementById('metric-cost');
+  const metricTokensEl = document.getElementById('metric-tokens');
+  const metricCallsEl = document.getElementById('metric-calls');
+  const metricTasksEl = document.getElementById('metric-tasks');
+  const metricTestsEl = document.getElementById('metric-tests');
+  const progressFillEl = document.getElementById('progress-fill');
   let socket = null;
   let lastSummary = null;
 
@@ -211,6 +281,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    updateMetrics(usage, status);
+  }
+
+  function updateMetrics(usage, status) {
+    const calls = Number(usage.calls) || 0;
+    const total = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+    const cost = Number(usage.cost_usd) || 0;
+    metricCostEl.textContent = '$' + cost.toFixed(6);
+    metricTokensEl.textContent = total.toLocaleString();
+    metricCallsEl.textContent = calls.toLocaleString();
+
+    if (status && status.tasks) {
+      const active = status.tasks.filter(t => t.id && status.active_ids?.includes?.(t.id));
+      const tasksList = active.length > 0 ? active : status.tasks;
+      const completed = tasksList.filter(t => t.status === 'completed').length;
+      const totalTasks = tasksList.length;
+      metricTasksEl.textContent = completed + ' / ' + totalTasks;
+      if (totalTasks > 0) {
+        const pct = (completed / totalTasks * 100).toFixed(0);
+        progressFillEl.style.width = pct + '%';
+      }
+    }
+
+    if (status) {
+      metricTestsEl.textContent = String(status.tests_run || 0);
+    }
   }
 
   function renderTasks(tasks) {
@@ -365,6 +461,51 @@ INDEX_HTML = r"""<!DOCTYPE html>
       } else if (type === 'done') {
         line = 'finished: ' + text(msg.message);
         color = '#57d38c';
+      } else if (type === 'metrics_snapshot') {
+        const data = msg.data || {};
+        line = 'metrics: ' + text(data.phase) + ' - tasks: ' + text(data.completed) + '/' + text(data.active_tasks) +
+          ' cost: $' + (Number(data.total_cost_usd) || 0).toFixed(6) + ' tokens: ' + (Number(data.total_tokens) || 0).toLocaleString();
+        color = '#4c8dff';
+        updateMetrics({
+          calls: data.total_calls,
+          input_tokens: Math.floor((Number(data.total_tokens) || 0) / 2),
+          output_tokens: Math.floor((Number(data.total_tokens) || 0) / 2),
+          cost_usd: data.total_cost_usd,
+        }, data);
+      } else if (type === 'wave_started') {
+        line = 'wave ' + text(data.wave) + ' started: ' + text(data.tasks?.length || 0) + ' tasks';
+        color = '#4c8dff';
+      } else if (type === 'wave_finished') {
+        line = 'wave ' + text(data.wave) + ' finished: ' + text(data.completed) + ' completed, ' +
+          text(data.failed) + ' failed, ' + text(data.blocked) + ' blocked';
+        color = data.failed > 0 ? '#e0685f' : '#57d38c';
+      } else if (type === 'retry_started') {
+        line = 'retry started for ' + text(data.tasks?.length || 0) + ' tasks';
+        color = '#f0b367';
+      } else if (type === 'plan_merged') {
+        line = 'plan merged: ' + text(data.active_tasks) + ' active, ' + text(data.skipped) + ' skipped';
+        color = '#4c8dff';
+      } else if (type === 'cost_update') {
+        const data = msg.data || {};
+        line = 'cost update: cycle $' + (Number(data.cycle_cost_usd) || 0).toFixed(6) +
+          ' total $' + (Number(data.total_cost_usd) || 0).toFixed(6);
+        color = '#f0b367';
+        updateMetrics({
+          calls: data.total_calls,
+          input_tokens: Math.floor((Number(data.total_tokens) || 0) / 2),
+          output_tokens: Math.floor((Number(data.total_tokens) || 0) / 2),
+          cost_usd: data.total_cost_usd,
+        }, {});
+      } else if (type === 'progress_update') {
+        const data = msg.data || {};
+        line = 'progress: ' + text(data.completed) + '/' + text(data.total) + ' (' + (Number(data.percent) || 0).toFixed(0) + '%)';
+        color = '#57d38c';
+        if (progressFillEl) {
+          progressFillEl.style.width = (Number(data.percent) || 0) + '%';
+        }
+        if (metricTasksEl) {
+          metricTasksEl.textContent = text(data.completed) + ' / ' + text(data.total);
+        }
       } else {
         try { line = JSON.stringify(msg); } catch (e) { line = String(msg); }
       }

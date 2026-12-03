@@ -164,14 +164,92 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         state_store=store,
         resume=resume,
     )
+
+    # Subscribe to events for progress display
+    event_bus = orchestrator.event_bus
+    queue = event_bus.subscribe()
+
+    async def _run_with_progress() -> RunResult:
+        # Start the orchestrator
+        run_task = asyncio.create_task(_run_and_release(orchestrator))
+
+        # Track progress
+        cycle = 0
+        last_event_type = None
+
+        while not run_task.done():
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                continue
+
+            if event.type.value == "cycle_started":
+                cycle = event.data.get("cycle", 0)
+                click.secho(f"\n{'='*10} Cycle {cycle} {'='*10}", fg="blue")
+            elif event.type.value == "plan_created":
+                tasks = event.data.get("tasks", 0)
+                rationale = event.data.get("rationale", "")
+                click.secho(f"Plan ({tasks} tasks): {rationale[:100]}", fg="cyan")
+            elif event.type.value == "wave_started":
+                wave = event.data.get("wave", 0)
+                task_count = len(event.data.get("tasks", []))
+                click.secho(f"  Wave {wave}: {task_count} tasks starting...", fg="yellow")
+            elif event.type.value == "wave_finished":
+                wave = event.data.get("wave", 0)
+                completed = event.data.get("completed", 0)
+                failed = event.data.get("failed", 0)
+                blocked = event.data.get("blocked", 0)
+                click.secho(f"  Wave {wave} done: {completed} completed, {failed} failed, {blocked} blocked", fg="green" if failed == 0 else "red")
+            elif event.type.value == "task_finished":
+                task_id = event.data.get("task", "")
+                success = event.data.get("success", False)
+                summary = event.data.get("summary", "")
+                if success:
+                    click.secho(f"  ✓ Task {task_id}: {summary[:80]}", fg="green")
+                else:
+                    click.secho(f"  ✗ Task {task_id}: {summary[:80]}", fg="red")
+            elif event.type.value == "test_finished":
+                passed = event.data.get("passed", False)
+                summary = event.data.get("summary", "")
+                if passed:
+                    click.secho(f"  Tests: PASSED - {summary[:100]}", fg="green")
+                else:
+                    click.secho(f"  Tests: FAILED - {summary[:100]}", fg="red")
+            elif event.type.value == "cost_update":
+                cycle_cost = event.data.get("cycle_cost_usd", 0)
+                total_cost = event.data.get("total_cost_usd", 0)
+                total_tokens = event.data.get("total_tokens", 0)
+                click.secho(f"  Cost: cycle ${cycle_cost:.6f}, total ${total_cost:.6f} ({total_tokens} tokens)", fg="magenta")
+            elif event.type.value == "progress_update":
+                completed = event.data.get("completed", 0)
+                total = event.data.get("total", 0)
+                percent = event.data.get("percent", 0)
+                if total > 0:
+                    bar_width = 30
+                    filled = int(bar_width * percent / 100)
+                    bar = "█" * filled + "░" * (bar_width - filled)
+                    click.secho(f"  Progress: [{bar}] {percent:.0f}% ({completed}/{total})", fg="blue")
+            elif event.type.value == "error":
+                click.secho(f"  ERROR: {event.message}", fg="red")
+            elif event.type.value == "log":
+                if event.message and not event.message.startswith("task ") and "skipping" not in event.message:
+                    click.secho(f"  {event.message}", fg="bright_black")
+
+            last_event_type = event.type.value
+
+        return await run_task
+
     try:
-        result = asyncio.run(_run_and_release(orchestrator))
+        result = asyncio.run(_run_with_progress())
     except KeyboardInterrupt:
-        click.echo("Furrow stopped by user.")
+        click.echo("\nFurrow stopped by user.")
         sys.exit(0)
     except Exception as exc:
-        click.secho(f"Furrow failed: {exc}", fg="red")
+        click.secho(f"\nFurrow failed: {exc}", fg="red")
         sys.exit(1)
+    finally:
+        event_bus.unsubscribe(queue)
+
     _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
@@ -289,6 +367,56 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def config(workspace: Path | None) -> None:
+    """Validate and display the current Furrow configuration."""
+    run_settings = _run_settings(workspace=workspace)
+
+    # Validate API keys
+    errors = run_settings.validate_api_keys()
+
+    click.echo("Furrow Configuration")
+    click.echo("=" * 40)
+    click.echo(f"Provider:          {run_settings.provider.value}")
+    click.echo(f"Model:             {run_settings.model}")
+    click.echo(f"Planner Model:     {run_settings.planner_model}")
+    click.echo(f"Worker Model:      {run_settings.worker_model}")
+    click.echo(f"Tester Model:      {run_settings.tester_model}")
+    click.echo(f"Workspace:         {run_settings.workspace}")
+    click.echo(f"Max Parallel:      {run_settings.max_parallel_tasks}")
+    click.echo(f"Max Cycles:        {run_settings.max_cycles or 'unlimited'}")
+    click.echo(f"Worker Iterations: {run_settings.max_worker_iterations}")
+    click.echo(f"Max Retries:       {run_settings.max_retries}")
+    click.echo(f"Task Retries:      {run_settings.max_task_retries}")
+    click.echo(f"Request Timeout:   {run_settings.request_timeout}s")
+    click.echo(f"Command Timeout:   {run_settings.command_timeout}s")
+    click.echo(f"Test Timeout:      {run_settings.test_timeout}s")
+    click.echo(f"Max Tokens:        {run_settings.max_tokens}")
+    click.echo(f"State File:        {run_settings.state_file}")
+    click.echo(f"Test Command:      {run_settings.test_command or 'auto-detect'}")
+    click.echo(f"Max Cost:          ${run_settings.max_cost_usd or 'unlimited'}")
+    click.echo(f"Max Tokens Total:  {run_settings.max_tokens_total or 'unlimited'}")
+    click.echo(f"Web Host:          {run_settings.web_host}")
+    click.echo(f"Web Port:          {run_settings.web_port}")
+    click.echo(f"Log Level:         {run_settings.log_level}")
+
+    if errors:
+        click.echo()
+        click.secho("Configuration Errors:", fg="red")
+        for err in errors:
+            click.secho(f"  ✗ {err}", fg="red")
+        sys.exit(1)
+    else:
+        click.echo()
+        click.secho("✓ Configuration valid", fg="green")
 
 
 if __name__ == "__main__":
