@@ -207,6 +207,13 @@ class TesterAgent:
             if parts:
                 return parts
 
+        # Modern Python toolchains: lockfile-backed wrappers take precedence
+        # over the generic pytest fallbacks below, but after the override.
+        if (self.workspace / "uv.lock").is_file():
+            return ["uv", "run", "pytest", "-q"]
+        if (self.workspace / "poetry.lock").is_file():
+            return ["poetry", "run", "pytest", "-q"]
+
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
         has_tests_dir = (self.workspace / "tests").is_dir()
@@ -223,6 +230,11 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
+            # Bun lockfile takes precedence over the npm/pnpm/yarn fallbacks.
+            if (self.workspace / "bun.lockb").is_file() or (
+                self.workspace / "bun.lock"
+            ).is_file():
+                return ["bun", "test"]
             # Check for jest/vitest configs
             for pattern in ["jest.config.*", "vitest.config.*"]:
                 for _f in self.workspace.glob(pattern):

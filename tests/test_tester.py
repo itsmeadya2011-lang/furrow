@@ -60,6 +60,30 @@ def test_detect_packagejson(tmp_path):
     assert cmd is not None and "npm" in cmd
 
 
+def test_detect_uv_lock(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["uv", "run", "pytest", "-q"]
+
+
+def test_detect_poetry_lock(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "poetry.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["poetry", "run", "pytest", "-q"]
+
+
+def test_detect_bun_lock(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "bun.lockb").write_bytes(b"")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["bun", "test"]
+
+
 def test_detect_command_unreadable_package_json_falls_back(tmp_path):
     """An unreadable / non-UTF-8 package.json must not crash detection.
 
