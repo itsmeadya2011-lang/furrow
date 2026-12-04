@@ -14,6 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -750,6 +753,12 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            return await self._edit_file(
+                str(args.get("path", "")),
+                str(args.get("old_text", "")),
+                str(args.get("new_text", "")),
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -774,38 +783,46 @@ class WorkerAgent:
     async def _read_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("read_file: path escapes workspace", path=path)
             return "error: path escapes workspace"
         try:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("read_file: read failed", path=path, error=str(exc))
             return f"error: {exc}"
         if len(content) > MAX_READ_CHARS:
             content = (
                 content[:MAX_READ_CHARS]
                 + f"\n[... output truncated ...] ({len(content)} chars total)"
             )
+        logger.info("read_file: success", path=path, size=len(content))
         return content
 
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("write_file: path escapes workspace", path=path)
             return "error: path escapes workspace"
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("write_file: write failed", path=path, error=str(exc))
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        logger.info("write_file: success", path=path, size=len(content.encode('utf-8')))
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("list_files: path escapes workspace", path=path)
             return "error: path escapes workspace"
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("list_files: list failed", path=path, error=str(exc))
             return f"error: {exc}"
         # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
         # context, and tell the model when entries were left out so it knows
@@ -823,6 +840,7 @@ class WorkerAgent:
         if omitted > 0:
             note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
+        logger.info("list_files: success", path=path, total=total, shown=len(rels))
         return text
 
     async def _search(self, pattern: str, path: str) -> str:
@@ -902,6 +920,39 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, old_text: str, new_text: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            logger.warning("edit_file: path escapes workspace", path=path)
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            logger.warning("edit_file: file not found", path=path)
+            return "error: file not found"
+        if resolved.is_dir():
+            logger.warning("edit_file: path is a directory", path=path)
+            return "error: path is a directory"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("edit_file: read failed", path=path, error=str(exc))
+            return f"error: {exc}"
+        if old_text not in content:
+            logger.warning("edit_file: old_text not found", path=path)
+            return "error: old_text not found in file"
+        if content.count(old_text) > 1:
+            logger.warning("edit_file: old_text matches multiple locations", path=path)
+            return "error: old_text matches multiple locations; provide more context"
+        new_content = content.replace(old_text, new_text)
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("edit_file: write failed", path=path, error=str(exc))
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        logger.info("edit_file: success", path=path, chars_replaced=len(old_text))
+        return f"edited {path} ({len(old_text)} chars replaced)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

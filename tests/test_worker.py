@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -399,6 +400,40 @@ def test_worker_tools_include_search_and_delete():
     names = [t["name"] for t in WORKER_TOOLS]
     assert "search" in names
     assert "delete_file" in names
+    assert "edit_file" in names
+
+
+@pytest.mark.asyncio
+async def test_edit_file(tmp_path):
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="edit_file",
+                    arguments={
+                        "path": "hello.py",
+                        "old_text": "print('hi')",
+                        "new_text": "print('hello world')",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = __import__("furrow.config", fromlist=["TaskModel"]).TaskModel(
+        id="1", description="edit hello", files=["hello.py"]
+    )
+    # Pre-create the file
+    (tmp_path / "hello.py").write_text("print('hi')\n")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert result.files_changed == ["hello.py"]
+    assert (tmp_path / "hello.py").read_text() == "print('hello world')\n"
 
 
 def test_resolve_in_workspace():

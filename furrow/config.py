@@ -108,30 +108,30 @@ class RunResult(BaseModel):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="FURROW_", env_file=".env")
+    model_config = SettingsConfigDict(env_prefix="FURROW_", env_file=".env", extra="ignore")
 
     provider: Provider = Provider.ANTHROPIC
-    model: str = "claude-sonnet-4-20250514"
-    planner_model: str = "claude-3-5-haiku-20241022"
-    worker_model: str = "claude-3-5-sonnet-20241022"
-    tester_model: str = "claude-3-5-sonnet-20241022"
-    anthropic_api_key: str | None = None
-    openai_api_key: str | None = None
-    ollama_base_url: str = "http://localhost:11434"
-    max_parallel_tasks: int = Field(default=5, ge=1)
-    max_cycles: int = Field(default=0, ge=0)
-    workspace: Path = Field(default_factory=Path.cwd)
-    log_level: str = "INFO"
-    max_worker_iterations: int = Field(default=12, ge=1)
-    max_retries: int = Field(default=3, ge=0)
-    max_task_retries: int = Field(default=1, ge=0)
-    request_timeout: float = Field(default=120.0, gt=0)
-    command_timeout: float = Field(default=300.0, gt=0)
-    test_timeout: float = Field(default=600.0, gt=0)
-    max_tokens: int = Field(default=4096, ge=1)
-    state_file: Path = Path(".furrow/state.json")
-    test_command: str | None = None
-    model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    model: str = Field(default="claude-sonnet-4-20250514", description="Default model for completions/chat")
+    planner_model: str = Field(default="claude-3-5-haiku-20241022", description="Model for the planner")
+    worker_model: str = Field(default="claude-3-5-sonnet-20241022", description="Model for the worker")
+    tester_model: str = Field(default="claude-3-5-sonnet-20241022", description="Model for the tester")
+    anthropic_api_key: str | None = Field(default=None, description="Anthropic API key")
+    openai_api_key: str | None = Field(default=None, description="OpenAI API key")
+    ollama_base_url: str = Field(default="http://localhost:11434", description="Ollama OpenAI-compatible base URL")
+    max_parallel_tasks: int = Field(default=5, ge=1, le=50, description="Maximum concurrent worker tasks per wave")
+    max_cycles: int = Field(default=0, ge=0, description="Maximum cycles to run (0 = unlimited)")
+    workspace: Path = Field(default_factory=Path.cwd, description="Working directory for the agent")
+    log_level: str = Field(default="INFO", description="Logging level")
+    max_worker_iterations: int = Field(default=12, ge=1, le=100, description="Maximum tool-call iterations per worker task")
+    max_retries: int = Field(default=3, ge=0, le=10, description="Retry attempts for transient LLM errors")
+    max_task_retries: int = Field(default=1, ge=0, le=5, description="Times a failed task is retried before it is marked failed")
+    request_timeout: float = Field(default=120.0, gt=0, le=600, description="Request timeout in seconds")
+    command_timeout: float = Field(default=300.0, gt=0, le=3600, description="Timeout in seconds for a worker run_command")
+    test_timeout: float = Field(default=600.0, gt=0, le=7200, description="Timeout in seconds for the test command")
+    max_tokens: int = Field(default=4096, ge=1, le=100000, description="Max tokens for LLM completions")
+    state_file: Path = Field(default=Path(".furrow/state.json"), description="State file path (relative to workspace)")
+    test_command: str | None = Field(default=None, description="Explicit test command override")
+    model_pricing: dict[str, ModelPricing] = Field(default_factory=dict, description="Model pricing overrides")
 
     @field_validator("test_command", mode="before")
     @classmethod
@@ -139,6 +139,23 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if isinstance(v, str):
+            valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+            upper = v.upper()
+            if upper in valid_levels:
+                return upper
+        return "INFO"
+
+    @field_validator("workspace", mode="before")
+    @classmethod
+    def _validate_workspace(cls, v: Any) -> Path:
+        if isinstance(v, (str, Path)):
+            return Path(v).expanduser().resolve()
+        return Path.cwd()
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
@@ -148,6 +165,18 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_provider_keys(self) -> list[str]:
+        """Validate that required API keys are set for the selected provider.
+        
+        Returns a list of warning messages (empty if all valid).
+        """
+        warnings = []
+        if self.provider == Provider.ANTHROPIC and not self.anthropic_api_key:
+            warnings.append("ANTHROPIC_API_KEY is not set but provider is 'anthropic'")
+        elif self.provider == Provider.OPENAI and not self.openai_api_key:
+            warnings.append("OPENAI_API_KEY is not set but provider is 'openai'")
+        return warnings
 
 
 settings = Settings()

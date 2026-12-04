@@ -224,7 +224,7 @@ class TesterAgent:
         # Check for Node.js test runners
         if has_package:
             # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            for pattern in ["jest.config.*", "vitest.config.*", "jest.config.js", "vitest.config.ts", "vitest.config.js"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -297,6 +297,7 @@ class TesterAgent:
         spawn_error: str,
         timed_out: bool,
         timeout: float,
+        raw_failures: list[str] | None = None,
     ) -> TestResult:
         """Combine the exit status of the test command with the LLM verdict.
 
@@ -336,7 +337,7 @@ class TesterAgent:
         if llm_result is None:
             # The LLM was unavailable: fall back to the raw output.
             passed = returncode == 0 and not _has_failure_keywords(combined)
-            failures = _extract_failures(combined)
+            failures = raw_failures or _extract_failures(combined)
             notes.append(combined[:500].strip())
         else:
             failures = list(llm_result.failures)
@@ -360,7 +361,7 @@ class TesterAgent:
             else:
                 passed = llm_result.passed
             if not failures:
-                failures = _extract_failures(combined)
+                failures = raw_failures or _extract_failures(combined)
             if llm_result.summary:
                 notes.append(llm_result.summary)
 
@@ -446,6 +447,12 @@ class TesterAgent:
                 except Exception:
                     llm_result = None
 
+            # Add raw output to failures for better debugging when LLM fails
+            if llm_result is None:
+                raw_failures = _extract_failures(combined, limit=20)
+            else:
+                raw_failures = _extract_failures(combined, limit=20)
+
             return self._finalize(
                 llm_result=llm_result,
                 returncode=returncode,
@@ -454,6 +461,7 @@ class TesterAgent:
                 spawn_error=spawn_error,
                 timed_out=timed_out,
                 timeout=timeout,
+                raw_failures=raw_failures,
             )
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
