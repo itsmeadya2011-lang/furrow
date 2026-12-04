@@ -166,3 +166,27 @@ def test_estimate_cost_never_raises() -> None:
 
     assert estimate_cost("gpt-4o", _Weird()) == 0.0
     assert estimate_cost("gpt-4o", None) == 0.0  # type: ignore[arg-type]
+
+
+def test_price_for_model_cached_default_and_override() -> None:
+    # default path
+    price = price_for_model("claude-sonnet-4-20250514")
+    assert price is not None
+    assert price.input_per_million == 3.0
+    assert price.output_per_million == 15.0
+
+    # unknown
+    assert price_for_model("definitely-unknown-model-xyz") is None
+
+    # provider-prefixed id
+    prefixed = price_for_model("anthropic/claude-sonnet-4-20250514")
+    assert prefixed is not None
+    assert prefixed.input_per_million == 3.0
+    assert prefixed.output_per_million == 15.0
+
+    # user override wins
+    overrides = {"claude-sonnet-4": ModelPricing(input_per_million=9.0, output_per_million=99.0)}
+    overridden = price_for_model("claude-sonnet-4-20250514", overrides)
+    assert overridden is not None
+    assert overridden.input_per_million == 9.0
+    assert overridden.output_per_million == 99.0

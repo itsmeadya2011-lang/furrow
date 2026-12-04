@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 from collections.abc import Awaitable, Callable
@@ -592,3 +593,22 @@ class LLMClient:
                 results.append(os.path.relpath(os.path.join(root, name), p))
         results.sort()
         return results
+
+
+async def release_client(client: Any) -> None:
+    """Release the HTTP resources of an LLM client, when it supports closing.
+
+    ``LLMClient.aclose()`` may not exist yet and may be a plain or an async
+    method, so it is looked up defensively and only awaited when the result
+    is awaitable.  A failing close is logged and ignored: closing must never
+    turn a successful run into a failed one.
+    """
+    closer = getattr(client, "aclose", None)
+    if closer is None:
+        return
+    try:
+        outcome = closer()
+        if inspect.isawaitable(outcome):
+            await outcome
+    except Exception as exc:
+        logger.warning("Could not close the LLM client: %s", exc)

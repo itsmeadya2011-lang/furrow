@@ -6,7 +6,9 @@ from collections.abc import Iterator
 from typing import Any
 
 from furrow.config import Plan, TaskModel, TestResult
+from furrow.logging import get_logger
 
+logger = get_logger(__name__)
 
 def strip_code_fences(text: str) -> str:
     """Remove ```json ... ``` / ``` ... ``` fences. If the text contains exactly one
@@ -210,7 +212,7 @@ def parse_test_result(text: str) -> TestResult:
         s = strip_code_fences(text) if isinstance(text, str) else str(text)
         lower = s.lower()
 
-        passed = True
+        passed = False
         m = re.search(r'"passed"\s*:\s*(true|false)', lower)
         if m:
             passed = m.group(1) == "true"
@@ -233,7 +235,11 @@ def parse_test_result(text: str) -> TestResult:
                         r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
                         lower,
                     )
-                    passed = not m_fail
+                    if m_fail:
+                        passed = False
+                    else:
+                        # No recognizable signal either way: fail safe.
+                        passed = False
 
         summary = s.strip()[:500]
 
@@ -255,9 +261,14 @@ def parse_test_result(text: str) -> TestResult:
                     break
 
         return TestResult(passed=passed, summary=summary, failures=failures)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as e:
         try:
             s = strip_code_fences(text) if isinstance(text, str) else str(text)
         except (ValueError, TypeError):
             s = str(text) if text is not None else ""
-        return TestResult(passed=True, summary=s[:500], failures=[])
+        logger.warning("Could not parse tester response; treating as failed: %s", e)
+        return TestResult(
+            passed=False,
+            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            failures=[f"Could not parse tester response: {e}"],
+        )

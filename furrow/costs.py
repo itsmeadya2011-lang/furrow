@@ -108,6 +108,13 @@ def _normalize(name: str) -> str:
     return name.strip().lower().replace(".", "-").replace("_", "-")
 
 
+# Cached normalized form of the default table, computed once at module load
+# (after ``_normalize`` is defined, so the comprehension can call it).
+_NORMALIZED_DEFAULT: dict[str, ModelPricing] = {
+    _normalize(k): v for k, v in DEFAULT_PRICING.items()
+}
+
+
 #: Characters that may follow a model-family key when it is used as a prefix.
 _PREFIX_SEPARATORS = "-:/@"
 
@@ -173,12 +180,18 @@ def price_for_model(
     try:
         if not isinstance(model, str) or not model.strip():
             return None
-        table = _merged_pricing(pricing)
+        if pricing:
+            table = _merged_pricing(pricing)
+        else:
+            table = DEFAULT_PRICING
         exact_candidates = _candidates(model)
         for candidate in exact_candidates:
             if candidate in table:
                 return table[candidate]
-        normalized = {_normalize(key): value for key, value in table.items()}
+        if pricing:
+            normalized = {_normalize(key): value for key, value in table.items()}
+        else:
+            normalized = _NORMALIZED_DEFAULT
         normalized_candidates = [_normalize(candidate) for candidate in exact_candidates]
         for candidate in normalized_candidates:
             if candidate in normalized:

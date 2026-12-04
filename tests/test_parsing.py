@@ -173,3 +173,23 @@ def test_parse_test_result_falls_back_on_recursionerror(monkeypatch):
     monkeypatch.setattr(parsing.json, "loads", _raise_recursionerror)
     r = parsing.parse_test_result("[[1]]")
     assert isinstance(r, TestResult)
+
+
+def test_parse_test_result_empty_is_not_pass():
+    r = parsing.parse_test_result("")
+    assert r.passed is False
+
+
+def test_parse_test_result_whitespace_is_not_pass():
+    r = parsing.parse_test_result("   \n  ")
+    assert r.passed is False
+
+
+def test_parse_test_result_no_signal_fail_safe():
+    r = parsing.parse_test_result("the quick brown fox")
+    assert r.passed is False
+
+
+def test_parse_test_result_clear_success():
+    r = parsing.parse_test_result("12 passed, 0 failed")
+    assert r.passed is True

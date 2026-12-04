@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 from typing import Any
 
@@ -27,6 +26,7 @@ from furrow.config import RunResult, Settings, settings
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
+from furrow.llm import release_client
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
+  <button id="clearlog">Clear</button>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -164,6 +165,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const usageEl = document.getElementById('usage');
   let socket = null;
   let lastSummary = null;
+  let lastPayload = null;
+  let reconnectAttempts = 0;
+  let reconnectTimer = null;
+  let statusTimer = null;
+  let clientStarted = false;
 
   function append(line) {
     logEl.textContent += line + '\n';
@@ -308,11 +314,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function connect(payload) {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (socket) { socket.close(); }
+    lastPayload = payload;
+    clientStarted = true;
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     socket = new WebSocket(scheme + '://' + location.host + '/ws');
     socket.onopen = function () {
       append('> connected');
+      reconnectAttempts = 0;
       // A new run starts: forget the previous summary so this run always
       // contributes its own summary line to the log.
       lastSummary = null;
@@ -390,13 +400,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
         loadStatus();
       }
       if (msg.type === 'done') {
+        clientStarted = false;
         loadStatus();
       }
     };
     socket.onclose = function () {
       append('-- closed');
       socket = null;
-      loadStatus();
+      if (clientStarted) {
+        // Unexpected close (not Stop and not a normal "done"): auto-reconnect
+        // with backoff so an in-progress run keeps streaming.
+        if (reconnectAttempts < 6) {
+          reconnectAttempts += 1;
+          const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 10000);
+          append('-- reconnecting (attempt ' + reconnectAttempts + ')');
+          reconnectTimer = setTimeout(function () {
+            reconnectTimer = null;
+            if (lastPayload) { connect(lastPayload); }
+          }, delay);
+        } else {
+          append('-- reconnect attempts exhausted');
+          loadStatus();
+        }
+      } else {
+        loadStatus();
+      }
     };
     socket.onerror = function () {
       append('!! websocket error');
@@ -410,11 +438,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
     connect({ goal: goalEl.value, resume: true });
   };
   document.getElementById('stop').onclick = function () {
+    clientStarted = false;
     fetch('/api/stop', { method: 'POST' }).then(loadStatus);
+  };
+  document.getElementById('clearlog').onclick = function () {
+    logEl.textContent = '';
   };
 
   loadState();
   loadStatus();
+  statusTimer = setInterval(loadStatus, 5000);
 </script>
 </body>
 </html>
@@ -513,25 +546,6 @@ async def _drain(queue: asyncio.Queue[Event]) -> None:
         await queue.get()
 
 
-async def _release_client(client: Any) -> None:
-    """Release the HTTP resources of an LLM client, when it supports closing.
-
-    ``LLMClient.aclose()`` may not exist yet and may be a plain or an async
-    method, so it is looked up defensively and only awaited when the result
-    is awaitable.  A failing close is logged and ignored: closing must never
-    turn a successful run into a failed one.
-    """
-    closer = getattr(client, "aclose", None)
-    if closer is None:
-        return
-    try:
-        outcome = closer()
-        if inspect.isawaitable(outcome):
-            await outcome
-    except Exception as exc:
-        logger.warning("Could not close the LLM client: %s", exc)
-
-
 async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -542,7 +556,7 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
     try:
         return await orchestrator.run()
     finally:
-        await _release_client(getattr(orchestrator, "client", None))
+        await release_client(getattr(orchestrator, "client", None))
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
