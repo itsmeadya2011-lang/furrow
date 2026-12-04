@@ -110,6 +110,16 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        active = (
+            [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+        )
+        completed = sum(1 for t in active if t.status == "completed")
+        failed = sum(1 for t in active if t.status == "failed")
+        blocked = sum(1 for t in active if t.status == "blocked")
+        running = sum(1 for t in active if t.status == "running")
+        pending = sum(1 for t in active if t.status == "pending")
+        files_changed = sorted({f for t in active for f in (getattr(t, "files_changed", None) or [])})
+        
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -117,6 +127,15 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "summary": {
+                "tasks_total": len(active),
+                "tasks_completed": completed,
+                "tasks_failed": failed,
+                "tasks_blocked": blocked,
+                "tasks_running": running,
+                "tasks_pending": pending,
+                "files_changed": files_changed,
+            },
         }
 
     def _console(self) -> Any:
@@ -255,6 +274,11 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            active = [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+            completed = sum(1 for t in active if t.status == "completed")
+            failed = sum(1 for t in active if t.status == "failed")
+            blocked = sum(1 for t in active if t.status == "blocked")
+            files_changed = sorted({f for t in active for f in (getattr(t, "files_changed", None) or [])})
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -264,6 +288,10 @@ class Orchestrator:
                 tests_passed=test_result.passed, test_summary=test_result.summary,
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
+                tasks_completed=completed,
+                tasks_failed=failed,
+                tasks_blocked=blocked,
+                files_changed=files_changed,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)

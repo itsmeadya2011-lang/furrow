@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import uvicorn
@@ -461,6 +462,30 @@ def _run_settings(max_cycles: int | None) -> Settings:
     return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
 
 
+async def _check_health() -> dict[str, Any]:
+    """Health check endpoint for monitoring."""
+    return {
+        "status": "healthy",
+        "service": "furrow-web",
+        "version": "0.1.0",
+    }
+
+
+def _format_usage(usage: Any) -> str:
+    """Format usage for display."""
+    if not usage:
+        return "0 calls, 0 tokens"
+    calls = getattr(usage, "calls", 0) or 0
+    input_tokens = getattr(usage, "input_tokens", 0) or 0
+    output_tokens = getattr(usage, "output_tokens", 0) or 0
+    cost = getattr(usage, "cost_usd", 0.0) or 0.0
+    total = input_tokens + output_tokens
+    result = f"{calls} calls, {total} tokens"
+    if cost > 0:
+        result += f", ${cost:.6f}"
+    return result
+
+
 def _describe_validation_error(exc: ValidationError) -> str:
     """Short, human readable reason why a payload was rejected."""
     for error in exc.errors():
@@ -584,6 +609,12 @@ async def index() -> HTMLResponse:
     return HTMLResponse(content=INDEX_HTML)
 
 
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    """Health check endpoint."""
+    return await _check_health()
+
+
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
     """The persisted run state, if there is one."""
@@ -600,10 +631,28 @@ async def api_status() -> dict[str, Any]:
     """Status of the run that is currently active."""
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
+    running = bool(_CURRENT.get("running"))
+    
+    status_data = None
+    if orchestrator is not None:
+        try:
+            status_data = orchestrator.status()
+        except Exception as exc:
+            logger.warning("Failed to get orchestrator status: %s", exc)
+            status_data = {"error": str(exc)}
+    
+    result_data = None
+    if result is not None:
+        try:
+            result_data = result.model_dump(mode="json")
+        except Exception as exc:
+            logger.warning("Failed to serialize result: %s", exc)
+            result_data = {"error": str(exc)}
+    
     return {
-        "running": bool(_CURRENT.get("running")),
-        "status": orchestrator.status() if orchestrator is not None else None,
-        "result": result.model_dump(mode="json") if result is not None else None,
+        "running": running,
+        "status": status_data,
+        "result": result_data,
         "error": _CURRENT.get("error"),
     }
 
@@ -710,6 +759,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # override can never reach the orchestrator.
             await _send_error(websocket, _describe_validation_error(validation_error))
             return
+        except Exception as exc:
+            logger.error("Failed to build orchestrator: %s", exc)
+            await _send_error(websocket, f"failed to start run: {exc}")
+            return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)
         run_task.add_done_callback(_on_run_done)
@@ -722,14 +775,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "error": None,
             }
         )
+        # Send initial connection confirmation
+        await websocket.send_json({
+            "type": "connected",
+            "message": "WebSocket connected, run starting",
+            "data": {"goal": goal, "resume": resume}
+        })
         while True:
             if run_task.done() and queue.empty():
                 break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
+                # Send heartbeat to keep connection alive
+                try:
+                    await websocket.send_json({"type": "heartbeat", "timestamp": datetime.now(timezone.utc).isoformat()})
+                except (WebSocketDisconnect, RuntimeError):
+                    break
                 continue
-            await websocket.send_json(event.to_dict())
+            try:
+                await websocket.send_json(event.to_dict())
+            except (WebSocketDisconnect, RuntimeError):
+                break
         if run_task is None:  # pragma: no cover - defensive
             return
         # The run is over: clear the flag right away instead of waiting for the
@@ -743,13 +810,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, f"run failed: {exc}")
             return
         result = run_task.result()
-        await websocket.send_json(
-            {
-                "type": "done",
-                "message": result.summary,
-                "data": result.model_dump(mode="json"),
-            }
-        )
+        try:
+            await websocket.send_json(
+                {
+                    "type": "done",
+                    "message": result.summary,
+                    "data": result.model_dump(mode="json"),
+                }
+            )
+        except (WebSocketDisconnect, RuntimeError):
+            pass
     except asyncio.CancelledError:
         # The client went away (or the server is shutting down): stop the run
         # and make sure the server does not stay stuck in the "running" state.
@@ -759,6 +829,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     except (WebSocketDisconnect, RuntimeError):
         if run_task is not None and not run_task.done():
             _cancel_run(run_task)
+    except Exception as exc:
+        logger.error("Unexpected error in websocket: %s", exc)
+        if run_task is not None and not run_task.done():
+            _cancel_run(run_task)
+        try:
+            await _send_error(websocket, f"internal error: {exc}")
+        except Exception:
+            pass
     finally:
         bus.unsubscribe(queue)
 

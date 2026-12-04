@@ -108,7 +108,7 @@ class RunResult(BaseModel):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="FURROW_", env_file=".env")
+    model_config = SettingsConfigDict(env_prefix="FURROW_", env_file=".env", extra="ignore")
 
     provider: Provider = Provider.ANTHROPIC
     model: str = "claude-sonnet-4-20250514"
@@ -118,20 +118,24 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
-    max_parallel_tasks: int = Field(default=5, ge=1)
+    max_parallel_tasks: int = Field(default=5, ge=1, le=20)
     max_cycles: int = Field(default=0, ge=0)
     workspace: Path = Field(default_factory=Path.cwd)
     log_level: str = "INFO"
-    max_worker_iterations: int = Field(default=12, ge=1)
-    max_retries: int = Field(default=3, ge=0)
-    max_task_retries: int = Field(default=1, ge=0)
-    request_timeout: float = Field(default=120.0, gt=0)
-    command_timeout: float = Field(default=300.0, gt=0)
-    test_timeout: float = Field(default=600.0, gt=0)
-    max_tokens: int = Field(default=4096, ge=1)
+    max_worker_iterations: int = Field(default=12, ge=1, le=50)
+    max_retries: int = Field(default=3, ge=0, le=10)
+    max_task_retries: int = Field(default=1, ge=0, le=5)
+    request_timeout: float = Field(default=120.0, gt=0, le=600)
+    command_timeout: float = Field(default=300.0, gt=0, le=3600)
+    test_timeout: float = Field(default=600.0, gt=0, le=7200)
+    max_tokens: int = Field(default=4096, ge=1, le=100000)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    # New: Enable/disable telemetry for debugging
+    enable_telemetry: bool = False
+    # New: Maximum history entries to keep in memory
+    max_history_entries: int = Field(default=100, ge=10, le=1000)
 
     @field_validator("test_command", mode="before")
     @classmethod
@@ -139,6 +143,15 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if isinstance(v, str):
+            level = v.upper()
+            if level in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+                return level
+        return "INFO"
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
@@ -148,6 +161,17 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_models(self) -> list[str]:
+        """Validate model configurations and return warnings."""
+        warnings = []
+        if self.provider == Provider.ANTHROPIC and not self.anthropic_api_key:
+            warnings.append("ANTHROPIC_API_KEY not set - Anthropic models will fail")
+        if self.provider == Provider.OPENAI and not self.openai_api_key:
+            warnings.append("OPENAI_API_KEY not set - OpenAI models will fail")
+        if self.provider == Provider.OLLAMA:
+            warnings.append("Using Ollama - ensure ollama_base_url is reachable")
+        return warnings
 
 
 settings = Settings()

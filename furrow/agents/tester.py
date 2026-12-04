@@ -367,6 +367,11 @@ class TesterAgent:
         if not failures and not passed:
             failures = [status]
 
+        # Add structured failure details for better reporting
+        structured_failures = _extract_failures(combined)
+        if structured_failures and not llm_result:
+            failures.extend([f for f in structured_failures if f not in failures])
+
         summary = " ".join(part for part in notes if part).strip()
         return TestResult(passed=passed, summary=summary, failures=failures)
 

@@ -698,6 +698,9 @@ class WorkerAgent:
             result_blocks: list[dict[str, Any]] = []
             for tc in response.tool_calls:
                 result = await self._execute_tool(tc)
+                # Track tool execution for better debugging
+                if result.startswith("error:"):
+                    self.files_changed.add(f"tool_error:{tc.name}:{tc.id}")
                 result_blocks.append(
                     {"type": "tool_result", "tool_use_id": tc.id, "content": result}
                 )
@@ -707,7 +710,11 @@ class WorkerAgent:
         # Reporting success here would make the orchestrator mark the task as
         # completed instead of retrying it.
         return WorkerResult(
-            summary="worker iteration budget exhausted",
+            summary=(
+                f"Worker iteration budget exhausted after {max_iters} iterations. "
+                f"Task may be too complex or the model may be stuck in a loop. "
+                f"Consider breaking the task into smaller pieces."
+            ),
             success=False,
             files_changed=sorted(self.files_changed),
             iterations=max_iters,
