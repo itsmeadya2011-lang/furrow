@@ -104,10 +104,6 @@ class EventBus:
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 
-    async def emit_async(self, event: Event) -> None:
-        """Async variant of :meth:`emit`."""
-        self.emit(event)
-
     def clear(self) -> None:
         """Drop every subscriber."""
         self._subscribers.clear()
