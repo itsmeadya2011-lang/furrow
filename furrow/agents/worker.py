@@ -14,6 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -633,6 +636,14 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
 
 
 class WorkerAgent:
+    """Worker agent that implements a coding task using file and command tools.
+
+    The worker runs a loop of LLM chat completions with tool calls, executing
+    the requested operations (read, write, list, search, run command, delete)
+    in the sandboxed workspace until the task is complete or the iteration
+    budget is exhausted.
+    """
+
     def __init__(
         self,
         task: TaskModel,
@@ -641,6 +652,15 @@ class WorkerAgent:
         workspace: Path | None = None,
         goal: str = "",
     ) -> None:
+        """Initialize the worker agent.
+
+        Args:
+            task: The task to execute, containing description, files, and dependencies.
+            client: LLM client for making chat completions (created if not provided).
+            settings: Configuration settings (uses global settings if not provided).
+            workspace: Working directory (uses settings.workspace if not provided).
+            goal: The overall goal this task contributes to (for context).
+        """
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
@@ -649,12 +669,25 @@ class WorkerAgent:
         self.files_changed: set[str] = set()
 
     async def run(self) -> WorkerResult:
+        """Execute the worker task and return the result.
+
+        This is the main entry point. It wraps _run() to catch any unexpected
+        exceptions and convert them to a failed WorkerResult instead of crashing.
+
+        Returns:
+            WorkerResult with success status, summary, files changed, and any error.
+        """
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
     async def _run(self) -> WorkerResult:
+        """Internal implementation of the worker execution loop.
+
+        Returns:
+            WorkerResult with the outcome of the task execution.
+        """
         max_iters = self.settings.max_worker_iterations
         messages: list[dict[str, Any]] = [
             {
@@ -754,21 +787,50 @@ class WorkerAgent:
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
+        """Coerce tool arguments to a dictionary.
+
+        Handles the various forms that LLM tool calls can produce:
+        - Already a dict: returned as-is
+        - JSON string: parsed and validated as a dict
+        - Empty/None: returns empty dict
+        - Other types: returns None to indicate invalid arguments
+
+        Returns:
+            A dictionary of arguments, or None if the arguments cannot be
+            coerced to a valid dictionary.
+        """
         if arguments is None:
             return {}
+
         if isinstance(arguments, dict):
             return arguments
+
         if isinstance(arguments, str):
             text = arguments.strip()
             if not text:
                 return {}
             try:
                 parsed = json.loads(text)
-            except (ValueError, RecursionError):
+            except (json.JSONDecodeError, RecursionError) as exc:
+                logger.debug("Failed to parse tool arguments as JSON: %s", exc)
                 return None
             if isinstance(parsed, dict):
                 return parsed
+            logger.debug("Tool arguments parsed to non-dict type: %s", type(parsed).__name__)
             return None
+
+        # Handle list arguments by treating them as key-value pairs
+        if isinstance(arguments, list):
+            if all(isinstance(item, dict) and len(item) == 1 for item in arguments):
+                # Convert [{key: value}, ...] to {key: value, ...}
+                result = {}
+                for item in arguments:
+                    result.update(item)
+                return result
+            logger.debug("Tool arguments list has unexpected format")
+            return None
+
+        logger.debug("Tool arguments have unsupported type: %s", type(arguments).__name__)
         return None
 
     async def _read_file(self, path: str) -> str:

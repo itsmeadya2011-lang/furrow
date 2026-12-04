@@ -172,6 +172,13 @@ def parse_test_output(output: str) -> list[dict]:
 
 
 class TesterAgent:
+    """Tester agent that runs the project's test suite and evaluates results.
+
+    The tester auto-detects the appropriate test runner for the project
+    (pytest, npm/pnpm/yarn with vitest/jest/mocha/playwright/cypress, cargo, go, deno, bun, make),
+    executes it with a timeout, and uses an LLM to interpret the output.
+    """
+
     __test__ = False  # not a pytest test class
 
     def __init__(
@@ -180,13 +187,24 @@ class TesterAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
     ) -> None:
+        """Initialize the tester agent.
+
+        Args:
+            client: LLM client for making completions (created if not provided).
+            settings: Configuration settings (uses global settings if not provided).
+            workspace: Working directory (uses settings.workspace if not provided).
+        """
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
+        """Kill the test command and any grandchildren it spawned.
+
+        On POSIX, kills the entire process group. On other platforms, falls back
+        to killing the direct child process.
+        """
         if os.name == "posix":
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -200,6 +218,15 @@ class TesterAgent:
             await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
+        """Detect the appropriate test command for the current project.
+
+        Checks for various project markers and configuration files to determine
+        the test runner. Returns the command as a list of arguments suitable for
+        subprocess execution, or None if no test runner is detected.
+
+        Returns:
+            List of command arguments, or None if no test runner is detected.
+        """
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
@@ -223,14 +250,52 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            # Check for vitest config first (more specific)
+            for pattern in ["vitest.config.*"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
+                        return ["pnpm", "exec", "vitest", "run"]
                     if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                        return ["yarn", "vitest", "run"]
+                    return ["npx", "vitest", "run"]
+
+            # Check for jest config
+            for pattern in ["jest.config.*"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "exec", "jest"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "jest"]
+                    return ["npx", "jest"]
+
+            # Check for mocha
+            for pattern in [".mocharc*", "mocha.opts"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "exec", "mocha"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "mocha"]
+                    return ["npx", "mocha"]
+
+            # Check for playwright
+            for pattern in ["playwright.config.*"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "exec", "playwright", "test"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "playwright", "test"]
+                    return ["npx", "playwright", "test"]
+
+            # Check for cypress
+            has_cypress_config = (self.workspace / "cypress.config.*").exists()
+            has_cypress_json = (self.workspace / "cypress.json").exists()
+            if has_cypress_config or has_cypress_json:
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "cypress", "run"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "cypress", "run"]
+                return ["npx", "cypress", "run"]
+
             # Check package.json for test script
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
@@ -272,6 +337,14 @@ class TesterAgent:
             return ["cargo", "test", "-q"]
         if (self.workspace / "go.mod").is_file():
             return ["go", "test", "./..."]
+
+        # Check for deno
+        if (self.workspace / "deno.json").is_file() or (self.workspace / "deno.jsonc").is_file():
+            return ["deno", "test", "--allow-all"]
+
+        # Check for bun
+        if (self.workspace / "bun.lockb").is_file() or (self.workspace / "bun.lock").is_file():
+            return ["bun", "test"]
 
         # Makefile with a `test:` target
         makefile = self.workspace / "Makefile"
@@ -371,6 +444,15 @@ class TesterAgent:
         return TestResult(passed=passed, summary=summary, failures=failures)
 
     async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Run the test suite and evaluate the results.
+
+        Args:
+            goal: The overall goal being worked on (for context in LLM evaluation).
+            tasks: List of tasks that were executed in this cycle.
+
+        Returns:
+            TestResult with passed status, summary, failures list, and skipped flag.
+        """
         try:
             cmd = await self.detect_command()
             if cmd is None:

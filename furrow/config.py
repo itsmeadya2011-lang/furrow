@@ -108,30 +108,80 @@ class RunResult(BaseModel):
 
 
 class Settings(BaseSettings):
+    """Configuration settings for Furrow.
+
+    All settings can be overridden via environment variables with the FURROW_ prefix
+    (e.g., FURROW_MAX_CYCLES=10) or in a .env file.
+    """
     model_config = SettingsConfigDict(env_prefix="FURROW_", env_file=".env")
 
+    # LLM Provider & Models
     provider: Provider = Provider.ANTHROPIC
+    """LLM provider to use: anthropic, openai, or ollama"""
     model: str = "claude-sonnet-4-20250514"
+    """Default model for completions/chat"""
     planner_model: str = "claude-3-5-haiku-20241022"
+    """Model for the planner agent"""
     worker_model: str = "claude-3-5-sonnet-20241022"
+    """Model for the worker agent"""
     tester_model: str = "claude-3-5-sonnet-20241022"
+    """Model for the tester agent"""
+
+    # API Keys
     anthropic_api_key: str | None = None
+    """Anthropic API key (or set ANTHROPIC_API_KEY env var)"""
     openai_api_key: str | None = None
+    """OpenAI API key (or set OPENAI_API_KEY env var)"""
     ollama_base_url: str = "http://localhost:11434"
+    """Ollama OpenAI-compatible base URL"""
+
+    # Execution Limits
     max_parallel_tasks: int = Field(default=5, ge=1)
+    """Maximum concurrent worker tasks per wave"""
     max_cycles: int = Field(default=0, ge=0)
-    workspace: Path = Field(default_factory=Path.cwd)
-    log_level: str = "INFO"
+    """Maximum number of cycles to run (0 = unlimited)"""
     max_worker_iterations: int = Field(default=12, ge=1)
+    """Maximum tool-call iterations per worker task"""
     max_retries: int = Field(default=3, ge=0)
+    """Retry attempts for transient LLM errors"""
     max_task_retries: int = Field(default=1, ge=0)
+    """Times a failed task is retried before it is marked failed"""
+
+    # Timeouts (seconds)
     request_timeout: float = Field(default=120.0, gt=0)
+    """Request timeout for LLM API calls"""
     command_timeout: float = Field(default=300.0, gt=0)
+    """Timeout for worker run_command executions"""
     test_timeout: float = Field(default=600.0, gt=0)
+    """Timeout for the test command"""
+
+    # Token Limits
     max_tokens: int = Field(default=4096, ge=1)
+    """Max tokens for LLM completions"""
+
+    # Paths & Commands
+    workspace: Path = Field(default_factory=Path.cwd)
+    """Project directory the agent works in"""
     state_file: Path = Path(".furrow/state.json")
+    """State file path (relative to workspace)"""
     test_command: str | None = None
+    """Explicit test command override (e.g., 'pytest -xvs')"""
+
+    # Logging
+    log_level: str = "INFO"
+    """Logging level used by the CLI (honoured at startup)"""
+
+    # Cost Estimation
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    """JSON object mapping model ids to {"input_per_million": ..., "output_per_million": ...}"""
+
+    # Feature Flags
+    enable_web_ui: bool = True
+    """Enable the web UI server"""
+    auto_detect_tests: bool = True
+    """Automatically detect test runner for the project"""
+    fail_fast: bool = False
+    """Stop on first task failure instead of continuing with other tasks"""
 
     @field_validator("test_command", mode="before")
     @classmethod
@@ -139,6 +189,13 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, v: Any) -> str:
+        if isinstance(v, str):
+            return v.upper()
+        return "INFO"
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
