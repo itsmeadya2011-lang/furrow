@@ -48,6 +48,7 @@ class HistoryEntry(BaseModel):
     tests_passed: bool | None = None
     test_summary: str = ""
     timestamp: str = Field(default_factory=utcnow)
+    duration_seconds: float = 0.0
     usage: Usage = Field(default_factory=Usage)
 
 

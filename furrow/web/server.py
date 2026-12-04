@@ -252,6 +252,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesArr = task.files_changed || [];
+      if (filesArr.length) {
+        const filesEl = document.createElement('span');
+        filesEl.textContent = 'files: ' + filesArr.join(', ');
+        meta.appendChild(filesEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
