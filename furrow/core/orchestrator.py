@@ -289,7 +289,8 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             stopped_reason=self._stopped_reason)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:

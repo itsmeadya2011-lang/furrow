@@ -763,3 +763,122 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_prints_tasks_blocked(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command prints the number of blocked tasks at top level."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(id="t1", description="one", status="blocked"),
+            TaskModel(id="t2", description="two", status="completed"),
+            TaskModel(id="t3", description="three", status="blocked"),
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert re.search(r"Tasks blocked:\s+2\b", result.output)
+
+
+def test_status_prints_stopped_reason(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command prints the stopped reason at top level."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="no progress",
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Stopped reason:no progress" in result.output
+
+
+def test_status_prints_stopped_reason_dash_when_empty(runner: CliRunner, tmp_path: Path) -> None:
+    """An empty stopped reason renders as an em dash."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="",
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Stopped reason:—" in result.output
+
+
+def test_status_prints_top_level_files_changed(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command prints aggregated files changed at top level."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(
+                id="t1",
+                description="one",
+                status="completed",
+                files_changed=["a.py", "b.py"],
+            ),
+            TaskModel(
+                id="t2",
+                description="two",
+                status="completed",
+                files_changed=["b.py", "c.py"],
+            ),
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Files changed:" in result.output
+    assert "a.py, b.py, c.py" in result.output
+
+
+def test_status_omits_top_level_files_changed_when_none(runner: CliRunner, tmp_path: Path) -> None:
+    """No files-changed line when no task changed any file."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Files changed:" not in result.output
+
+
+def test_status_usage_matches_summary_format(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command prints usage with (in X / out Y) tokens, matching the summary."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        usage=Usage(input_tokens=3900, output_tokens=421, calls=12),
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "LLM usage:" in result.output
+    assert "12 calls, 4321 tokens" in result.output
+    assert "(in 3900 / out 421)" in result.output

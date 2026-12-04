@@ -97,6 +97,8 @@ def _print_state(state: RunState) -> None:
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
     click.echo(f"  Updated:       {state.updated_at}")
+    stopped_reason = getattr(state, "stopped_reason", "")
+    click.echo(f"  Stopped reason:{stopped_reason or '—'}")
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))
     passed = getattr(state, "last_passed", None)
@@ -108,10 +110,20 @@ def _print_state(state: RunState) -> None:
         click.echo(f"  Last test:     {last_summary}")
     usage = getattr(state, "usage", None)
     if usage is not None and usage.calls > 0:
-        click.echo(f"  LLM usage:       {usage.calls} calls, {usage.total_tokens} tokens")
+        click.echo(
+            f"  LLM usage:       {usage.calls} calls, {usage.total_tokens} tokens "
+            f"(in {usage.input_tokens} / out {usage.output_tokens})"
+        )
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"  LLM cost:        ${cost:.6f}")
+    top_level_files = sorted(
+        {f for t in state.tasks for f in (getattr(t, "files_changed", None) or [])}
+    )
+    if top_level_files:
+        click.echo(f"  Files changed:    {', '.join(top_level_files)}")
+    tasks_blocked = sum(1 for t in state.tasks if t.status == "blocked")
+    click.echo(f"  Tasks blocked:   {tasks_blocked}")
     if state.tasks:
         click.echo("Tasks:")
         for task in state.tasks:
