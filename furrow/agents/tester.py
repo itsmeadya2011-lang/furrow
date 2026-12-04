@@ -105,8 +105,70 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
+    # Vitest/Jest failed test pattern: "FAIL  path/to/test.test.ts > test name"
+    vitest_fail_pattern = re.compile(
+        r"^\s*(?:FAIL|●)\s+([^\s>]+?)(?:\s*>\s*|\s+)([^\n]+)", re.MULTILINE
+    )
+    for match in vitest_fail_pattern.finditer(output):
+        file_path = match.group(1).strip()
+        test_name = match.group(2).strip()
+        # Clean up ANSI codes
+        file_path = re.sub(r"\x1b\[[0-9;]*m", "", file_path)
+        test_name = re.sub(r"\x1b\[[0-9;]*m", "", test_name)
+
+        location_key = f"{file_path}::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": file_path,
+                    "line": None,
+                    "test": test_name,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Playwright failed test pattern
+    playwright_fail_pattern = re.compile(
+        r"^\s*\d+\)\s+([^\n]+)\n\s+([^\n]+)", re.MULTILINE
+    )
+    for match in playwright_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+
+        location_key = f"playwright::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Generic assertion/error pattern for JS/TS test runners
+    js_error_pattern = re.compile(
+        r"(?:AssertionError|Error|TypeError|ReferenceError|SyntaxError):\s*(.+)$", re.MULTILINE
+    )
+    for match in js_error_pattern.finditer(output):
+        exc_type = match.group(0).split(":")[0]
+        exc_msg = match.group(1).strip()
+        location_key = f"js_exception:{exc_type}:{exc_msg[:50]}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": None,
+                    "error": f"{exc_type}: {exc_msg}",
+                }
+            )
+            seen_locations.add(location_key)
+
     # Pattern for file:line:col
-    file_line_col_pattern = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
+    file_line_col_pattern = re.compile(r"([^\s:]+\.(?:py|ts|tsx|js|jsx)):(\d+):(\d+)")
     for match in file_line_col_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -123,7 +185,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line (without col)
-    file_line_pattern = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
+    file_line_pattern = re.compile(r"([^\s:]+\.(?:py|ts|tsx|js|jsx)):(\d+)(?!\d*:)")
     for match in file_line_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -141,7 +203,7 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
-    # Extract exception types and messages
+    # Extract exception types and messages (Python)
     exception_pattern = re.compile(r"([A-Za-z]+Error|[A-Za-z]+Exception):\s*(.+)$", re.MULTILINE)
     if not failures:
         for match in exception_pattern.finditer(output):
@@ -223,33 +285,71 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
-                for _f in self.workspace.glob(pattern):
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
-            # Check package.json for test script
+            # Read package.json once for multiple checks
+            pkg_data: dict | None = None
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
-                scripts = pkg_data.get("scripts", {})
-                if "test" in scripts:
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
+
+            # Check for specific test runner configs
+            has_vitest = (self.workspace / "vitest.config.ts").is_file() or \
+                         (self.workspace / "vitest.config.js").is_file() or \
+                         (self.workspace / "vitest.config.mjs").is_file()
+            has_jest = (self.workspace / "jest.config.ts").is_file() or \
+                       (self.workspace / "jest.config.js").is_file() or \
+                       (self.workspace / "jest.config.mjs").is_file() or \
+                       (self.workspace / "jest.config.cjs").is_file()
+            has_playwright = (self.workspace / "playwright.config.ts").is_file() or \
+                             (self.workspace / "playwright.config.js").is_file()
+            has_cypress = (self.workspace / "cypress.config.ts").is_file() or \
+                          (self.workspace / "cypress.config.js").is_file()
+            has_mocha = (self.workspace / ".mocharc.js").is_file() or \
+                        (self.workspace / ".mocharc.json").is_file() or \
+                        (self.workspace / "mocha.opts").is_file()
+
+            # Determine package manager
+            pkg_manager = "npm"
             if (self.workspace / "pnpm-lock.yaml").is_file():
-                return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
-                return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+                pkg_manager = "pnpm"
+            elif (self.workspace / "yarn.lock").is_file():
+                pkg_manager = "yarn"
+            elif (self.workspace / "bun.lockb").is_file() or (self.workspace / "bun.lock").is_file():
+                pkg_manager = "bun"
+
+            # Check for vitest (prefer direct vitest run for better output)
+            if has_vitest or (pkg_data and "vitest" in json.dumps(pkg_data)):
+                return [pkg_manager, "vitest", "run", "--reporter=verbose"]
+
+            # Check for playwright
+            if has_playwright:
+                return [pkg_manager, "playwright", "test"]
+
+            # Check for cypress
+            if has_cypress:
+                return [pkg_manager, "cypress", "run"]
+
+            # Check for jest
+            if has_jest or (pkg_data and "jest" in json.dumps(pkg_data)):
+                return [pkg_manager, "jest", "--ci", "--reporters=default"]
+
+            # Check for mocha
+            if has_mocha:
+                return [pkg_manager, "mocha", "--reporter=spec"]
+
+            # Check package.json for test script
+            if pkg_data:
+                scripts = pkg_data.get("scripts", {})
+                if "test" in scripts:
+                    return [pkg_manager, "test", "--silent"]
+                # Check for common test script aliases
+                for alias in ["test:unit", "test:integration", "test:e2e", "test:watch"]:
+                    if alias in scripts:
+                        return [pkg_manager, alias, "--silent"]
+
+            # Fallback based on package manager
+            return [pkg_manager, "test", "--silent"]
 
         python_markers = [
             "pyproject.toml",
@@ -273,11 +373,20 @@ class TesterAgent:
         if (self.workspace / "go.mod").is_file():
             return ["go", "test", "./..."]
 
-        # Makefile with a `test:` target
-        makefile = self.workspace / "Makefile"
-        if makefile.is_file():
+        # Check for other language test runners
+        if (self.workspace / "mix.exs").is_file():  # Elixir
+            return ["mix", "test"]
+        if (self.workspace / "rebar.config").is_file() or (self.workspace / "rebar3").is_file():  # Erlang
+            return ["rebar3", "eunit"]
+        if (self.workspace / "build.sbt").is_file():  # Scala
+            return ["sbt", "test"]
+        if (self.workspace / "gradle.build").is_file() or (self.workspace / "build.gradle").is_file():  # Gradle
+            return ["./gradlew", "test"]
+        if (self.workspace / "pom.xml").is_file():  # Maven
+            return ["mvn", "test"]
+        if (self.workspace / "Makefile").is_file():
             try:
-                content = makefile.read_text(encoding="utf-8")
+                content = (self.workspace / "Makefile").read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 pass
             else:

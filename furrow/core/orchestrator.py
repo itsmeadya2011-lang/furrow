@@ -19,6 +19,28 @@ _MAX_TEXT = 120
 
 
 class Orchestrator:
+    """Main orchestration loop for Furrow.
+
+    The orchestrator coordinates the plan-execute-test cycle:
+    1. PlannerAgent breaks the goal into parallelizable tasks
+    2. WorkerAgent(s) execute tasks concurrently (respecting dependencies)
+    3. TesterAgent runs the test suite and reports pass/fail
+    4. If tests fail, the goal is updated with failure context and the loop repeats
+    5. Loop continues until tests pass, max cycles reached, or no progress is made
+
+    Attributes:
+        goal: Current goal (may be updated with test failure context).
+        original_goal: The original user-provided goal.
+        cycles: Number of completed cycles.
+        tasks: All tasks from the current and previous cycles.
+        history: Cycle-by-cycle history for persistence and debugging.
+
+    Example:
+        >>> orchestrator = Orchestrator(goal="Build a REST API with authentication")
+        >>> result = await orchestrator.run()
+        >>> print(f"Completed: {result.tasks_completed}, Failed: {result.tasks_failed}")
+    """
+
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False) -> None:
@@ -32,7 +54,7 @@ class Orchestrator:
         self.state_store = (
             state_store if state_store is not None else StateStore(self.settings.state_path())
         )
-        self.planner = PlannerAgent(client=self.client, settings=self.settings)
+        self.planner = PlannerAgent(client=self.client, settings=self.settings, workspace=self.settings.workspace)
         self.tester = TesterAgent(client=self.client, settings=self.settings,
                                  workspace=self.settings.workspace)
         self.history: list[HistoryEntry] = []
@@ -114,6 +136,7 @@ class Orchestrator:
             "goal": self.goal,
             "original_goal": self.original_goal,
             "cycles": self.cycles,
+            "max_cycles": self.settings.max_cycles,
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
@@ -163,6 +186,12 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        """Execute the orchestration loop until completion or stopping condition.
+
+        Returns:
+            RunResult with the final outcome including pass/fail status,
+            cycle count, task statistics, and token usage.
+        """
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -266,6 +295,11 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+
+            # Check cost budget
+            if self.settings.max_cost_usd > 0 and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded (${self._usage.cost_usd:.4f} >= ${self.settings.max_cost_usd:.4f})"
+                break
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress

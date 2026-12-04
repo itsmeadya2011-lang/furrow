@@ -11,6 +11,8 @@ Design notes:
     A partially written state file can therefore never be observed.
   * Reading is forgiving: a missing or corrupt state file yields ``None``
     instead of raising, so a run can always start fresh.
+  * Migration: state files from older versions are automatically migrated to the
+    current schema on load.
 """
 
 from __future__ import annotations
@@ -28,9 +30,50 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
+
+
+def _migrate_state(data: dict) -> dict:
+    """Migrate state data from older versions to current version."""
+    version = data.get("version", 1)
+
+    if version >= STATE_VERSION:
+        return data
+
+    logger.info("Migrating state from version %d to %d", version, STATE_VERSION)
+
+    # Version 1 -> 2: Add missing fields with defaults
+    if version < 2:
+        # Ensure all new fields have defaults
+        data.setdefault("no_progress", 0)
+        data.setdefault("prev_sig", "")
+        data.setdefault("tests_run", 0)
+        data.setdefault("last_passed", None)
+        data.setdefault("last_skipped", False)
+        data.setdefault("last_summary", "")
+
+        # Migrate history entries
+        for entry in data.get("history", []):
+            entry.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "calls": 0, "cost_usd": 0.0})
+
+        # Migrate tasks to ensure files_changed exists
+        for task in data.get("tasks", []):
+            task.setdefault("files_changed", [])
+            task.setdefault("attempts", 0)
+            task.setdefault("started_at", None)
+            task.setdefault("finished_at", None)
+            task.setdefault("result", None)
+            task.setdefault("error", None)
+
+        # Ensure usage has cost_usd
+        usage = data.get("usage", {})
+        usage.setdefault("cost_usd", 0.0)
+        data["usage"] = usage
+
+    data["version"] = STATE_VERSION
+    return data
 
 
 def utcnow() -> str:
@@ -123,6 +166,7 @@ class StateStore:
 
         A corrupt file must NOT raise - log a warning via the `logging` module and
         return None so a run can start fresh instead of crashing.
+        State files from older versions are automatically migrated to the current schema.
         """
         if not self.path.is_file():
             return None
@@ -132,17 +176,18 @@ class StateStore:
             logger.warning("Could not read state file %s: %s", self.path, exc)
             return None
         try:
-            state = RunState.model_validate_json(raw)
-        except (ValidationError, ValueError, RecursionError) as exc:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
-        if state.version != STATE_VERSION:
-            logger.warning(
-                "Ignoring state file %s: version %s != expected %s",
-                self.path,
-                state.version,
-                STATE_VERSION,
-            )
+
+        # Migrate if needed
+        data = _migrate_state(data)
+
+        try:
+            state = RunState.model_validate(data)
+        except (ValidationError, ValueError, RecursionError) as exc:
+            logger.warning("Ignoring corrupt state file %s after migration: %s", self.path, exc)
             return None
         return state
 

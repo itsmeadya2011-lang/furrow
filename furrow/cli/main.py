@@ -27,11 +27,13 @@ logger = logging.getLogger(__name__)
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
+MAX_COST_HELP = "Maximum cost in USD for the run (0 = unlimited)."
 
 
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
+    max_cost_usd: float | None = None,
     workspace: Path | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -44,6 +46,8 @@ def _run_settings(
         updates["model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
+    if max_cost_usd is not None:
+        updates["max_cost_usd"] = max_cost_usd
     if workspace is not None:
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
@@ -97,6 +101,12 @@ def _print_state(state: RunState) -> None:
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
     click.echo(f"  Updated:       {state.updated_at}")
+    no_progress = getattr(state, "no_progress", 0) or 0
+    if no_progress:
+        click.echo(f"  No progress:   {no_progress}/2")
+    prev_sig = getattr(state, "prev_sig", "") or ""
+    if prev_sig:
+        click.echo(f"  Prev signature: {prev_sig[:80]}{'...' if len(prev_sig) > 80 else ''}")
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))
     passed = getattr(state, "last_passed", None)
@@ -120,6 +130,10 @@ def _print_state(state: RunState) -> None:
             if files_changed:
                 line += f"  [{', '.join(files_changed)}]"
             click.echo(line)
+            if task.result:
+                click.echo(f"    Result: {task.result[:80]}{'...' if len(task.result) > 80 else ''}")
+            if task.error:
+                click.secho(f"    Error:  {task.error[:80]}{'...' if len(task.error) > 80 else ''}", fg="red")
     else:
         click.echo("Tasks:  (none)")
 
@@ -191,6 +205,7 @@ def main() -> None:
 @click.argument("goal", required=False)
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option("--max-cost", type=click.FloatRange(min=0), default=None, help=MAX_COST_HELP)
 @click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
@@ -202,6 +217,7 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    max_cost: float | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -211,7 +227,7 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(model=model, max_cycles=max_cycles, max_cost_usd=max_cost, workspace=workspace)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -240,6 +256,45 @@ def status(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def history(workspace: Path | None) -> None:
+    """Show the cycle history of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if not state.history:
+        click.echo("No history recorded.")
+        return
+    click.echo("Furrow run history")
+    click.echo(f"  Original goal: {state.original_goal}")
+    click.echo(f"  Total cycles:  {state.cycles}")
+    click.echo()
+    for entry in state.history:
+        click.echo(f"  Cycle {entry.cycle} ({entry.timestamp})")
+        click.echo(f"    Goal:         {entry.goal[:100]}{'...' if len(entry.goal) > 100 else ''}")
+        click.echo(f"    Rationale:    {entry.plan_rationale[:100]}{'...' if len(entry.plan_rationale) > 100 else ''}")
+        tests_passed = entry.tests_passed
+        test_status = "passed" if tests_passed is True else "failed" if tests_passed is False else "skipped"
+        click.echo(f"    Tests:        {test_status} - {entry.test_summary[:80]}{'...' if len(entry.test_summary) > 80 else ''}")
+        if entry.task_summaries:
+            click.echo(f"    Tasks:")
+            for ts in entry.task_summaries:
+                click.echo(f"      {ts}")
+        usage = entry.usage
+        if usage.calls > 0:
+            click.echo(f"    Usage:        {usage.calls} calls, {usage.total_tokens} tokens, ${usage.cost_usd:.6f}")
+        click.echo()
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 def reset(workspace: Path | None) -> None:
     """Delete the persisted Furrow run state."""
     run_settings = _run_settings(workspace=workspace)
@@ -259,9 +314,10 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option("--max-cost", type=click.FloatRange(min=0), default=None, help=MAX_COST_HELP)
+def resume(workspace: Path | None, max_cycles: int | None, max_cost: float | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(max_cycles=max_cycles, max_cost_usd=max_cost, workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

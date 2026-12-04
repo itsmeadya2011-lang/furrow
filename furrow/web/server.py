@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,11 +95,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .progress-bar {
+    height: 6px; background: #2b3240; border-radius: 3px; overflow: hidden; margin: .5rem 0;
+  }
+  .progress-bar .fill {
+    height: 100%; background: linear-gradient(90deg, #4c8dff, #57d38c);
+    transition: width 0.3s ease;
+  }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
     background: #171b23;
+    transition: border-color 0.2s;
   }
+  .panel:hover { border-color: #4c8dff; }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
   }
@@ -115,6 +125,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem;
+    font-size: .8rem; color: #8a93a5;
+  }
+  .panel-file {
+    background: #10131a; padding: .1rem .4rem; border-radius: 3px;
+    border: 1px solid #2b3240;
+  }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -125,19 +143,54 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
-  .status-pending { color: #8a93a5; }
-  .status-running { color: #4c8dff; }
-  .status-completed { color: #57d38c; }
-  .status-failed { color: #e0685f; }
-  .status-blocked { color: #f0b367; }
-  .status-skipped { color: #8a93a5; }
-  .status-unknown { color: #8a93a5; }
+  .status-pending { color: #8a93a5; background: #2b3240; }
+  .status-running { color: #4c8dff; background: #1d2430; animation: pulse 1.5s infinite; }
+  .status-completed { color: #57d38c; background: #153020; }
+  .status-failed { color: #e0685f; background: #301515; }
+  .status-blocked { color: #f0b367; background: #302515; }
+  .status-skipped { color: #8a93a5; background: #2b3240; }
+  .status-unknown { color: #8a93a5; background: #2b3240; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+  }
+  .cycle-indicator {
+    display: inline-flex; align-items: center; gap: .4rem;
+    padding: .2rem .6rem; border-radius: 4px; background: #1d2430;
+    border: 1px solid #2b3240;
+  }
+  .cycle-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: #8a93a5;
+  }
+  .cycle-dot.active { background: #4c8dff; box-shadow: 0 0 8px #4c8dff; }
+  .cycle-dot.done { background: #57d38c; }
+  .history-panel {
+    border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
+    background: #171b23; margin-bottom: 1rem;
+  }
+  .history-entry {
+    padding: .4rem 0; border-bottom: 1px solid #2b3240;
+    font-size: .85rem; color: #d7dae0;
+  }
+  .history-entry:last-child { border-bottom: none; }
+  .history-entry .cycle-num { color: #4c8dff; font-weight: 700; }
+  .history-entry .test-result.passed { color: #57d38c; }
+  .history-entry .test-result.failed { color: #e0685f; }
+  .history-entry .test-result.skipped { color: #f0b367; }
+  .tabs { display: flex; gap: .5rem; margin-bottom: 1rem; }
+  .tab { padding: .4rem .8rem; border-radius: 4px; background: #1d2430;
+    border: 1px solid #2b3240; cursor: pointer; font-size: .9rem; }
+  .tab.active { background: #2b3240; border-color: #4c8dff; }
+  .tab:hover:not(.active) { border-color: #4c8dff; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
 </style>
 </head>
 <body>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
+  <input id="max-cost" type="number" step="0.01" min="0" placeholder="Max cost (USD, 0=unlimited)" style="width: 12rem;" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -149,21 +202,49 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
+    <span>cost <b id="cost">$0.00</b></span>
+  </div>
+  <div class="progress-bar" id="progress-bar" style="display: none;">
+    <div class="fill" id="progress-fill" style="width: 0%;"></div>
+  </div>
+  <div class="cycle-indicator" id="cycle-indicator" style="display: none;">
+    <span>Cycles:</span>
+    <span id="cycle-dots"></span>
   </div>
 </div>
-<pre id="log"></pre>
-<div class="panels" id="tasks"></div>
+<div class="tabs">
+  <button class="tab active" data-tab="tasks">Tasks</button>
+  <button class="tab" data-tab="history">History</button>
+  <button class="tab" data-tab="log">Log</button>
+</div>
+<div class="tab-panel active" id="panel-tasks">
+  <div class="panels" id="tasks"></div>
+</div>
+<div class="tab-panel" id="panel-history">
+  <div class="history-panel" id="history"></div>
+</div>
+<div class="tab-panel" id="panel-log">
+  <pre id="log"></pre>
+</div>
 <script>
   const logEl = document.getElementById('log');
   const goalEl = document.getElementById('goal');
   const tasksEl = document.getElementById('tasks');
+  const historyEl = document.getElementById('history');
   const goalDisplayEl = document.getElementById('goal-display');
   const cycleEl = document.getElementById('cycle');
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const costEl = document.getElementById('cost');
+  const progressBarEl = document.getElementById('progress-bar');
+  const progressFillEl = document.getElementById('progress-fill');
+  const cycleIndicatorEl = document.getElementById('cycle-indicator');
+  const cycleDotsEl = document.getElementById('cycle-dots');
   let socket = null;
   let lastSummary = null;
+  let currentCycles = 0;
+  let maxCycles = 0;
 
   function append(line) {
     logEl.textContent += line + '\n';
@@ -196,8 +277,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function renderStatus(status, result, running) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
-    cycleEl.textContent =
-      text(status && status.cycles !== undefined ? status.cycles : '\u2014');
+    const cycles = status && status.cycles !== undefined ? status.cycles : (result && result.cycles !== undefined ? result.cycles : '\u2014');
+    cycleEl.textContent = text(cycles);
     stateEl.textContent = running ? 'running' : 'stopped';
     const reason =
       text(status && status.stopped_reason) ||
@@ -209,8 +290,40 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const total = (Number(usage.input_tokens) || 0) +
       (Number(usage.output_tokens) || 0);
     const cost = Number(usage.cost_usd) || 0;
-    usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
-      (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    usageEl.textContent = calls + ' calls, ' + total + ' tokens';
+    costEl.textContent = '$' + cost.toFixed(6);
+
+    // Update progress bar and cycle indicator
+    if (status && typeof status.cycles === 'number' && status.cycles > 0) {
+      currentCycles = status.cycles;
+    } else if (result && typeof result.cycles === 'number' && result.cycles > 0) {
+      currentCycles = result.cycles;
+    }
+    if (status && typeof status.max_cycles === 'number' && status.max_cycles > 0) {
+      maxCycles = status.max_cycles;
+    }
+    updateProgressUI(running);
+  }
+
+  function updateProgressUI(running) {
+    if (maxCycles > 0) {
+      progressBarEl.style.display = 'block';
+      cycleIndicatorEl.style.display = 'inline-flex';
+      const pct = Math.min(100, (currentCycles / maxCycles) * 100);
+      progressFillEl.style.width = pct + '%';
+      // Update cycle dots
+      cycleDotsEl.innerHTML = '';
+      for (let i = 1; i <= maxCycles; i++) {
+        const dot = document.createElement('span');
+        dot.className = 'cycle-dot';
+        if (i < currentCycles) dot.classList.add('done');
+        else if (i === currentCycles && running) dot.classList.add('active');
+        cycleDotsEl.appendChild(dot);
+      }
+    } else {
+      progressBarEl.style.display = 'none';
+      cycleIndicatorEl.style.display = 'none';
+    }
   }
 
   function renderTasks(tasks) {
@@ -253,6 +366,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      // Show files changed
+      const files = task.files_changed || [];
+      if (files.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        files.forEach(function (f) {
+          const fileEl = document.createElement('span');
+          fileEl.className = 'panel-file';
+          fileEl.textContent = f;
+          filesEl.appendChild(fileEl);
+        });
+        meta.appendChild(filesEl);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
@@ -276,11 +403,42 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
   }
 
+  function renderHistory(history) {
+    while (historyEl.firstChild) {
+      historyEl.removeChild(historyEl.firstChild);
+    }
+    const list = history || [];
+    if (list.length === 0) {
+      const hint = document.createElement('p');
+      hint.className = 'panel-empty';
+      hint.textContent = 'No history yet.';
+      historyEl.appendChild(hint);
+      return;
+    }
+    list.forEach(function (entry) {
+      const entryEl = document.createElement('div');
+      entryEl.className = 'history-entry';
+      const testPassed = entry.tests_passed;
+      let testClass = 'skipped';
+      let testText = 'skipped';
+      if (testPassed === true) { testClass = 'passed'; testText = 'passed'; }
+      else if (testPassed === false) { testClass = 'failed'; testText = 'failed'; }
+      entryEl.innerHTML =
+        '<span class="cycle-num">Cycle ' + text(entry.cycle) + '</span> ' +
+        '<span class="test-result ' + testClass + '">[' + testText + ']</span> ' +
+        text(entry.plan_rationale || entry.goal || '');
+      historyEl.appendChild(entryEl);
+    });
+  }
+
   async function loadState() {
     try {
       const res = await fetch('/api/state');
       const body = await res.json();
-      if (body.state && body.state.tasks) { renderTasks(body.state.tasks); }
+      if (body.state) {
+        if (body.state.tasks) { renderTasks(body.state.tasks); }
+        if (body.state.history) { renderHistory(body.state.history); }
+      }
     } catch (err) {
       append('! could not load state');
     }
@@ -389,6 +547,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (msg.type === 'task_started' || msg.type === 'task_finished') {
         loadStatus();
       }
+      if (msg.type === 'cycle_started' || msg.type === 'cycle_finished') {
+        loadStatus();
+      }
       if (msg.type === 'done') {
         loadStatus();
       }
@@ -403,11 +564,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
     };
   }
 
+  // Tab switching
+  document.querySelectorAll('.tab').forEach(function (tab) {
+    tab.onclick = function () {
+      document.querySelectorAll('.tab').forEach(function (t) { t.classList.remove('active'); });
+      document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
+      tab.classList.add('active');
+      document.getElementById('panel-' + tab.dataset.tab).classList.add('active');
+    };
+  });
+
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    const maxCostEl = document.getElementById('max-cost');
+    const maxCost = maxCostEl.value ? parseFloat(maxCostEl.value) : undefined;
+    connect({ goal: goalEl.value, resume: false, max_cost_usd: maxCost });
   };
   document.getElementById('resume').onclick = function () {
-    connect({ goal: goalEl.value, resume: true });
+    const maxCostEl = document.getElementById('max-cost');
+    const maxCost = maxCostEl.value ? parseFloat(maxCostEl.value) : undefined;
+    connect({ goal: goalEl.value, resume: true, max_cost_usd: maxCost });
   };
   document.getElementById('stop').onclick = function () {
     fetch('/api/stop', { method: 'POST' }).then(loadStatus);
@@ -426,6 +601,7 @@ class StartRequest(BaseModel):
 
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
+    max_cost_usd: float | None = Field(default=None, ge=0)
     resume: bool = False
 
 
@@ -434,6 +610,7 @@ class SocketRequest(BaseModel):
 
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
+    max_cost_usd: float | None = Field(default=None, ge=0)
     resume: bool = False
 
 
@@ -448,17 +625,22 @@ def _state_store() -> StateStore:
     return StateStore(settings.state_path())
 
 
-def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+def _run_settings(max_cycles: int | None, max_cost_usd: float | None = None) -> Settings:
+    """Settings for a run, with optional ``max_cycles`` and ``max_cost_usd`` overrides.
 
     The merged settings are *validated*: ``model_copy(update=...)`` skips the
     pydantic validation and would happily build a ``Settings`` object with an
     out-of-range value (a negative ``max_cycles`` for instance).  The module
     level ``settings`` object is never modified: a new one is built instead.
     """
-    if max_cycles is None:
+    updates: dict[str, Any] = {}
+    if max_cycles is not None:
+        updates["max_cycles"] = max_cycles
+    if max_cost_usd is not None:
+        updates["max_cost_usd"] = max_cost_usd
+    if not updates:
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    return Settings.model_validate({**settings.model_dump(), **updates})
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -467,6 +649,8 @@ def _describe_validation_error(exc: ValidationError) -> str:
         location = ".".join(str(part) for part in error.get("loc", ()))
         if location == "max_cycles":
             return "max_cycles must be greater than or equal to 0"
+        if location == "max_cost_usd":
+            return "max_cost_usd must be greater than or equal to 0"
         if location == "goal":
             return "goal must be a string"
     return "invalid request payload"
@@ -559,10 +743,10 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str, resume: bool, max_cycles: int | None, max_cost_usd: float | None, bus: EventBus
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store."""
-    run_settings = _run_settings(max_cycles)
+    run_settings = _run_settings(max_cycles, max_cost_usd)
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -632,7 +816,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             )
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, request.max_cost_usd, bus)
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
@@ -704,7 +888,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "a run is already in progress")
             return
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, request.max_cost_usd, bus)
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.

@@ -20,8 +20,13 @@ Return JSON only (no markdown, no explanation) with this shape:
   "rationale": "Brief explanation of the plan"
 }
 
-If the goal is too large for one cycle, say so in rationale and break it
-into the most critical first slice."""
+Guidelines:
+- Use the project context to understand existing patterns, frameworks, and conventions
+- Prefer modifying existing files over creating new ones when appropriate
+- Follow the project's coding style and architecture
+- Consider test files that should be created/updated alongside implementation
+- If the goal is too large for one cycle, say so in rationale and break it
+  into the most critical first slice."""
 
 TESTER_PROMPT = """You are a tester agent in an autonomous coding system called Furrow.
 

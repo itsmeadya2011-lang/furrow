@@ -14,6 +14,7 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -63,6 +64,8 @@ MAX_SEARCH_LINE_CHARS = 300
 
 # Files larger than this are skipped by the ``search`` tool.
 MAX_SEARCH_FILE_BYTES = 2_000_000
+
+logger = get_logger(__name__)
 
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment.
@@ -665,12 +668,14 @@ class WorkerAgent:
         iterations = 0
         for i in range(max_iters):
             iterations = i + 1
+            logger.debug("worker_iteration_start", task_id=self.task.id, iteration=iterations)
             response: LLMResponse = await self.client.chat(
                 messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
                 if response.stop_reason in TRUNCATED_STOP_REASONS:
+                    logger.warning("worker_truncated", task_id=self.task.id, stop_reason=response.stop_reason)
                     return WorkerResult(
                         summary=summary,
                         success=False,
@@ -678,6 +683,7 @@ class WorkerAgent:
                         iterations=iterations,
                         error=f"worker response truncated (stop_reason={response.stop_reason})",
                     )
+                logger.info("worker_completed", task_id=self.task.id, iterations=iterations, files_changed=len(self.files_changed))
                 return WorkerResult(
                     summary=summary,
                     success=True,
@@ -697,6 +703,7 @@ class WorkerAgent:
             # execute tools
             result_blocks: list[dict[str, Any]] = []
             for tc in response.tool_calls:
+                logger.debug("worker_tool_call", task_id=self.task.id, tool=tc.name, args=tc.arguments)
                 result = await self._execute_tool(tc)
                 result_blocks.append(
                     {"type": "tool_result", "tool_use_id": tc.id, "content": result}
@@ -706,6 +713,7 @@ class WorkerAgent:
         # budget exhausted: the worker was truncated, so this is NOT a success.
         # Reporting success here would make the orchestrator mark the task as
         # completed instead of retrying it.
+        logger.warning("worker_iteration_budget_exhausted", task_id=self.task.id, max_iterations=max_iters)
         return WorkerResult(
             summary="worker iteration budget exhausted",
             success=False,
@@ -727,30 +735,36 @@ class WorkerAgent:
         name = tc.name
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
+            logger.warning("worker_tool_invalid_args", task_id=self.task.id, tool=name)
             return "error: invalid tool arguments"
-        if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
-        if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
-        if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
-        if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
-        if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
-        if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
-        return f"unknown tool: {name}"
+        try:
+            if name == "read_file":
+                return await self._read_file(str(args.get("path", "")))
+            if name == "write_file":
+                if "content" not in args:
+                    return "error: missing content"
+                content = args["content"]
+                if not isinstance(content, str):
+                    return "error: invalid content (expected a string)"
+                return await self._write_file(str(args.get("path", "")), content)
+            if name == "list_files":
+                return await self._list_files(
+                    str(args.get("path", "")) if args.get("path") is not None else "."
+                )
+            if name == "run_command":
+                return await self._run_command(str(args.get("command", "")))
+            if name == "search":
+                return await self._search(
+                    str(args.get("pattern", "")),
+                    str(args.get("path", "")) if args.get("path") is not None else ".",
+                )
+            if name == "delete_file":
+                return await self._delete_file(str(args.get("path", "")))
+            logger.warning("worker_tool_unknown", task_id=self.task.id, tool=name)
+            return f"unknown tool: {name}"
+        except Exception as exc:
+            logger.error("worker_tool_exception", task_id=self.task.id, tool=name, error=str(exc))
+            return f"error: {exc}"
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
@@ -774,38 +788,46 @@ class WorkerAgent:
     async def _read_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("worker_read_path_escape", task_id=self.task.id, path=path)
             return "error: path escapes workspace"
         try:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("worker_read_error", task_id=self.task.id, path=path, error=str(exc))
             return f"error: {exc}"
         if len(content) > MAX_READ_CHARS:
             content = (
                 content[:MAX_READ_CHARS]
                 + f"\n[... output truncated ...] ({len(content)} chars total)"
             )
+        logger.debug("worker_read_success", task_id=self.task.id, path=path, chars=len(content))
         return content
 
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("worker_write_path_escape", task_id=self.task.id, path=path)
             return "error: path escapes workspace"
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("worker_write_error", task_id=self.task.id, path=path, error=str(exc))
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        logger.info("worker_write_success", task_id=self.task.id, path=path, bytes=len(content.encode("utf-8")))
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("worker_list_path_escape", task_id=self.task.id, path=path)
             return "error: path escapes workspace"
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("worker_list_error", task_id=self.task.id, path=path, error=str(exc))
             return f"error: {exc}"
         # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
         # context, and tell the model when entries were left out so it knows
@@ -823,17 +845,21 @@ class WorkerAgent:
         if omitted > 0:
             note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
+        logger.debug("worker_list_success", task_id=self.task.id, path=path, entries=len(rels), omitted=omitted)
         return text
 
     async def _search(self, pattern: str, path: str) -> str:
         if not pattern.strip():
+            logger.warning("worker_search_missing_pattern", task_id=self.task.id)
             return "error: missing pattern"
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("worker_search_path_escape", task_id=self.task.id, path=path)
             return "error: path escapes workspace"
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
+            logger.warning("worker_search_invalid_pattern", task_id=self.task.id, pattern=pattern, error=str(exc))
             return f"error: invalid pattern: {exc}"
 
         def _scan() -> tuple[list[str], bool]:
@@ -881,36 +907,45 @@ class WorkerAgent:
 
         matches, truncated = await asyncio.to_thread(_scan)
         if not matches:
+            logger.debug("worker_search_no_matches", task_id=self.task.id, pattern=pattern)
             return "no matches"
         text = "\n".join(matches)
         if truncated:
             text = f"{text}\n[... more matches not shown; {len(matches)} shown ...]"
+        logger.info("worker_search_success", task_id=self.task.id, pattern=pattern, matches=len(matches), truncated=truncated)
         return text
 
     async def _delete_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            logger.warning("worker_delete_path_escape", task_id=self.task.id, path=path)
             return "error: path escapes workspace"
         if not resolved.exists():
+            logger.warning("worker_delete_not_found", task_id=self.task.id, path=path)
             return "error: file not found"
         if resolved.is_dir():
+            logger.warning("worker_delete_is_dir", task_id=self.task.id, path=path)
             return "error: path is a directory"
         try:
             await asyncio.to_thread(resolved.unlink)
         except OSError as exc:
+            logger.error("worker_delete_error", task_id=self.task.id, path=path, error=str(exc))
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        logger.info("worker_delete_success", task_id=self.task.id, path=path)
         return f"deleted {path}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
+            logger.warning("worker_run_empty_command", task_id=self.task.id)
             return "error: empty command"
         # The hardened check subsumes the legacy pattern list: it normalizes
         # the command, checks every segment against DENIED_COMMANDS and
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            logger.warning("worker_run_command_denied", task_id=self.task.id, command=command)
             return "error: command denied"
         try:
             shlex.split(command)
@@ -923,6 +958,7 @@ class WorkerAgent:
         # killing the direct child only.
         new_session = os.name == "posix"
         spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
+        logger.debug("worker_run_command_start", task_id=self.task.id, command=command)
         try:
             if os.name == "posix":
                 proc = await asyncio.create_subprocess_exec(
@@ -936,6 +972,7 @@ class WorkerAgent:
             else:
                 parts = shlex.split(command)
                 if not parts:
+                    logger.warning("worker_run_empty_after_split", task_id=self.task.id, command=command)
                     return "error: empty command"
                 proc = await asyncio.create_subprocess_exec(
                     *parts,
@@ -946,10 +983,12 @@ class WorkerAgent:
                     **spawn_kwargs,
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.error("worker_run_spawn_error", task_id=self.task.id, command=command, error=str(exc))
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
+            logger.warning("worker_run_timeout", task_id=self.task.id, command=command, timeout=timeout)
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
@@ -960,6 +999,9 @@ class WorkerAgent:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
+            logger.warning("worker_run_nonzero_exit", task_id=self.task.id, command=command, exit_code=proc.returncode)
+        else:
+            logger.info("worker_run_success", task_id=self.task.id, command=command, output_chars=len(combined))
         return combined
 
     @staticmethod
