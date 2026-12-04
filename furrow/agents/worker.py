@@ -951,7 +951,28 @@ class WorkerAgent:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
-            return "command timed out"
+            # Capture any partial output that was buffered before the timeout.
+            partial_out = b""
+            partial_err = b""
+            if proc.stdout is not None:
+                try:
+                    partial_out = await asyncio.wait_for(proc.stdout.read(), timeout=1.0)
+                except (asyncio.TimeoutError, Exception):
+                    pass
+            if proc.stderr is not None:
+                try:
+                    partial_err = await asyncio.wait_for(proc.stderr.read(), timeout=1.0)
+                except (asyncio.TimeoutError, Exception):
+                    pass
+            out = partial_out.decode("utf-8", errors="replace")
+            err = partial_err.decode("utf-8", errors="replace")
+            msg = "command timed out"
+            if out.strip() or err.strip():
+                combined = out
+                if err.strip():
+                    combined += "\n[stderr]\n" + err
+                return combined + "\n" + msg
+            return msg
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
