@@ -303,6 +303,60 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_uses_max_worker_iterations(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--max-worker-iterations`` is forwarded to the run settings."""
+    from furrow.config import settings as global_settings
+
+    iters_before = global_settings.max_worker_iterations
+
+    result = runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--max-worker-iterations",
+            "7",
+            "--workspace",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 0
+    kwargs = fake_orchestrator.init_kwargs
+    run_settings = kwargs["settings"]
+    assert run_settings.max_worker_iterations == 7
+    assert global_settings.max_worker_iterations == iters_before
+
+
+def test_start_uses_test_command(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` is forwarded to the run settings."""
+    from furrow.config import settings as global_settings
+
+    cmd_before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--test-command",
+            "pytest -x",
+            "--workspace",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 0
+    kwargs = fake_orchestrator.init_kwargs
+    run_settings = kwargs["settings"]
+    assert run_settings.test_command == "pytest -x"
+    assert global_settings.test_command == cmd_before
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

@@ -666,16 +666,71 @@ def test_run_settings_rejects_an_out_of_range_max_cycles() -> None:
         server._run_settings(-1)
 
 
+def test_run_settings_applies_a_valid_max_worker_iterations_override() -> None:
+    """A valid ``max_worker_iterations`` override reaches the run settings."""
+    original = server.settings.max_worker_iterations
+
+    run_settings = server._run_settings(max_worker_iterations=7)
+
+    assert run_settings.max_worker_iterations == 7
+    assert server.settings.max_worker_iterations == original, (
+        "the shared settings must not be modified"
+    )
+
+
+def test_run_settings_applies_both_overrides() -> None:
+    """``max_cycles`` and ``max_worker_iterations`` can be overridden together."""
+    run_settings = server._run_settings(max_cycles=2, max_worker_iterations=3)
+
+    assert run_settings.max_cycles == 2
+    assert run_settings.max_worker_iterations == 3
+
+
+def test_start_request_accepts_max_worker_iterations() -> None:
+    """The StartRequest model accepts ``max_worker_iterations``."""
+    req = server.StartRequest(
+        goal="g", max_cycles=2, max_worker_iterations=4, resume=False
+    )
+    assert req.max_worker_iterations == 4
+
+
+def test_socket_request_accepts_max_worker_iterations() -> None:
+    """The SocketRequest model accepts ``max_worker_iterations``."""
+    req = server.SocketRequest(
+        goal="g", max_cycles=2, max_worker_iterations=4, resume=False
+    )
+    assert req.max_worker_iterations == 4
+
+
+def test_start_request_rejects_zero_max_worker_iterations() -> None:
+    """A ``max_worker_iterations`` of 0 is rejected by the model."""
+    with pytest.raises(ValidationError):
+        server.StartRequest(goal="g", max_worker_iterations=0)
+
+
+def test_api_start_passes_max_worker_iterations_to_orchestrator(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``POST /api/start`` forwards ``max_worker_iterations`` to the orchestrator."""
+    client.post(
+        "/api/start",
+        json={"goal": "build it", "max_worker_iterations": 5},
+    )
+    kwargs = fake_orchestrator.init_kwargs
+    run_settings = kwargs["settings"]
+    assert run_settings.max_worker_iterations == 5
+
+
 def test_build_orchestrator_uses_run_settings_for_the_state_store(
     fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    monkeypatch.setattr(server, "_run_settings", lambda *_: run_settings)
 
     bus = server.EventBus()
-    server._build_orchestrator("g", False, None, bus)
+    server._build_orchestrator("g", False, None, None, bus)
 
     assert fake_orchestrator.instances, "orchestrator must be instantiated"
     kwargs = fake_orchestrator.init_kwargs
