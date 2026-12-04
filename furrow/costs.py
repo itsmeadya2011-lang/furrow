@@ -153,7 +153,8 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
         if not isinstance(value, ModelPricing):
             try:
                 value = ModelPricing.model_validate(value)
-            except Exception:
+            except (ValueError, TypeError):
+                # Skip invalid pricing entries; never raise from user config
                 continue
         table[str(key)] = value
     return table

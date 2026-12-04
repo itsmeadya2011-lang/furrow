@@ -241,13 +241,13 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if options_done:
             targets.append(token)
             continue
-        if token == "--":
+        if token == "--":  # nosec: not a password, CLI flag
             options_done = True
             continue
-        if token == "--recursive":
+        if token == "--recursive":  # nosec: not a password, CLI flag
             recursive = True
             continue
-        if token == "--force":
+        if token == "--force":  # nosec: not a password, CLI flag
             force = True
             continue
         if token.startswith("--"):
@@ -277,10 +277,10 @@ def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
         if options_done:
             targets.append(token)
             continue
-        if token == "--":
+        if token == "--":  # nosec: not a password, CLI flag
             options_done = True
             continue
-        if token == "--recursive":
+        if token == "--recursive":  # nosec: not a password, CLI flag
             recursive = True
             continue
         if token.startswith("--"):
@@ -311,9 +311,9 @@ def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
     """
     target: str | None = None
     for token in args:
-        if token == "--":
+        if token == "--":  # nosec: not a password, CLI flag
             continue
-        if token.startswith("-") and token != "-":
+        if token.startswith("-") and token != "-":  # nosec: not a password, CLI flag
             continue
         target = token
         break
@@ -343,9 +343,9 @@ def _shell_script_argument(segment: str) -> str | None:
     if name not in _SHELL_PROGRAMS:
         return None
     for index, token in enumerate(args):
-        if token == "--":
+        if token == "--":  # nosec: not a password, CLI flag
             break
-        if token == "-c":
+        if token == "-c":  # nosec: not a password, CLI flag
             return args[index + 1] if index + 1 < len(args) else ""
         if _is_short_flag_cluster(token) and "c" in token[1:]:
             return args[index + 1] if index + 1 < len(args) else ""
