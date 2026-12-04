@@ -1350,9 +1350,8 @@ async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
 
     for i in range(5):
         (tmp_path / f"f{i}.txt").write_text("x")
-    monkeypatch.setattr("furrow.agents.worker.MAX_LIST_ENTRIES", 3)
     client = FakeLLMClient([])
-    settings = make_settings(tmp_path)
+    settings = make_settings(tmp_path).model_copy(update={"max_list_files": 3})
     task = TaskModel(id="1", description="list")
     agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
 
@@ -1534,3 +1533,73 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_read_file_honors_custom_max_read_chars(tmp_path):
+    """A custom ``max_read_chars`` setting changes the truncation threshold."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "big.txt").write_text("a" * 100)
+    client = FakeLLMClient([])
+    # Default (20000) leaves the 100-char file untouched.
+    default_agent = WorkerAgent(
+        task=TaskModel(id="1", description="read"),
+        client=client,
+        settings=make_settings(tmp_path),
+        workspace=tmp_path,
+    )
+    assert "[... output truncated ...]" not in await default_agent._read_file("big.txt")
+
+    # A tiny limit truncates the same file.
+    settings = make_settings(tmp_path).model_copy(update={"max_read_chars": 10})
+    agent = WorkerAgent(
+        task=TaskModel(id="1", description="read"),
+        client=client,
+        settings=settings,
+        workspace=tmp_path,
+    )
+    out = await agent._read_file("big.txt")
+    assert "[... output truncated ...]" in out
+    assert "100 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_list_files_honors_custom_max_list_files(tmp_path):
+    """A custom ``max_list_files`` setting changes the listing cap."""
+    from furrow.config import TaskModel
+
+    for i in range(6):
+        (tmp_path / f"f{i}.txt").write_text("x")
+    client = FakeLLMClient([])
+    settings = make_settings(tmp_path).model_copy(update={"max_list_files": 2})
+    agent = WorkerAgent(
+        task=TaskModel(id="1", description="list"),
+        client=client,
+        settings=settings,
+        workspace=tmp_path,
+    )
+    out = await agent._list_files(".")
+    lines = out.splitlines()
+    assert len(lines) == 3  # 2 file lines + 1 note
+    assert "4 more entries not shown" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_search_honors_custom_max_search_results(tmp_path):
+    """A custom ``max_search_results`` setting changes the match cap."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hit\n" * 10)
+    client = FakeLLMClient([])
+    settings = make_settings(tmp_path).model_copy(update={"max_search_results": 3})
+    agent = WorkerAgent(
+        task=TaskModel(id="1", description="search"),
+        client=client,
+        settings=settings,
+        workspace=tmp_path,
+    )
+    out = await agent._search("hit", ".")
+    shown = [line for line in out.splitlines() if line.startswith("a.txt:")]
+    assert len(shown) == 3
+    assert "more matches not shown" in out

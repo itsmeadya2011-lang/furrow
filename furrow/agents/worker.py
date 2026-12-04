@@ -64,6 +64,24 @@ MAX_SEARCH_LINE_CHARS = 300
 # Files larger than this are skipped by the ``search`` tool.
 MAX_SEARCH_FILE_BYTES = 2_000_000
 
+
+def _resolve_positive_int(settings: Settings, name: str, default: int) -> int:
+    """Read a positive int limit from *settings* defensively.
+
+    Mirrors ``resolve_test_timeout``: the attribute is read with ``getattr`` so
+    the worker still works with settings objects that do not define the field,
+    and a missing/invalid/non-positive value falls back to *default* (the
+    module-level constant).
+    """
+    raw = getattr(settings, name, None)
+    try:
+        value = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return value
+
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment.
 _SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
@@ -779,9 +797,10 @@ class WorkerAgent:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        if len(content) > MAX_READ_CHARS:
+        max_read_chars = _resolve_positive_int(self.settings, "max_read_chars", MAX_READ_CHARS)
+        if len(content) > max_read_chars:
             content = (
-                content[:MAX_READ_CHARS]
+                content[:max_read_chars]
                 + f"\n[... output truncated ...] ({len(content)} chars total)"
             )
         return content
@@ -807,13 +826,16 @@ class WorkerAgent:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
-        # context, and tell the model when entries were left out so it knows
-        # to list a subdirectory instead of assuming it saw everything.
+        # Cap the listing at the configured limit so huge trees cannot flood
+        # the context, and tell the model when entries were left out so it
+        # knows to list a subdirectory instead of assuming it saw everything.
+        max_list_entries = _resolve_positive_int(
+            self.settings, "max_list_files", MAX_LIST_ENTRIES
+        )
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
-        for e in entries[:MAX_LIST_ENTRIES]:
+        for e in entries[:max_list_entries]:
             try:
                 rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
             except ValueError:
@@ -835,6 +857,10 @@ class WorkerAgent:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
             return f"error: invalid pattern: {exc}"
+
+        max_search_results = _resolve_positive_int(
+            self.settings, "max_search_results", MAX_SEARCH_RESULTS
+        )
 
         def _scan() -> tuple[list[str], bool]:
             if resolved.is_file():
@@ -872,7 +898,7 @@ class WorkerAgent:
                                 matches.append(
                                     f"{rel}:{lineno}: {line.strip()[:MAX_SEARCH_LINE_CHARS]}"
                                 )
-                                if len(matches) >= MAX_SEARCH_RESULTS:
+                                if len(matches) >= max_search_results:
                                     truncated = True
                                     return matches, truncated
                 except OSError:

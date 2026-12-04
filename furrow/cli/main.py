@@ -18,6 +18,7 @@ from typing import Any
 
 import click
 
+import furrow
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -181,6 +182,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         sys.exit(1)
 
 
+@click.version_option(version=furrow.__version__, prog_name="furrow")
 @click.group()
 def main() -> None:
     """Furrow - an autonomous coding agent."""
@@ -289,6 +291,12 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+def version() -> None:
+    """Print the Furrow version and exit."""
+    click.echo(furrow.__version__)
 
 
 if __name__ == "__main__":

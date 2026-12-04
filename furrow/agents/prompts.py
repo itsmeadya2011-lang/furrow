@@ -1,3 +1,11 @@
+"""Prompt templates and tool schemas used by Furrow's LLM agents.
+
+This module holds the system prompts, user-facing prompt templates, and the
+worker tool schemas (JSON) shared across the planner, worker, and tester
+agents. The constants are intentionally plain strings/dicts so they can be
+sent to providers verbatim.
+"""
+
 from __future__ import annotations
 
 PLANNER_PROMPT = """You are a planning agent for an autonomous coding system called Furrow.

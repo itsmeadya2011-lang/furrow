@@ -80,6 +80,16 @@ furrow resume --workspace /path/to/project --max-cycles 5
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
 
+### `furrow version`
+Print the installed Furrow version and exit.
+
+```bash
+furrow version
+furrow --version
+```
+
+Both forms print the version and exit with status `0`.
+
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
 
@@ -110,7 +120,9 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama OpenAI-compatible base URL |
 | `FURROW_MAX_PARALLEL_TASKS` | `5` | Maximum concurrent worker tasks per wave |
 | `FURROW_MAX_CYCLES` | `0` | Maximum cycles to run (0 = unlimited) |
-| `FURROW_MAX_WORKER_ITERATIONS` | `12` | Maximum tool-call iterations per worker task |
+| `FURROW_MAX_LIST_FILES` | `500` | Max entries returned by the worker `list_files` tool |
+| `FURROW_MAX_READ_CHARS` | `20000` | Max characters returned by the worker `read_file` tool |
+| `FURROW_MAX_SEARCH_RESULTS` | `200` | Max matches returned by the worker `search` tool || `FURROW_MAX_WORKER_ITERATIONS` | `12` | Maximum tool-call iterations per worker task |
 | `FURROW_MAX_RETRIES` | `3` | Retry attempts for transient LLM errors |
 | `FURROW_MAX_TASK_RETRIES` | `1` | Times a failed task is retried before it is marked failed |
 | `FURROW_LOG_LEVEL` | `INFO` | Logging level used by the CLI (honoured at startup) |

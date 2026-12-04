@@ -14,6 +14,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
+import furrow
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import RunState, StateStore
@@ -763,3 +764,19 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_flag_prints_version_and_exits_zero(runner: CliRunner) -> None:
+    """`furrow --version` prints the version and exits 0."""
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert furrow.__version__ in result.output
+
+
+def test_version_command_prints_version_and_exits_zero(runner: CliRunner) -> None:
+    """`furrow version` prints the version and exits 0."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert furrow.__version__ in result.output

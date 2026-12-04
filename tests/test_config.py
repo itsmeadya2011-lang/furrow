@@ -185,6 +185,18 @@ def test_numeric_settings_reject_invalid_values():
         Settings(max_retries=-1)
     with pytest.raises(ValidationError):
         Settings(max_task_retries=-1)
+    with pytest.raises(ValidationError):
+        Settings(max_list_files=0)
+    with pytest.raises(ValidationError):
+        Settings(max_read_chars=0)
+    with pytest.raises(ValidationError):
+        Settings(max_search_results=0)
+    with pytest.raises(ValidationError):
+        Settings(max_list_files=-1)
+    with pytest.raises(ValidationError):
+        Settings(max_read_chars=-5)
+    with pytest.raises(ValidationError):
+        Settings(max_search_results=-1)
 
 
 def test_numeric_settings_allow_valid_bounds():
@@ -202,6 +214,30 @@ def test_numeric_settings_allow_valid_bounds():
     assert s.max_cycles == 0
     assert s.max_retries == 0
     assert s.max_task_retries == 0
+
+
+def test_settings_context_budget_defaults():
+    s = Settings()
+    assert s.max_list_files == 500
+    assert s.max_read_chars == 20000
+    assert s.max_search_results == 200
+
+
+def test_settings_context_budget_accepts_valid_values():
+    s = Settings(max_list_files=10, max_read_chars=1234, max_search_results=42)
+    assert s.max_list_files == 10
+    assert s.max_read_chars == 1234
+    assert s.max_search_results == 42
+
+
+def test_settings_context_budget_env_override(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_LIST_FILES", "77")
+    monkeypatch.setenv("FURROW_MAX_READ_CHARS", "999")
+    monkeypatch.setenv("FURROW_MAX_SEARCH_RESULTS", "13")
+    s = Settings(_env_file=None)
+    assert s.max_list_files == 77
+    assert s.max_read_chars == 999
+    assert s.max_search_results == 13
 
 
 def test_usage_cost_usd_defaults_to_zero():
