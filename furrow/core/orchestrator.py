@@ -361,7 +361,15 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The planner re-planned the same task id with a different
+                        # description or different files: it counts as new work.
+                        # Give it a fresh retry budget and drop stale results/errors
+                        # from the previous (completed) iteration so they cannot
+                        # influence the new attempt.
                         pt.status = "pending"
+                        old.attempts = 0
+                        old.result = None
+                        old.error = None
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
