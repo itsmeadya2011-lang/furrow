@@ -786,3 +786,10 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_has_no_polling_timer(client: TestClient) -> None:
+    """The UI does not poll on a timer; status is refreshed only via websocket
+    events and a single page-load fetch (see README)."""
+    script = client.get("/").text.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "setInterval" not in script
