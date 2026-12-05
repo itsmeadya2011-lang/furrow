@@ -340,9 +340,19 @@ class Orchestrator:
         )
 
     def _context(self) -> str:
+        parts: list[str] = []
+        if self.tasks:
+            lines = []
+            for t in self.tasks:
+                status = getattr(t, "status", "pending")
+                desc = (getattr(t, "description", "") or "").strip()
+                if len(desc) > _MAX_TEXT:
+                    desc = desc[:_MAX_TEXT] + "..."
+                lines.append(f"- [{status}] {t.id}: {desc}")
+            parts.append("Previously attempted tasks:\n" + "\n".join(lines))
         if self._feedback:
-            return self._feedback
-        return ""
+            parts.append(self._feedback)
+        return "\n\n".join(parts)
 
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
