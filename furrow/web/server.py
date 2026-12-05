@@ -45,6 +45,11 @@ DEFAULT_CURRENT: dict[str, Any] = {
 # Registry of the run that is currently active (or of the last one that ran).
 _CURRENT: dict[str, Any] = dict(DEFAULT_CURRENT)
 
+# Serialises the check-and-set of the run registry so two concurrent starts
+# (two ``POST /api/start`` calls, or a REST start racing a websocket start)
+# cannot both observe ``running`` as false and clobber each other's entry.
+_REGISTRY_LOCK = asyncio.Lock()
+
 # Strong references to background tasks so they are never garbage collected
 # while they are still pending.
 _TASKS: set[asyncio.Task[RunResult]] = set()
@@ -572,6 +577,47 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
         bus.unsubscribe(queue)
 
 
+async def _reserve_registry() -> bool:
+    """Atomically reserve the run slot, or return ``False`` if one is taken.
+
+    The reservation marks the registry as ``running`` with no task yet, so a
+    concurrent start is refused while this one is still being built. The caller
+    must follow up with ``_install_registry_task`` (on success) or
+    ``_release_reservation`` (on failure) to finalise the reservation.
+    """
+    async with _REGISTRY_LOCK:
+        if _CURRENT.get("running"):
+            return False
+        _CURRENT.update(
+            {
+                "running": True,
+                "orchestrator": None,
+                "result": None,
+                "task": None,
+                "error": None,
+            }
+        )
+        return True
+
+
+def _install_registry_task(orchestrator: Orchestrator, task: asyncio.Task[RunResult]) -> None:
+    """Bind the started run to the reservation made by ``_reserve_registry``."""
+    _CURRENT.update(
+        {
+            "running": True,
+            "orchestrator": orchestrator,
+            "result": None,
+            "task": task,
+            "error": None,
+        }
+    )
+
+
+def _release_reservation() -> None:
+    """Undo a reservation whose run could not be started."""
+    _CURRENT.update(DEFAULT_CURRENT)
+
+
 def _build_orchestrator(
     goal: str, resume: bool, max_cycles: int | None, bus: EventBus
 ) -> Orchestrator:
@@ -625,11 +671,6 @@ async def api_status() -> dict[str, Any]:
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
-    if _CURRENT.get("running"):
-        return JSONResponse(
-            status_code=409,
-            content={"started": False, "error": "a run is already in progress"},
-        )
     goal = request.goal.strip()
     if not goal and not request.resume:
         return JSONResponse(
@@ -644,12 +685,18 @@ async def api_start(request: StartRequest) -> JSONResponse:
                 status_code=400,
                 content={"started": False, "error": "no goal to resume"},
             )
+    if not await _reserve_registry():
+        return JSONResponse(
+            status_code=409,
+            content={"started": False, "error": "a run is already in progress"},
+        )
     bus = EventBus()
     try:
         orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
+        _release_reservation()
         return JSONResponse(
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
@@ -657,15 +704,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
     run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
     run_task.add_done_callback(_on_run_done)
-    _CURRENT.update(
-        {
-            "running": True,
-            "orchestrator": orchestrator,
-            "result": None,
-            "task": run_task,
-            "error": None,
-        }
-    )
+    _install_registry_task(orchestrator, run_task)
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
 
 
@@ -712,7 +751,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if not goal and not resume:
             await _send_error(websocket, "goal is required")
             return
-        if _CURRENT.get("running"):
+        if not await _reserve_registry():
             # A run is already in flight: refuse to start a second one instead
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
@@ -722,20 +761,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
+            _release_reservation()
             await _send_error(websocket, _describe_validation_error(validation_error))
             return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)
         run_task.add_done_callback(_on_run_done)
-        _CURRENT.update(
-            {
-                "running": True,
-                "orchestrator": orchestrator,
-                "result": None,
-                "task": run_task,
-                "error": None,
-            }
-        )
+        _install_registry_task(orchestrator, run_task)
         while True:
             if run_task.done() and queue.empty():
                 break

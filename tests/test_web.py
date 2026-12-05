@@ -20,9 +20,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from furrow.config import RunResult, settings
+from furrow.config import Plan, RunResult, TaskModel, TestResult, Usage, settings
 from furrow.core.events import Event, EventBus, EventType
+from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
+from furrow.llm import LLMResponse
 from furrow.web import server
 
 
@@ -786,3 +788,105 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+class _FakePlanner:
+    """Deterministic planner stand-in: a single-task plan, no LLM involved."""
+
+    async def plan(self, goal: str, context: str = "") -> Plan:
+        return Plan(
+            rationale="one task is enough",
+            tasks=[TaskModel(id="t1", description="do the thing")],
+        )
+
+
+class _FakeTester:
+    """Deterministic tester stand-in: the suite passes."""
+
+    async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        return TestResult(passed=True, summary="all green", failures=[])
+
+
+class _FakeClient:
+    """Offline LLM client stand-in: no network, the worker finishes in one turn."""
+
+    def __init__(self) -> None:
+        self.total_usage = Usage()
+
+    async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
+        # The planner is faked, so this is never called; return something anyway.
+        return "{}"
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict] | None = None,
+        system: str = "",
+        model: str | None = None,
+    ) -> LLMResponse:
+        return LLMResponse(text="task done", tool_calls=[], stop_reason="stop")
+
+    def aclose(self) -> None:
+        return None
+
+
+def _real_orchestrator_with_fakes(
+    goal: str,
+    client: Any = None,
+    settings: Any = None,
+    state_store: Any = None,
+    event_bus: Any = None,
+    resume: bool = False,
+) -> Orchestrator:
+    """Build a real Orchestrator wired to offline fakes (planner/tester/client).
+
+    The constructor signature mirrors :class:`Orchestrator` so this can replace
+    ``server.Orchestrator`` and be used by ``_build_orchestrator`` unchanged.
+    """
+    orchestrator = Orchestrator(
+        goal=goal,
+        client=client or _FakeClient(),
+        settings=settings,
+        state_store=state_store,
+        event_bus=event_bus,
+        resume=resume,
+    )
+    orchestrator.planner = _FakePlanner()
+    orchestrator.tester = _FakeTester()
+    return orchestrator
+
+
+def test_websocket_streams_done_with_real_orchestrator(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The websocket streams real orchestrator events and ends with a ``done`` frame.
+
+    The orchestrator is a real :class:`Orchestrator` whose planner, tester and
+    LLM client are lightweight fakes, so the run completes deterministically in
+    one cycle offline with no API keys. The payload's ``max_cycles`` still flows
+    through ``_build_orchestrator`` as usual.
+    """
+    monkeypatch.setattr(server, "Orchestrator", _real_orchestrator_with_fakes)
+
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "build it", "max_cycles": 1})
+        for _ in range(50):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    events = [message for message in messages if message.get("type") != "done"]
+    assert events, f"expected at least one event message, got {messages}"
+    assert any(message.get("type") == "cycle_started" for message in events)
+
+    done = messages[-1]
+    assert done["type"] == "done"
+    assert "summary" in done["data"]
+    assert done["data"]["passed"] is True
+
+    assert server._CURRENT["running"] is False, "the running flag must be cleared after the run"
