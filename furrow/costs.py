@@ -16,6 +16,7 @@ circular.  Token counts are therefore read by duck typing instead.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from furrow.config import Usage
 
+logger = logging.getLogger(__name__)
+_WARNED_UNKNOWN_MODELS: set[str] = set()
 
 class ModelPricing(BaseModel):
     """USD price per 1,000,000 tokens for a single model.
@@ -207,6 +210,12 @@ def price_for_model(
                     best_key = key
             if best_key is not None:
                 return normalized[best_key]
+        if isinstance(model, str) and model.strip():
+            if model not in _WARNED_UNKNOWN_MODELS:
+                _WARNED_UNKNOWN_MODELS.add(model)
+                logger.warning(
+                    "No pricing entry for model %r; treating cost as 0.0.", model
+                )
         return None
     except Exception:
         return None

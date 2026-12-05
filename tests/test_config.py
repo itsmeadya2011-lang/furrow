@@ -114,6 +114,38 @@ def test_settings_provider_default():
     assert s.provider == Provider.ANTHROPIC
 
 
+def test_worker_and_tester_models_default_to_model():
+    s = Settings()
+    assert s.model == "claude-sonnet-4-20250514"
+    assert s.worker_model == "claude-sonnet-4-20250514"
+    assert s.tester_model == "claude-sonnet-4-20250514"
+
+
+def test_max_total_cost_usd_defaults_to_none():
+    s = Settings()
+    assert s.max_total_cost_usd is None
+
+
+def test_max_total_cost_usd_accepts_positive_float():
+    s = Settings(max_total_cost_usd=5.0)
+    assert s.max_total_cost_usd == 5.0
+
+
+def test_max_total_cost_usd_env_override(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_TOTAL_COST_USD", "10.5")
+    s = Settings(_env_file=None)
+    assert s.max_total_cost_usd == 10.5
+
+
+def test_max_total_cost_usd_rejects_zero_and_negative():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(max_total_cost_usd=0)
+    with pytest.raises(ValidationError):
+        Settings(max_total_cost_usd=-1)
+
+
 def test_run_result_new_defaults():
     r = RunResult()
     assert r.tasks_blocked == 0

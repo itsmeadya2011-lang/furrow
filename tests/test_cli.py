@@ -277,6 +277,26 @@ def test_start_exits_0_on_skipped_run(
     assert "SKIPPED" in result.output
 
 
+def test_start_exits_1_on_failed_run_with_no_tests_run(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A failed run that ran zero tests still exits 1 (no tests_run escape hatch)."""
+    fake_orchestrator.result = _make_result(passed=False, skipped=False, tests_run=0)
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 1
+    assert "NOT RUN" in result.output
+
+
+def test_version_prints_version_and_exits_0(runner: CliRunner) -> None:
+    """``--version`` prints a version string and exits 0."""
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert result.output.strip()
+
+
 def test_start_uses_max_cycles_and_workspace(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:

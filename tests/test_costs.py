@@ -190,3 +190,37 @@ def test_price_for_model_cached_default_and_override() -> None:
     assert overridden is not None
     assert overridden.input_per_million == 9.0
     assert overridden.output_per_million == 99.0
+
+
+def test_unknown_model_warns_once(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="furrow.costs")
+    model = "totally-unknown-warning-once-model"
+    price_for_model(model)
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert model in warnings[0].getMessage()
+    assert "0.0" in warnings[0].getMessage()
+
+    caplog.clear()
+    price_for_model(model)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_known_model_does_not_warn(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="furrow.costs")
+    price_for_model("gpt-4o")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_estimate_cost_unknown_model_still_zero(caplog) -> None:
+    import logging
+
+    from furrow.config import Usage
+
+    caplog.set_level(logging.WARNING, logger="furrow.costs")
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    assert estimate_cost("totally-unknown-cost-zero-model", usage) == 0.0

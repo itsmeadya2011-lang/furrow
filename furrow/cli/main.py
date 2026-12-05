@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
 
@@ -152,14 +153,20 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         sys.exit(1)
     _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
-    tests_run = getattr(result, "tests_run", 0) or 0
-    if skipped or result.passed or tests_run == 0:
+    if skipped or result.passed:
         sys.exit(0)
     else:
         sys.exit(1)
 
 
+try:
+    __version__ = importlib_metadata.version("furrow")
+except importlib_metadata.PackageNotFoundError:
+    __version__ = "0.1.0"
+
+
 @click.group()
+@click.version_option(version=__version__, prog_name="furrow")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)

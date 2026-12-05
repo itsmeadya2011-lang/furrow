@@ -50,3 +50,27 @@ def test_logger_usable_before_and_after_configure() -> None:
 def test_stdlib_level_attribute_exists() -> None:
     # Sanity: level string maps onto logging levels in the implementation.
     assert logging.INFO == 20
+
+
+def test_resolve_level_invalid_warns(caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        level = furrow_logging._resolve_level("DEBG")
+    assert level == logging.INFO
+    assert any("Invalid log level" in r.message for r in caplog.records)
+
+
+def test_resolve_level_valid() -> None:
+    assert furrow_logging._resolve_level("debug") == logging.DEBUG
+    assert furrow_logging._resolve_level("WARNING") == logging.WARNING
+
+
+def test_basicconfig_called_once_when_structlog_unavailable(monkeypatch) -> None:
+    monkeypatch.setattr(furrow_logging, "_STRUCTLOG_AVAILABLE", False)
+    calls: list[dict] = []
+
+    def fake_basicconfig(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(logging, "basicConfig", fake_basicconfig)
+    furrow_logging.configure_logging("INFO")
+    assert len(calls) == 1

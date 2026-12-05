@@ -113,13 +113,14 @@ class Settings(BaseSettings):
     provider: Provider = Provider.ANTHROPIC
     model: str = "claude-sonnet-4-20250514"
     planner_model: str = "claude-3-5-haiku-20241022"
-    worker_model: str = "claude-3-5-sonnet-20241022"
-    tester_model: str = "claude-3-5-sonnet-20241022"
+    worker_model: str = "claude-sonnet-4-20250514"
+    tester_model: str = "claude-sonnet-4-20250514"
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
     max_parallel_tasks: int = Field(default=5, ge=1)
     max_cycles: int = Field(default=0, ge=0)
+    max_total_cost_usd: float | None = Field(default=None, gt=0)
     workspace: Path = Field(default_factory=Path.cwd)
     log_level: str = "INFO"
     max_worker_iterations: int = Field(default=12, ge=1)

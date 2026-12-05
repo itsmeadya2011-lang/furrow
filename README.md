@@ -16,6 +16,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Hardened provider calls: transient HTTP errors (status codes on the response) and provider connection/timeout errors are retried, and a malformed provider response raises a clear error
 - Offline test suite with no API keys required
 - Estimated USD cost per LLM call/cycle/run tracked, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`
+- Optional total USD cost budget via `FURROW_MAX_TOTAL_COST_USD`; CLI exits non-zero on any failed run (including failures with no tests executed)
 - Robust against malformed model output and pathological inputs: deeply nested JSON is reported as a normal parse error instead of crashing, file I/O is explicitly UTF-8, and the web server reaps its background drain task
 - The worker's `list_files` tool skips generated and vendored directories (`.git`, `__pycache__`, `node_modules`, virtualenvs, build output, editor metadata, and the local `.furrow` state) so a listing is not buried under thousands of non-source files, and it reports when a listing was truncated; `read_file` reports the file's total size when it truncates a large file; `search` returns regex matches as `path:line: text` and `delete_file` removes a file, both sandboxed to the workspace
 
@@ -47,10 +48,11 @@ Options:
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
+- `--version` — print the installed version and exit
 
 If `goal` is omitted, Furrow will prompt for it.
 
-The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed).
+The command exits with status `0` only when the run is `skipped` or `passed`; otherwise it exits with status `1` (including `FAILED`, `NOT RUN` with no tests executed, or any error).
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.
@@ -78,7 +80,7 @@ furrow resume
 furrow resume --workspace /path/to/project --max-cycles 5
 ```
 
-The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
+The exit codes are the same as for `furrow start`: `0` only when the run is `skipped` or `passed`; otherwise `1` (including `FAILED`, `NOT RUN` with no tests executed, or any error).
 
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
@@ -103,13 +105,14 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_PROVIDER` | `anthropic` | LLM provider: `anthropic`, `openai`, or `ollama` |
 | `FURROW_MODEL` | `claude-sonnet-4-20250514` | Default model for completions/chat |
 | `FURROW_PLANNER_MODEL` | `claude-3-5-haiku-20241022` | Model for the planner |
-| `FURROW_WORKER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the worker |
-| `FURROW_TESTER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the tester |
+| `FURROW_WORKER_MODEL` | `claude-sonnet-4-20250514` | Model for the worker |
+| `FURROW_TESTER_MODEL` | `claude-sonnet-4-20250514` | Model for the tester |
 | `FURROW_ANTHROPIC_API_KEY` | (none) | Anthropic API key |
 | `FURROW_OPENAI_API_KEY` | (none) | OpenAI API key |
 | `FURROW_OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama OpenAI-compatible base URL |
 | `FURROW_MAX_PARALLEL_TASKS` | `5` | Maximum concurrent worker tasks per wave |
 | `FURROW_MAX_CYCLES` | `0` | Maximum cycles to run (0 = unlimited) |
+| `FURROW_MAX_TOTAL_COST_USD` | (none) | Maximum estimated USD cost for the whole run; `None`/unset means no budget. Must be > 0 when set. |
 | `FURROW_MAX_WORKER_ITERATIONS` | `12` | Maximum tool-call iterations per worker task |
 | `FURROW_MAX_RETRIES` | `3` | Retry attempts for transient LLM errors |
 | `FURROW_MAX_TASK_RETRIES` | `1` | Times a failed task is retried before it is marked failed |

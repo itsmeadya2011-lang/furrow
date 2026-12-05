@@ -11,13 +11,25 @@ import sys
 from typing import Any
 
 
+_INVALID_LEVELS_WARNED: set[str] = set()
+
+
+def _resolve_level(level: str) -> int:
+    """Resolve a level string to a logging level, warning once on invalid input."""
+    name = level.upper()
+    value = getattr(logging, name, None)
+    level_map = getattr(logging, "_nameToLevel", None)
+    if isinstance(value, int) and (level_map is None or name in level_map):
+        return value
+    if name not in _INVALID_LEVELS_WARNED:
+        _INVALID_LEVELS_WARNED.add(name)
+        logging.warning("Invalid log level %r; using INFO.", level)
+    return logging.INFO
+
+
 def _configure_stdlib_fallback(level: str = "INFO") -> None:
     """Configure standard library logging as a fallback."""
-    logging.basicConfig(
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        level=getattr(logging, level.upper(), logging.INFO),
-        stream=sys.stdout,
-    )
+    _resolve_level(level)
 
 
 try:
@@ -30,11 +42,11 @@ except ImportError:
 
 def configure_logging(level: str = "INFO") -> None:
     """Configure structlog to wrap stdlib logging."""
-    log_level = getattr(logging, level.upper(), logging.INFO)
+    log_level = _resolve_level(level)
     logging.basicConfig(
         format="%(message)s",
         level=log_level,
-        stream=sys.stdout,
+        stream=sys.stderr,
     )
 
     if not _STRUCTLOG_AVAILABLE:
