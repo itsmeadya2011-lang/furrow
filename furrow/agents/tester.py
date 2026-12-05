@@ -393,6 +393,7 @@ class TesterAgent:
             spawn_failed = False
             spawn_error = ""
             timed_out = False
+            returncode = 0
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -411,7 +412,6 @@ class TesterAgent:
                 spawn_error = (
                     f"{type(exc).__name__}: {message}" if message else type(exc).__name__
                 )
-                returncode = 1
                 stdout = b""
                 stderr = b""
             else:

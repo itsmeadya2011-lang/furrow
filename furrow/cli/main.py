@@ -21,6 +21,7 @@ from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
 from furrow.logging import configure_logging
+from importlib.metadata import version as package_version
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
@@ -160,8 +161,12 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
 
 
 @click.group()
-def main() -> None:
+@click.option("--version", is_flag=True, help="Show the version and exit.")
+def main(version: bool) -> None:
     """Furrow - an autonomous coding agent."""
+    if version:
+        click.echo(f"furrow {package_version('furrow')}")
+        raise SystemExit(0)
     configure_logging(settings.log_level)
 
 
