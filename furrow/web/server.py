@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import uuid
 from typing import Any
 
 import uvicorn
@@ -27,8 +28,9 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.logging import CorrelationContext, get_logger, set_correlation_id
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 app = FastAPI(title="Furrow")
 
@@ -75,6 +77,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,13 +97,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .header .correlation { font-family: monospace; font-size: .85rem; color: #4c8dff; }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
     background: #171b23;
+    transition: border-color .2s, box-shadow .2s;
   }
+  .panel.running { border-color: #4c8dff; box-shadow: 0 0 0 1px #4c8dff44; }
+  .panel.completed { border-color: #57d38c; }
+  .panel.failed { border-color: #e0685f; }
+  .panel.blocked { border-color: #f0b367; }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
+    flex-wrap: wrap;
   }
   .panel-id { font-size: .85rem; color: #8a93a5; }
   .panel-status {
@@ -115,6 +125,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    font-size: .8rem; color: #4c8dff; margin-top: .3rem;
+    word-break: break-all;
+  }
+  .panel-files-title { font-weight: 600; color: #8a93a5; }
+  .panel-progress {
+    height: 4px; background: #2b3240; border-radius: 2px; overflow: hidden;
+    margin-top: .4rem;
+  }
+  .panel-progress-bar {
+    height: 100%; background: #4c8dff; border-radius: 2px;
+    transition: width .3s ease, background-color .3s ease;
+  }
+  .panel-progress-bar.completed { background: #57d38c; }
+  .panel-progress-bar.failed { background: #e0685f; }
+  .panel-progress-bar.blocked { background: #f0b367; }
+  @keyframes pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.5; }
+    100% { opacity: 1; }
+  }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -125,13 +156,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
-  .status-pending { color: #8a93a5; }
-  .status-running { color: #4c8dff; }
-  .status-completed { color: #57d38c; }
-  .status-failed { color: #e0685f; }
-  .status-blocked { color: #f0b367; }
-  .status-skipped { color: #8a93a5; }
-  .status-unknown { color: #8a93a5; }
+  .status-pending { color: #8a93a5; background: #2b3240; }
+  .status-running { color: #4c8dff; background: #1a3a5c; }
+  .status-completed { color: #57d38c; background: #1a3a2e; }
+  .status-failed { color: #e0685f; background: #3a1a1a; }
+  .status-blocked { color: #f0b367; background: #3a2e1a; }
+  .status-skipped { color: #8a93a5; background: #2b3240; }
+  .status-unknown { color: #8a93a5; background: #2b3240; }
+  .log-line { margin-bottom: .15rem; }
+  .log-time { color: #5a6377; font-size: .85rem; }
+  .log-type-cycle { color: #4c8dff; }
+  .log-type-plan { color: #f0b367; }
+  .log-type-task { color: #57d38c; }
+  .log-type-test { color: #a87fff; }
+  .log-type-error { color: #e0685f; }
+  .log-type-log { color: #8a93a5; }
+  .log-type-done { color: #57d38c; font-weight: 600; }
+  .filter-bar {
+    display: flex; gap: .5rem; margin-bottom: .5rem; flex-wrap: wrap;
+    font-size: .8rem; color: #8a93a5;
+  }
+  .filter-bar label { display: flex; align-items: center; gap: .25rem; cursor: pointer; }
+  .filter-bar input[type="checkbox"] { accent-color: #4c8dff; }
+  .collapsed { display: none !important; }
 </style>
 </head>
 <body>
@@ -140,7 +187,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
-  <button id="stop">Stop</button>
+  <button id="stop" disabled>Stop</button>
   <button id="clearlog">Clear</button>
 </div>
 <div class="header" id="header">
@@ -150,7 +197,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
+    <span class="correlation" id="correlation">correlation: \u2014</span>
   </div>
+</div>
+<div class="filter-bar">
+  <label><input type="checkbox" id="filter-cycle" checked> Cycles</label>
+  <label><input type="checkbox" id="filter-plan" checked> Plans</label>
+  <label><input type="checkbox" id="filter-task" checked> Tasks</label>
+  <label><input type="checkbox" id="filter-test" checked> Tests</label>
+  <label><input type="checkbox" id="filter-error" checked> Errors</label>
+  <label><input type="checkbox" id="filter-log" checked> Logs</label>
+  <label><input type="checkbox" id="filter-done" checked> Done</label>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
@@ -200,7 +257,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return 'unknown';
   }
 
-  function renderStatus(status, result, running) {
+  function renderStatus(status, result, running, correlationId) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
     cycleEl.textContent =
       text(status && status.cycles !== undefined ? status.cycles : '\u2014');
@@ -217,6 +274,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    const corrEl = document.getElementById('correlation');
+    if (corrEl) {
+      corrEl.textContent = 'correlation: ' + (correlationId || '\u2014');
+    }
   }
 
   function renderTasks(tasks) {
@@ -235,7 +296,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const status = text(task.status) || 'pending';
 
       const panel = document.createElement('div');
-      panel.className = 'panel';
+      panel.className = 'panel ' + statusClass(status);
       panel.id = 'task-' + text(task.id);
 
       const head = document.createElement('div');
@@ -259,9 +320,51 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      const files = task.files_changed || [];
+      if (files.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        const title = document.createElement('span');
+        title.className = 'panel-files-title';
+        title.textContent = 'Files: ';
+        filesEl.appendChild(title);
+        files.forEach((f, i) => {
+          if (i > 0) {
+            filesEl.appendChild(document.createTextNode(', '));
+          }
+          const code = document.createElement('code');
+          code.textContent = text(f);
+          filesEl.appendChild(code);
+        });
+        meta.appendChild(filesEl);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      // Progress bar
+      const progress = document.createElement('div');
+      progress.className = 'panel-progress';
+      const progressBar = document.createElement('div');
+      progressBar.className = 'panel-progress-bar';
+      if (status === 'running') {
+        progressBar.style.width = '50%';
+        progressBar.style.animation = 'pulse 1.5s infinite';
+      } else if (status === 'completed') {
+        progressBar.style.width = '100%';
+        progressBar.classList.add('completed');
+      } else if (status === 'failed') {
+        progressBar.style.width = '100%';
+        progressBar.classList.add('failed');
+      } else if (status === 'blocked') {
+        progressBar.style.width = '100%';
+        progressBar.classList.add('blocked');
+      } else {
+        progressBar.style.width = '0%';
+      }
+      progress.appendChild(progressBar);
+      panel.appendChild(progress);
 
       const result = text(task.result);
       const error = text(task.error);
@@ -299,7 +402,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const running = body.running === true;
       const status = body.status || null;
       const result = body.result || null;
-      renderStatus(status, result, running);
+      const correlationId = body.correlation_id || null;
+      renderStatus(status, result, running, correlationId);
       if (status && status.tasks) { renderTasks(status.tasks); }
       if (body.result) {
         const summary = text(body.result.summary);
@@ -327,6 +431,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       // contributes its own summary line to the log.
       lastSummary = null;
       socket.send(JSON.stringify(payload));
+      document.getElementById('start').disabled = true;
+      document.getElementById('resume').disabled = true;
+      document.getElementById('stop').disabled = false;
     };
     function truncate(value, max) {
       const s = text(value);
@@ -346,45 +453,91 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const time = eventTime(msg);
       let line = '';
       let color = '#8a93a5';
+      let logTypeClass = 'log-type-log';
       if (type === 'cycle_started') {
         line = 'cycle ' + text(data.cycle) + ' started';
+        logTypeClass = 'log-type-cycle';
       } else if (type === 'cycle_finished') {
         line = 'cycle ' + text(data.cycle) + ' finished';
+        logTypeClass = 'log-type-cycle';
       } else if (type === 'plan_created') {
         line = 'plan: ' + truncate(data.rationale, 200) + ' (' + text(data.tasks) + ' tasks)';
+        logTypeClass = 'log-type-plan';
       } else if (type === 'task_started') {
         line = 'task ' + text(data.task) + ' started';
+        logTypeClass = 'log-type-task';
       } else if (type === 'task_finished') {
         const ok = data.success === true;
         line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') +
           truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+        logTypeClass = 'log-type-task';
       } else if (type === 'test_started') {
         line = 'running tests...';
+        logTypeClass = 'log-type-test';
       } else if (type === 'test_finished') {
         const ok = data.passed === true;
         line = (ok ? 'tests passed: ' : 'tests failed: ') + truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+        logTypeClass = 'log-type-test';
       } else if (type === 'state_saved') {
         line = 'state saved';
+        logTypeClass = 'log-type-log';
       } else if (type === 'log') {
         line = text(msg.message);
+        logTypeClass = 'log-type-log';
       } else if (type === 'error') {
         line = 'ERROR: ' + text(msg.message);
         color = '#e0685f';
+        logTypeClass = 'log-type-error';
       } else if (type === 'done') {
         line = 'finished: ' + text(msg.message);
         color = '#57d38c';
+        logTypeClass = 'log-type-done';
       } else {
         try { line = JSON.stringify(msg); } catch (e) { line = String(msg); }
+        logTypeClass = 'log-type-log';
       }
-      const span = document.createElement('span');
-      span.style.color = color;
-      span.textContent = time + ' ' + line;
-      logEl.appendChild(span);
-      logEl.appendChild(document.createTextNode('\n'));
+      const div = document.createElement('div');
+      div.className = 'log-line ' + logTypeClass;
+      div.dataset.type = type;
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'log-time';
+      timeSpan.textContent = time + ' ';
+      const contentSpan = document.createElement('span');
+      contentSpan.style.color = color;
+      contentSpan.textContent = line;
+      div.appendChild(timeSpan);
+      div.appendChild(contentSpan);
+      logEl.appendChild(div);
       logEl.scrollTop = logEl.scrollHeight;
+      applyLogFilters();
       return line;
+    }
+
+    function applyLogFilters() {
+      const filters = {
+        cycle: document.getElementById('filter-cycle').checked,
+        plan: document.getElementById('filter-plan').checked,
+        task: document.getElementById('filter-task').checked,
+        test: document.getElementById('filter-test').checked,
+        error: document.getElementById('filter-error').checked,
+        log: document.getElementById('filter-log').checked,
+        done: document.getElementById('filter-done').checked,
+      };
+      document.querySelectorAll('#log .log-line').forEach(function(line) {
+        const type = line.dataset.type;
+        let show = true;
+        if (type === 'cycle_started' || type === 'cycle_finished') show = filters.cycle;
+        else if (type === 'plan_created') show = filters.plan;
+        else if (type === 'task_started' || type === 'task_finished') show = filters.task;
+        else if (type === 'test_started' || type === 'test_finished') show = filters.test;
+        else if (type === 'error') show = filters.error;
+        else if (type === 'log' || type === 'state_saved') show = filters.log;
+        else if (type === 'done') show = filters.done;
+        if (show) line.classList.remove('collapsed');
+        else line.classList.add('collapsed');
+      });
     }
 
     socket.onmessage = function (ev) {
@@ -407,6 +560,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     socket.onclose = function () {
       append('-- closed');
       socket = null;
+      document.getElementById('start').disabled = false;
+      document.getElementById('resume').disabled = false;
+      document.getElementById('stop').disabled = true;
       if (clientStarted) {
         // Unexpected close (not Stop and not a normal "done"): auto-reconnect
         // with backoff so an in-progress run keeps streaming.
@@ -444,6 +600,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById('clearlog').onclick = function () {
     logEl.textContent = '';
   };
+
+  // Log filter handlers
+  document.querySelectorAll('.filter-bar input[type="checkbox"]').forEach(function(cb) {
+    cb.addEventListener('change', applyLogFilters);
+  });
 
   loadState();
   loadStatus();
@@ -573,7 +734,7 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str, resume: bool, max_cycles: int | None, bus: EventBus, correlation_id: str | None = None
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store."""
     run_settings = _run_settings(max_cycles)
@@ -583,6 +744,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        correlation_id=correlation_id,
     )
 
 
@@ -614,11 +776,14 @@ async def api_status() -> dict[str, Any]:
     """Status of the run that is currently active."""
     orchestrator = _CURRENT.get("orchestrator")
     result = _CURRENT.get("result")
+    status_data = orchestrator.status() if orchestrator is not None else None
+    correlation_id = status_data.get("correlation_id") if status_data else None
     return {
         "running": bool(_CURRENT.get("running")),
-        "status": orchestrator.status() if orchestrator is not None else None,
+        "status": status_data,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "correlation_id": correlation_id,
     }
 
 
@@ -644,9 +809,10 @@ async def api_start(request: StartRequest) -> JSONResponse:
                 status_code=400,
                 content={"started": False, "error": "no goal to resume"},
             )
+    correlation_id = str(uuid.uuid4())[:8]
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus, correlation_id)
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
@@ -717,8 +883,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
             return
+        correlation_id = str(uuid.uuid4())[:8]
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus, correlation_id)
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.

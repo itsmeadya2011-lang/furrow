@@ -5,18 +5,20 @@ Commands:
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
+    furrow config          show and validate the current configuration
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
-from furrow.config import RunResult, Settings, settings
+from furrow.config import Plan, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -159,6 +161,45 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         sys.exit(1)
 
 
+def _execute_dry_run(goal: str, run_settings: Settings, resume: bool) -> None:
+    """Generate and display a plan without executing it."""
+    store = StateStore(run_settings.state_path())
+    orchestrator = Orchestrator(
+        goal=goal,
+        settings=run_settings,
+        state_store=store,
+        resume=resume,
+    )
+    try:
+        plan = asyncio.run(orchestrator.plan_only())
+    except KeyboardInterrupt:
+        click.echo("Furrow stopped by user.")
+        sys.exit(0)
+    except Exception as exc:
+        click.secho(f"Furrow failed: {exc}", fg="red")
+        sys.exit(1)
+    _print_plan(plan)
+
+
+def _print_plan(plan: Plan) -> None:
+    """Print the generated plan in a human-readable format."""
+    click.echo("Generated Plan")
+    click.echo("=" * 50)
+    click.echo(f"Rationale: {plan.rationale}")
+    click.echo(f"Tasks: {len(plan.tasks)}")
+    click.echo()
+    for task in plan.tasks:
+        click.echo(f"  Task {task.id}: {task.description}")
+        if task.files:
+            click.echo(f"    Files: {', '.join(task.files)}")
+        if task.dependencies:
+            click.echo(f"    Depends on: {', '.join(task.dependencies)}")
+        else:
+            click.echo("    Depends on: (none)")
+        click.echo()
+    click.secho("Plan generated successfully (dry-run mode).", fg="green")
+
+
 @click.group()
 def main() -> None:
     """Furrow - an autonomous coding agent."""
@@ -176,21 +217,29 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option("--dry-run", is_flag=True, help="Generate and display the plan without executing it.")
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    dry_run: bool,
 ) -> None:
-    """Start a Furrow run for GOAL (prompted for when omitted)."""
+    """Start a Furrow run for GOAL (prompted for when omitted).
+
+    Use --dry-run to preview the plan without executing any tasks.
+    """
     if goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
-    _execute(goal=goal, run_settings=run_settings, resume=resume)
+    if dry_run:
+        _execute_dry_run(goal=goal, run_settings=run_settings, resume=resume)
+    else:
+        _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
 @main.command()
@@ -267,6 +316,80 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json", "env"]),
+    default="table",
+    help="Output format: table (default), json, or env (shell-exportable).",
+)
+@click.option(
+    "--validate-only",
+    is_flag=True,
+    help="Only validate configuration, exit with non-zero on error.",
+)
+def config(workspace: Path | None, fmt: str, validate_only: bool) -> None:
+    """Show and validate the current Furrow configuration.
+
+    By default, prints a human-readable table. Use --format json for machine-
+    readable output or --format env for shell-exportable variable assignments.
+    """
+    run_settings = _run_settings(workspace=workspace)
+    try:
+        validated = Settings.model_validate(run_settings.model_dump())
+    except Exception as exc:
+        click.secho(f"Configuration validation failed: {exc}", fg="red")
+        sys.exit(1)
+
+    if validate_only:
+        click.secho("Configuration is valid.", fg="green")
+        return
+
+    data = validated.model_dump(mode="json")
+
+    if fmt == "json":
+        click.echo(json.dumps(data, indent=2, default=str))
+        return
+
+    if fmt == "env":
+        prefix = "FURROW_"
+        for key, value in data.items():
+            if value is None:
+                continue
+            if isinstance(value, (list, dict)):
+                value = json.dumps(value)
+            elif isinstance(value, Path):
+                value = str(value)
+            elif isinstance(value, bool):
+                value = "true" if value else "false"
+            click.echo(f"export {prefix}{key.upper()}={value}")
+        return
+
+    # table format
+    click.echo("Furrow Configuration")
+    click.echo("=" * 50)
+    for key, value in data.items():
+        if value is None:
+            display = "(not set)"
+        elif isinstance(value, (list, dict)):
+            display = json.dumps(value, default=str)
+        elif isinstance(value, Path):
+            display = str(value)
+        else:
+            display = str(value)
+        click.echo(f"  {key:30} {display}")
+
+    click.echo()
+    click.secho("Configuration is valid.", fg="green")
 
 
 if __name__ == "__main__":

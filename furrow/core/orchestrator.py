@@ -12,6 +12,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import CorrelationContext, get_logger, set_correlation_id
 
 _UNSET = object()
 
@@ -21,7 +22,8 @@ _MAX_TEXT = 120
 class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
-                 event_bus: EventBus | None = None, resume: bool = False) -> None:
+                 event_bus: EventBus | None = None, resume: bool = False,
+                 correlation_id: str | None = None) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -50,6 +52,8 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._correlation_id = correlation_id or set_correlation_id()
+        self._logger = get_logger(__name__)
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -117,6 +121,7 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "correlation_id": getattr(self, "_correlation_id", None),
         }
 
     def _console(self) -> Any:
@@ -163,13 +168,15 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
-        if self._resume and self._resume_state_missing:
-            # The state file was already looked up in __init__; it was missing.
-            self._resume_state_missing = False
-            self.event_bus.emit(Event(type=EventType.LOG,
-                                      message="no state file found, starting fresh"))
+        with CorrelationContext(self._correlation_id):
+            self._logger.info("orchestrator_run_started", goal=self.original_goal, correlation_id=self._correlation_id)
+            if self._resume and self._resume_state_missing:
+                # The state file was already looked up in __init__; it was missing.
+                self._resume_state_missing = False
+                self.event_bus.emit(Event(type=EventType.LOG,
+                                          message="no state file found, starting fresh"))
 
-        self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+            self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
@@ -325,7 +332,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
-        return RunResult(
+        result = RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
             tasks_completed=completed,
@@ -338,6 +345,40 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+        self._logger.info(
+            "orchestrator_run_finished",
+            correlation_id=self._correlation_id,
+            cycles=self.cycles,
+            stopped_reason=self._stopped_reason,
+            tasks_completed=completed,
+            tasks_failed=failed,
+            tasks_blocked=blocked,
+            tests_run=result.tests_run,
+        )
+        return result
+
+    async def plan_only(self) -> Plan:
+        """Generate a plan for the goal without executing it.
+
+        Returns the Plan object with tasks, rationale, and metadata.
+        This is useful for previewing what the orchestrator would do.
+        """
+        with CorrelationContext(self._correlation_id):
+            self._logger.info("orchestrator_plan_only_started", goal=self.original_goal, correlation_id=self._correlation_id)
+            try:
+                plan = await self.planner.plan(self.goal, context=self._context())
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._logger.error("orchestrator_plan_failed", correlation_id=self._correlation_id, error=str(e))
+                raise
+            self._logger.info(
+                "orchestrator_plan_only_finished",
+                correlation_id=self._correlation_id,
+                rationale=plan.rationale,
+                tasks=len(plan.tasks),
+            )
+            return plan
 
     def _context(self) -> str:
         if self._feedback:
