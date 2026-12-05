@@ -175,6 +175,10 @@ class Orchestrator:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded (${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f})"
+                self._say(f"[red]Cost budget exceeded: ${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f}[/red]")
+                break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
@@ -255,6 +259,11 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            # Check cost budget after accumulating usage for this cycle
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded (${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f})"
+                self._say(f"[red]Cost budget exceeded: ${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f}[/red]")
+                break
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
