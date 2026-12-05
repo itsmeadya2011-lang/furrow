@@ -30,6 +30,7 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -43,6 +44,8 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if test_command is not None:
+        updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -111,12 +114,16 @@ def _print_state(state: RunState) -> None:
             click.echo(f"  LLM cost:        ${cost:.6f}")
     if state.tasks:
         click.echo("Tasks:")
+        completed = sum(1 for t in state.tasks if t.status == "completed")
+        failed = sum(1 for t in state.tasks if t.status == "failed")
+        blocked = sum(1 for t in state.tasks if t.status == "blocked")
         for task in state.tasks:
             files_changed = getattr(task, "files_changed", None) or []
             line = f"  {task.id}  {task.status}  {task.description}"
             if files_changed:
                 line += f"  [{', '.join(files_changed)}]"
             click.echo(line)
+        click.echo(f"  Task summary:  {completed} completed, {failed} failed, {blocked} blocked")
     else:
         click.echo("Tasks:  (none)")
 
@@ -175,12 +182,18 @@ def main() -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+@click.option(
+    "--test-command",
+    default=None,
+    help="Override the test command (e.g. 'pytest -x').",
+)
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
+    test_command: str | None,
     resume: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -189,7 +202,12 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        test_command=test_command,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -237,9 +255,14 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--test-command",
+    default=None,
+    help="Override the test command (e.g. 'pytest -x').",
+)
+def resume(workspace: Path | None, max_cycles: int | None, test_command: str | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace, test_command=test_command)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

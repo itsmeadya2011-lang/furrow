@@ -231,7 +231,9 @@ class Orchestrator:
                 )
             )
             summary = self._escape(self._one_line(test_result.summary))
-            if test_result.passed:
+            if skipped:
+                self._say(f"[yellow]Tests skipped: {summary}[/yellow]")
+            elif test_result.passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
