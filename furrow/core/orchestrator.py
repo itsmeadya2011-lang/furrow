@@ -50,6 +50,7 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._tasks_skipped: int = 0
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -117,6 +118,7 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tasks_skipped": self._tasks_skipped,
         }
 
     def _console(self) -> Any:
@@ -331,6 +333,7 @@ class Orchestrator:
             tasks_completed=completed,
             tasks_failed=failed,
             tasks_blocked=blocked,
+            tasks_skipped=self._tasks_skipped,
             tests_run=int(getattr(self, "_tests_run", 0) or 0),
             summary=f"stopped: {self._stopped_reason}",
             stopped_reason=self._stopped_reason,
@@ -360,6 +363,7 @@ class Orchestrator:
                     if old_desc == pt.description and old_files == pt.files:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
+                        self._tasks_skipped += 1
                     else:
                         pt.status = "pending"
                 elif old.status == "failed":
