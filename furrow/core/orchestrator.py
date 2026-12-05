@@ -424,6 +424,10 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
                 return
+            if task.status == "skipped":
+                self.event_bus.emit(Event(type=EventType.LOG,
+                                        message=f"task {task.id} skipped"))
+                return
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
@@ -609,6 +613,16 @@ class Orchestrator:
                         )
                     )
                     unavailable.add(t.id)
+                    continue
+                if t.status == "skipped":
+                    # A skipped task is not executed and does not block its
+                    # dependents.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=f"task {t.id} skipped",
+                        )
+                    )
                     continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
