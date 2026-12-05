@@ -45,6 +45,8 @@ furrow start "Add JWT auth to the API"
 Options:
 - `--model` — override the LLM model
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
+- `--max-worker-iterations N` — maximum tool-call iterations per worker task (must be >= 1)
+- `--max-task-retries N` — times a failed task is retried before it is marked failed (must be >= 0)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
 
@@ -76,6 +78,7 @@ Continue the persisted run.
 ```bash
 furrow resume
 furrow resume --workspace /path/to/project --max-cycles 5
+furrow resume --max-worker-iterations 8 --max-task-retries 2
 ```
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
