@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
+
 #: Maximum number of events buffered for a single subscriber. A subscriber that
 #: stops draining loses its *oldest* events rather than growing without bound,
 #: so the queue always holds the most recent events. The value is far larger
@@ -72,6 +76,7 @@ class EventBus:
         """Register and return a new bounded queue that receives every emitted event."""
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
         self._subscribers.append(queue)
+        logger.debug("Subscriber added", subscriber_count=len(self._subscribers))
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[Event]) -> None:
@@ -79,9 +84,11 @@ class EventBus:
         if queue in self._subscribers:
             self._subscribers.remove(queue)
         self._dropped_by_queue.pop(queue, None)
+        logger.debug("Subscriber removed", subscriber_count=len(self._subscribers))
 
     def emit(self, event: Event) -> None:
         """Publish an event to every subscriber. Never blocks and never raises."""
+        logger.debug("Emitting event", event_type=event.type, subscriber_count=len(self._subscribers))
         for queue in list(self._subscribers):
             self._deliver(queue, event)
 
@@ -101,6 +108,7 @@ class EventBus:
         else:
             self._dropped += 1
             self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+            logger.warning("Event dropped for slow subscriber", event_type=event.type, dropped_count=self._dropped)
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 
@@ -112,6 +120,7 @@ class EventBus:
         """Drop every subscriber."""
         self._subscribers.clear()
         self._dropped_by_queue.clear()
+        logger.debug("All subscribers cleared")
 
     @property
     def subscriber_count(self) -> int:

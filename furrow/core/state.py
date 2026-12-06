@@ -125,6 +125,7 @@ class StateStore:
         return None so a run can start fresh instead of crashing.
         """
         if not self.path.is_file():
+            logger.debug("State file not found", path=str(self.path))
             return None
         try:
             raw = self.path.read_text(encoding="utf-8")
@@ -144,6 +145,7 @@ class StateStore:
                 STATE_VERSION,
             )
             return None
+        logger.debug("State loaded successfully", path=str(self.path), cycles=state.cycles)
         return state
 
     def save(self, state: RunState) -> None:
@@ -177,6 +179,7 @@ class StateStore:
             os.replace(tmp_name, self.path)
             tmp_name = None
             _fsync_directory(self.path.parent)
+            logger.debug("State saved successfully", path=str(self.path), cycles=state.cycles)
         finally:
             if tmp_name is not None:
                 try:

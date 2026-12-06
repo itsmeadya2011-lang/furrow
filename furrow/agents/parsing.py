@@ -121,7 +121,10 @@ def extract_json(text: str) -> str:
     raise ValueError("No JSON object or array found in output")
 
 
-def parse_json(text: str) -> Any:
+JSONValue = dict | list | str | int | float | bool | None
+
+
+def parse_json(text: str) -> JSONValue:
     """Return the first candidate in *text* that parses as JSON.
 
     Every balanced ``{...}`` / ``[...]`` substring is tried in order, so a stray

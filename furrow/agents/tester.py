@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -172,6 +170,8 @@ def parse_test_output(output: str) -> list[dict]:
 
 
 class TesterAgent:
+    """Tester agent that runs test suites and determines pass/fail status."""
+
     __test__ = False  # not a pytest test class
 
     def __init__(
@@ -180,6 +180,15 @@ class TesterAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
     ) -> None:
+        """Initialize the tester agent.
+
+        Args:
+            client: LLM client to use for test result analysis. If not provided,
+                a default client is created using the global settings.
+            settings: Configuration settings. If not provided, global settings are used.
+            workspace: Working directory for the test run. If not provided,
+                the workspace from settings is used.
+        """
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
@@ -187,19 +196,17 @@ class TesterAgent:
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
         """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
+        from furrow.utils import kill_process_tree
+
+        await kill_process_tree(proc, new_session=True)
 
     async def detect_command(self) -> list[str] | None:
+        """Detect the appropriate test command for the current project.
+
+        Returns:
+            A list of command arguments to run the tests, or None if no
+            test runner could be detected.
+        """
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
@@ -371,6 +378,15 @@ class TesterAgent:
         return TestResult(passed=passed, summary=summary, failures=failures)
 
     async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Run the test suite and determine pass/fail status.
+
+        Args:
+            goal: The high-level goal being tested (used for LLM analysis).
+            tasks: List of tasks that were executed in this cycle.
+
+        Returns:
+            A TestResult indicating whether tests passed, a summary, and any failures.
+        """
         try:
             cmd = await self.detect_command()
             if cmd is None:

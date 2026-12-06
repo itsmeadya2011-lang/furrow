@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from furrow.agents.planner import PlannerAgent
 from furrow.agents.tester import TesterAgent
@@ -12,6 +12,12 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+if TYPE_CHECKING:
+    from rich.console import Console
+
+logger = get_logger(__name__)
 
 _UNSET = object()
 
@@ -19,9 +25,29 @@ _MAX_TEXT = 120
 
 
 class Orchestrator:
-    def __init__(self, goal: str, client: LLMClient | None = None,
-                 settings: Settings | None = None, state_store: StateStore | None = None,
-                 event_bus: EventBus | None = None, resume: bool = False) -> None:
+    """Orchestrates the autonomous coding loop: plan -> execute -> test -> repeat."""
+
+    def __init__(
+        self,
+        goal: str,
+        client: LLMClient | None = None,
+        settings: Settings | None = None,
+        state_store: StateStore | None = None,
+        event_bus: EventBus | None = None,
+        resume: bool = False,
+    ) -> None:
+        """Initialize the orchestrator.
+
+        Args:
+            goal: The high-level goal to achieve.
+            client: LLM client to use for all agents. If not provided, a default
+                client is created using the global settings.
+            settings: Configuration settings. If not provided, global settings are used.
+            state_store: Persistent state store for run state. If not provided,
+                a default store is created using the settings.
+            event_bus: Event bus for progress events. If not provided, a new bus is created.
+            resume: Whether to resume from a persisted state.
+        """
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -44,7 +70,7 @@ class Orchestrator:
         self._resume = resume
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
-        self._console_obj: Any = _UNSET
+        self._console_obj: Console | object = _UNSET
         self._resume_state_missing = False
         self._usage: Usage = Usage()
         self._usage_seen: Usage = Usage()
@@ -119,16 +145,18 @@ class Orchestrator:
             "usage": self._usage.model_dump(),
         }
 
-    def _console(self) -> Any:
+    def _console(self) -> Console | None:
         """Return a rich Console, or None when rich is unavailable."""
+        try:
+            from rich.console import Console
+        except ImportError:  # pragma: no cover - rich is a declared dependency
+            Console = None
         if self._console_obj is _UNSET:
             try:
-                from rich.console import Console
-
-                self._console_obj = Console()
-            except ImportError:  # pragma: no cover - rich is a declared dependency
+                self._console_obj = Console() if Console is not None else None
+            except Exception:  # pragma: no cover
                 self._console_obj = None
-        return self._console_obj
+        return self._console_obj if (Console is not None and isinstance(self._console_obj, Console)) else None
 
     def _say(self, message: str) -> None:
         """Print a progress message; a broken console must never break the run."""
@@ -163,6 +191,17 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        """Run the orchestration loop until completion or max cycles reached.
+
+        The loop continues until:
+        - All tests pass (goal complete)
+        - Max cycles is reached
+        - No progress is detected for 2 consecutive cycles
+        - An unrecoverable error occurs
+
+        Returns:
+            A RunResult summarizing the run outcome.
+        """
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -170,14 +209,17 @@ class Orchestrator:
                                       message="no state file found, starting fresh"))
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        logger.info("Starting orchestrator run", goal=self.original_goal, resume=self._resume)
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
+                logger.info("Max cycles reached", max_cycles=self.settings.max_cycles)
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            logger.info("Cycle started", cycle=self.cycles)
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
@@ -187,17 +229,20 @@ class Orchestrator:
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
+                logger.error("Planner failed", error=str(e))
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
                                     data={"rationale": plan.rationale, "tasks": len(plan.tasks)}))
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+            logger.info("Plan created", cycle=self.cycles, tasks=planned, rationale=plan.rationale)
             if not plan.tasks:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
                 self._stopped_reason = "goal complete"
+                logger.info("No tasks planned - goal complete")
                 break
             self._merge_plan(plan)
             try:
@@ -209,6 +254,7 @@ class Orchestrator:
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
+                logger.error("Execution failed", error=str(e))
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
             try:
@@ -220,6 +266,7 @@ class Orchestrator:
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
+                logger.error("Tester failed", error=str(e))
                 break
             skipped = bool(getattr(test_result, "skipped", False))
             if not skipped:
@@ -405,6 +452,7 @@ class Orchestrator:
         return waves
 
     async def _execute(self, plan: Plan) -> None:
+        """Execute all tasks in the plan, respecting dependencies and retry limits."""
         waves = self._plan_waves(plan.tasks)
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
@@ -414,135 +462,44 @@ class Orchestrator:
             """Return the worker for *task*, creating it once so retries reuse it."""
             worker = workers.get(task.id)
             if worker is None:
-                worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                worker = WorkerAgent(
+                    task=task,
+                    client=self.client,
+                    settings=self.settings,
+                    workspace=self.settings.workspace,
+                    goal=self.original_goal,
+                )
                 workers[task.id] = worker
             return worker
 
         async def run_one(task: TaskModel) -> None:
+            """Execute a single task and update its status."""
             if task.id in self._skip_ids:
-                self.event_bus.emit(Event(type=EventType.LOG,
-                                        message=f"task {task.id} already completed - skipping"))
+                self.event_bus.emit(
+                    Event(type=EventType.LOG, message=f"task {task.id} already completed - skipping")
+                )
                 return
+
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
                 self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
+
                 try:
                     result = await worker_for(task).run()
                 except asyncio.CancelledError:
-                    raise  # cancellation is not a task failure
-                except Exception as exc:
-                    # A raised exception is handled exactly like a worker that
-                    # returned success=False: it consumes one attempt and follows
-                    # the same retry / terminal-failure path.
-                    task.attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
-                    return
-                try:
-                    success = bool(getattr(result, "success", False))
-                    task.result = getattr(result, "summary", None)
-                    task.error = getattr(result, "error", None)
-                    task.attempts += 1
-                    attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
-                    task.files_changed = sorted(set(task.files_changed) | attempt_files)
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    if success:
-                        task.status = "completed"
-                    elif task.attempts <= max_retries:
-                        task.status = "pending"
-                    else:
-                        task.status = "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": task.status == "completed",
-                                "summary": str(task.result or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error or "unknown error"))
-                    if task.status == "completed":
-                        self._say(f"[green]Task {task_id} completed[/green]")
-                    elif task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
-                except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    task.attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    await self._handle_task_exception(task, exc, max_retries)
+                    return
+
+                try:
+                    await self._update_task_from_result(task, result, max_retries)
+                except Exception as exc:
+                    await self._handle_task_exception(task, exc, max_retries)
+                    return
+                self._emit_task_finished_event(task)
+                self._log_task_status(task, max_retries)
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.
@@ -555,8 +512,7 @@ class Orchestrator:
             """
             if not tasks:
                 return
-            results = await asyncio.gather(*[run_one(t) for t in tasks],
-                                           return_exceptions=True)
+            results = await asyncio.gather(*[run_one(t) for t in tasks], return_exceptions=True)
             for task, res in zip(tasks, results):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
@@ -574,15 +530,13 @@ class Orchestrator:
                     self.event_bus.emit(
                         Event(
                             type=EventType.TASK_FINISHED,
-                            data={"task": task.id, "success": False,
-                                  "summary": task.error},
+                            data={"task": task.id, "success": False, "summary": task.error},
                         )
                     )
 
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""
-            retry_queue = [t for t in tasks
-                           if t.status == "pending" and t.attempts <= max_retries]
+            retry_queue = [t for t in tasks if t.status == "pending" and t.attempts <= max_retries]
             while retry_queue:
                 batch = retry_queue
                 retry_queue = []
@@ -596,27 +550,108 @@ class Orchestrator:
         # that is not part of the current plan) must not block a fresh task.
         unavailable: set[str] = set()
         for wave in waves:
-            runnable = []
-            for t in wave:
-                if t.status == "failed":
-                    # The retry budget was exhausted in an earlier cycle and the
-                    # plan kept the task unchanged: it stays failed and is not
-                    # executed again.
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.LOG,
-                            message=f"task {t.id} already failed - not retrying",
-                        )
-                    )
-                    unavailable.add(t.id)
-                    continue
-                if any(d in unavailable for d in t.dependencies):
-                    t.status = "blocked"
-                    unavailable.add(t.id)
-                    continue
-                runnable.append(t)
+            runnable = self._filter_runnable_tasks(wave, unavailable)
             await run_tasks(runnable)
             await run_retries(runnable)
             for t in wave:
                 if t.status in {"failed", "blocked"}:
                     unavailable.add(t.id)
+
+    async def _handle_task_exception(self, task: TaskModel, exc: Exception, max_retries: int) -> None:
+        """Handle an exception raised during task execution."""
+        task.attempts += 1
+        task.error = f"{type(exc).__name__}: {exc}"
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        task.status = "pending" if task.attempts <= max_retries else "failed"
+        self.event_bus.emit(
+            Event(
+                type=EventType.ERROR,
+                message=f"task {task.id} raised: {task.error}",
+                data={"task": task.id, "error": task.error, "attempts": task.attempts},
+            )
+        )
+        self.event_bus.emit(
+            Event(
+                type=EventType.TASK_FINISHED,
+                data={"task": task.id, "success": False, "summary": str(task.error or "")},
+            )
+        )
+        task_id = self._escape(task.id)
+        detail = self._escape(self._one_line(task.error))
+        if task.status == "pending":
+            self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+            self.event_bus.emit(
+                Event(
+                    type=EventType.LOG,
+                    message=f"task {task.id} failed, retrying (attempt {task.attempts} of {max_retries + 1})",
+                )
+            )
+        else:
+            self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+
+    async def _update_task_from_result(
+        self, task: TaskModel, result: WorkerResult, max_retries: int
+    ) -> None:
+        """Update task status and metadata from a worker result."""
+        success = bool(getattr(result, "success", False))
+        task.result = getattr(result, "summary", None)
+        task.error = getattr(result, "error", None)
+        task.attempts += 1
+        attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
+        task.files_changed = sorted(set(task.files_changed) | attempt_files)
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        if success:
+            task.status = "completed"
+        elif task.attempts <= max_retries:
+            task.status = "pending"
+        else:
+            task.status = "failed"
+
+    def _emit_task_finished_event(self, task: TaskModel) -> None:
+        """Emit TASK_FINISHED event for the given task."""
+        self.event_bus.emit(
+            Event(
+                type=EventType.TASK_FINISHED,
+                data={
+                    "task": task.id,
+                    "success": task.status == "completed",
+                    "summary": str(task.result or ""),
+                },
+            )
+        )
+
+    def _log_task_status(self, task: TaskModel, max_retries: int) -> None:
+        """Log the task status to console and event bus."""
+        task_id = self._escape(task.id)
+        detail = self._escape(self._one_line(task.error or "unknown error"))
+        if task.status == "completed":
+            self._say(f"[green]Task {task_id} completed[/green]")
+        elif task.status == "pending":
+            self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+            self.event_bus.emit(
+                Event(
+                    type=EventType.LOG,
+                    message=f"task {task.id} failed, retrying (attempt {task.attempts} of {max_retries + 1})",
+                )
+            )
+        else:
+            self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+
+    def _filter_runnable_tasks(
+        self, wave: list[TaskModel], unavailable: set[str]
+    ) -> list[TaskModel]:
+        """Filter tasks in a wave that can be run now."""
+        runnable: list[TaskModel] = []
+        for t in wave:
+            if t.status == "failed":
+                self.event_bus.emit(
+                    Event(type=EventType.LOG, message=f"task {t.id} already failed - not retrying")
+                )
+                unavailable.add(t.id)
+                continue
+            if any(d in unavailable for d in t.dependencies):
+                t.status = "blocked"
+                unavailable.add(t.id)
+                continue
+            runnable.append(t)
+        return runnable

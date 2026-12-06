@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import os
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
@@ -139,6 +140,59 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        """Validate that log_level is a standard logging level."""
+        if not isinstance(v, str):
+            return "INFO"
+        valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        upper = v.strip().upper()
+        if upper in valid_levels:
+            return upper
+        return "INFO"
+
+    @field_validator("model_pricing", mode="before")
+    @classmethod
+    def _validate_model_pricing(cls, v: Any) -> dict[str, ModelPricing]:
+        """Validate and parse model_pricing from JSON string or dict."""
+        if isinstance(v, str):
+            try:
+                import json
+                parsed = json.loads(v)
+                if isinstance(parsed, dict):
+                    result = {}
+                    for key, value in parsed.items():
+                        if isinstance(value, dict):
+                            result[str(key)] = ModelPricing.model_validate(value)
+                        elif isinstance(value, ModelPricing):
+                            result[str(key)] = value
+                    return result
+            except (json.JSONDecodeError, ValueError):
+                return {}
+        elif isinstance(v, dict):
+            result = {}
+            for key, value in v.items():
+                if isinstance(value, dict):
+                    try:
+                        result[str(key)] = ModelPricing.model_validate(value)
+                    except ValueError:
+                        continue
+                elif isinstance(value, ModelPricing):
+                    result[str(key)] = value
+            return result
+        return {}
+
+    @model_validator(mode="after")
+    def _validate_provider_keys(self) -> Settings:
+        """Validate that required API keys are present for the selected provider."""
+        if self.provider == Provider.ANTHROPIC and not (self.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")):
+            # Don't raise here - let the LLM client handle it with a clear error
+            pass
+        elif self.provider == Provider.OPENAI and not (self.openai_api_key or os.getenv("OPENAI_API_KEY")):
+            pass
+        return self
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""

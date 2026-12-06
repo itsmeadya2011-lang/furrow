@@ -253,7 +253,14 @@ def parse_tool_arguments(raw: Any) -> dict:
 
 
 class LLMClient:
+    """Unified LLM client supporting Anthropic, OpenAI, and Ollama providers."""
+
     def __init__(self, settings: Settings | None = None) -> None:
+        """Initialize the LLM client.
+
+        Args:
+            settings: Configuration settings. If not provided, global settings are used.
+        """
         self.settings = settings if settings is not None else global_settings
         self._anthropic: AsyncAnthropic | None = None
         self._openai: AsyncOpenAI | None = None
@@ -346,6 +353,16 @@ class LLMClient:
         raise RuntimeError("LLM retry loop exited unexpectedly")
 
     async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
+        """Complete a prompt and return the response text.
+
+        Args:
+            prompt: The user prompt to complete.
+            system: Optional system prompt.
+            model: Optional model override. Uses settings.model if not provided.
+
+        Returns:
+            The completion text from the LLM.
+        """
         model = model or self.settings.model
         provider = self.settings.provider
 
@@ -369,6 +386,17 @@ class LLMClient:
         system: str = "",
         model: str | None = None,
     ) -> LLMResponse:
+        """Chat with the LLM using a message history and optional tools.
+
+        Args:
+            messages: List of message dictionaries with 'role' and 'content'.
+            tools: Optional list of tool definitions.
+            system: Optional system prompt.
+            model: Optional model override. Uses settings.model if not provided.
+
+        Returns:
+            An LLMResponse containing the text, tool calls, and usage info.
+        """
         model = model or self.settings.model
         provider = self.settings.provider
 
@@ -560,10 +588,24 @@ class LLMClient:
         )
 
     async def read_file(self, path: str | Path) -> str:
+        """Read a UTF-8 text file.
+
+        Args:
+            path: Path to the file to read.
+
+        Returns:
+            The file contents as a string.
+        """
         async with aiofiles.open(path, encoding="utf-8") as f:
             return await f.read()
 
     async def write_file(self, path: str | Path, content: str) -> None:
+        """Write content to a file, creating parent directories as needed.
+
+        Args:
+            path: Path to the file to write.
+            content: Content to write to the file.
+        """
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         async with aiofiles.open(p, "w", encoding="utf-8") as f:

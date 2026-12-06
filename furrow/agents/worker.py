@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 from pathlib import Path
 from typing import Any
 
@@ -633,6 +631,8 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
 
 
 class WorkerAgent:
+    """Worker agent that implements a single coding task using available tools."""
+
     def __init__(
         self,
         task: TaskModel,
@@ -641,6 +641,17 @@ class WorkerAgent:
         workspace: Path | None = None,
         goal: str = "",
     ) -> None:
+        """Initialize the worker agent.
+
+        Args:
+            task: The task to execute.
+            client: LLM client to use for the worker. If not provided, a default
+                client is created using the global settings.
+            settings: Configuration settings. If not provided, global settings are used.
+            workspace: Working directory for the task. If not provided, the workspace
+                from settings is used.
+            goal: The overall goal (provides context for the task).
+        """
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
@@ -649,6 +660,12 @@ class WorkerAgent:
         self.files_changed: set[str] = set()
 
     async def run(self) -> WorkerResult:
+        """Execute the task and return the result.
+
+        Returns:
+            A WorkerResult containing the summary, success status, files changed,
+            number of iterations, and any error message.
+        """
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
@@ -753,7 +770,7 @@ class WorkerAgent:
         return f"unknown tool: {name}"
 
     @staticmethod
-    def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
+    def _coerce_tool_args(arguments: dict | str | None) -> dict[str, Any] | None:
         if arguments is None:
             return {}
         if isinstance(arguments, dict):
@@ -965,23 +982,6 @@ class WorkerAgent:
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
         """Kill a timed-out command together with every process it spawned."""
-        if new_session:
-            try:
-                pgid = os.getpgid(proc.pid)
-            except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()
+        from furrow.utils import kill_process_tree
+
+        await kill_process_tree(proc, new_session)
