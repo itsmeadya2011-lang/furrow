@@ -151,7 +151,7 @@ def test_status_with_state(runner: CliRunner, tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "ship it" in result.output
     assert "t1" in result.output
-    assert "completed" in result.output
+    assert "✅" in result.output
     assert "do the thing" in result.output
 
 
@@ -498,7 +498,8 @@ def test_summary_prints_files_changed_when_present(
     output = runner.invoke(main, ["start", "build a thing"]).output
 
     assert "Files changed:" in output
-    assert "furrow/core/orchestrator.py, furrow/config.py" in output
+    assert "furrow/core/orchestrator.py" in output
+    assert "furrow/config.py" in output
 
 
 def test_summary_omits_files_changed_when_empty(
