@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from typing import Any
 
 import anthropic
@@ -598,6 +599,25 @@ def test_is_retryable_no_status_at_all():
 def test_is_retryable_status_code_path_still_works():
     assert _is_retryable(_FakeStatusError(429)) is True
     assert _is_retryable(_FakeStatusError(400)) is False
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="ExceptionGroup requires Python 3.11+")
+def test_is_retryable_exception_group_with_retryable_child():
+    group = ExceptionGroup("boom", [httpx.ConnectTimeout("...")])  # noqa: F821
+    assert _is_retryable(group) is True
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="ExceptionGroup requires Python 3.11+")
+def test_is_retryable_exception_group_all_non_retryable():
+    group = ExceptionGroup("boom", [ValueError("a"), ValueError("b")])  # noqa: F821
+    assert _is_retryable(group) is False
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="ExceptionGroup requires Python 3.11+")
+def test_is_retryable_nested_exception_group():
+    inner = ExceptionGroup("inner", [OSError("network down")])  # noqa: F821
+    outer = ExceptionGroup("outer", [ValueError("x"), inner])  # noqa: F821
+    assert _is_retryable(outer) is True
 
 
 async def test_complete_openai_empty_choices_raises_valueerror():

@@ -196,7 +196,7 @@ class TesterAgent:
         else:  # pragma: no cover - non-POSIX fallback
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
 
     async def detect_command(self) -> list[str] | None:

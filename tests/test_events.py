@@ -110,6 +110,29 @@ def test_newest_event_survives_overfill() -> None:
     assert all(drained_event is not events[0] for drained_event in drained)
 
 
+def test_full_queue_drops_oldest_without_raising() -> None:
+    """A full bounded queue must not raise; the oldest event is dropped."""
+    bus = EventBus()
+    queue = bus.subscribe()
+    oldest = Event(type=EventType.LOG, message="oldest")
+    for i in range(MAX_QUEUE_SIZE - 1):
+        bus.emit(Event(type=EventType.LOG, message=str(i)))
+    bus.emit(Event(type=EventType.LOG, message="second_oldest"))  # queue now full
+    assert queue.qsize() == MAX_QUEUE_SIZE
+
+    newest = Event(type=EventType.LOG, message="newest")
+    # This put hits QueueFull internally; it must be handled, not raised.
+    bus.emit(newest)
+
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    drained: list[Event] = []
+    while not queue.empty():
+        drained.append(queue.get_nowait())
+    assert drained[-1] is newest
+    assert oldest not in drained
+    assert bus.dropped_for(queue) == 1
+
+
 def test_dropped_count_is_zero_in_normal_case_and_counts_overflow_drops() -> None:
     bus = EventBus()
     queue = bus.subscribe()

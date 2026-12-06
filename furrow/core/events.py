@@ -87,7 +87,7 @@ class EventBus:
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
         """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        with contextlib.suppress(asyncio.QueueFull):
             queue.put_nowait(event)
             return
         # The subscriber is not draining: drop the oldest queued event so that

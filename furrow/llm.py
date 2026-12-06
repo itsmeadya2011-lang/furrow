@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import os
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,13 @@ except ImportError:  # pragma: no cover - tenacity is a declared dependency
     _TENACITY_AVAILABLE = False
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+#: Exception-group types available on Python 3.11+ (empty on 3.10). ``mypy``
+#: targets 3.10, so the 3.11-only branch is treated as unreachable there.
+if sys.version_info >= (3, 11):
+    _EXCEPTION_GROUP_TYPES: tuple[type[BaseException], ...] = (BaseExceptionGroup,)  # noqa: F821
+else:  # pragma: no cover - Python < 3.11
+    _EXCEPTION_GROUP_TYPES = ()
 
 #: Directories that never hold first-party source and would only flood a
 #: listing: version-control internals, caches, virtualenvs, dependency
@@ -81,6 +89,11 @@ class LLMResponse:
 
 def _is_retryable(exc: BaseException) -> bool:
     """Return True if *exc* is a transient provider error worth retrying."""
+    # Python 3.11+ groups exceptions (e.g. from asyncio.TaskGroup). Retry when
+    # any nested exception is itself retryable.
+    if _EXCEPTION_GROUP_TYPES and isinstance(exc, _EXCEPTION_GROUP_TYPES):
+        nested = getattr(exc, "exceptions", ())
+        return any(_is_retryable(inner) for inner in nested)
     if isinstance(exc, asyncio.TimeoutError):
         return True
     if isinstance(exc, ConnectionError):

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -634,3 +636,37 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group kill path")
+def test_kill_process_tree_suppresses_expected_cleanup_errors():
+    """_kill_process_tree swallows ProcessLookupError/OSError from proc.wait()."""
+
+    class FakeProc:
+        pid = 4242
+
+        def kill(self):
+            return None
+
+        async def wait(self):
+            raise ProcessLookupError("already gone")
+
+    # Must not raise even though wait() reports the expected cleanup error.
+    run(TesterAgent._kill_process_tree(FakeProc()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group kill path")
+def test_kill_process_tree_propagates_unexpected_errors():
+    """Unexpected errors from proc.wait() are no longer swallowed."""
+
+    class FakeProc:
+        pid = 4242
+
+        def kill(self):
+            return None
+
+        async def wait(self):
+            raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        run(TesterAgent._kill_process_tree(FakeProc()))
