@@ -16,6 +16,7 @@ from typing import Any
 
 import click
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -30,6 +31,8 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    max_parallel_tasks: int | None = None,
+    test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -43,6 +46,10 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_parallel_tasks is not None:
+        updates["max_parallel_tasks"] = max_parallel_tasks
+    if test_command is not None:
+        updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -170,6 +177,17 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--test-command",
+    default=None,
+    help="Override the auto-detected test command (shell string).",
+)
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum concurrent worker tasks per wave.",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -180,6 +198,8 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    test_command: str | None,
+    max_parallel_tasks: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -189,7 +209,13 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_parallel_tasks=max_parallel_tasks,
+        test_command=test_command,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -237,9 +263,30 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum concurrent worker tasks per wave.",
+)
+@click.option(
+    "--test-command",
+    default=None,
+    help="Override the auto-detected test command (shell string).",
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_parallel_tasks: int | None,
+    test_command: str | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_parallel_tasks=max_parallel_tasks,
+        test_command=test_command,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
@@ -267,6 +314,12 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+def version() -> None:
+    """Print the Furrow version."""
+    click.echo(f"furrow {__version__}")
 
 
 if __name__ == "__main__":

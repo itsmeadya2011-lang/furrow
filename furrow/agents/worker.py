@@ -721,6 +721,12 @@ class WorkerAgent:
         parts.append(f"Task: {self.task.description}")
         parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
         parts.append(f"Workspace: {self.workspace}")
+        if getattr(self.task, "attempts", 0) > 1:
+            parts.append(f"Attempt: {self.task.attempts}")
+        if self.task.error:
+            parts.append(f"Previous error: {self.task.error}")
+        if self.task.result:
+            parts.append(f"Previous result: {self.task.result}")
         return "\n".join(parts)
 
     async def _execute_tool(self, tc: ToolCall) -> str:
