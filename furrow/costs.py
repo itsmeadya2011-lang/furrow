@@ -180,18 +180,16 @@ def price_for_model(
     try:
         if not isinstance(model, str) or not model.strip():
             return None
-        if pricing:
-            table = _merged_pricing(pricing)
-        else:
-            table = DEFAULT_PRICING
+        table = _merged_pricing(pricing) if pricing else DEFAULT_PRICING
         exact_candidates = _candidates(model)
         for candidate in exact_candidates:
             if candidate in table:
                 return table[candidate]
-        if pricing:
-            normalized = {_normalize(key): value for key, value in table.items()}
-        else:
-            normalized = _NORMALIZED_DEFAULT
+        normalized = (
+            {_normalize(key): value for key, value in table.items()}
+            if pricing
+            else _NORMALIZED_DEFAULT
+        )
         normalized_candidates = [_normalize(candidate) for candidate in exact_candidates]
         for candidate in normalized_candidates:
             if candidate in normalized:
