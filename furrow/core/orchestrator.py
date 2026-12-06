@@ -598,6 +598,9 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
+                if t.status == "blocked":
+                    # Blocked by a dependency cycle or by a failed dependency: never execute.
+                    continue
                 if t.status == "failed":
                     # The retry budget was exhausted in an earlier cycle and the
                     # plan kept the task unchanged: it stays failed and is not
