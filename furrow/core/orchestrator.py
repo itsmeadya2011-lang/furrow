@@ -362,9 +362,18 @@ class Orchestrator:
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
+                        # New work: clear the previous result and error since
+                        # they belong to the old description/files, not the
+                        # re-planned task.
+                        old.result = None
+                        old.error = None
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
+                        # Retrying: clear the previous result/error since they
+                        # belong to the failed attempt, not the new one.
+                        old.result = None
+                        old.error = None
                     else:
                         pt.status = "failed"
                 elif old.status == "blocked":

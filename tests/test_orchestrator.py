@@ -755,6 +755,59 @@ async def test_merge_plan_adopts_result_and_error_from_planned_task(tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_merge_plan_clears_result_error_on_replanned_completed(tmp_path, monkeypatch):
+    """A completed task re-planned with a different description counts as new
+    work: its stale result and error must be cleared."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "completed"
+    task.result = "did the thing"
+    task.error = None
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description="different description",
+                         dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].result is None
+    assert plan.tasks[0].error is None
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_clears_result_error_on_retried_failed(tmp_path, monkeypatch):
+    """A failed task with attempts left is retried: its stale result and
+    error must be cleared before the new attempt."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 1
+    task.result = "some summary"
+    task.error = "boom"
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description,
+                         dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].result is None
+    assert plan.tasks[0].error is None
+
+
+@pytest.mark.asyncio
 async def test_resume_restores_no_progress_and_prev_sig(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
