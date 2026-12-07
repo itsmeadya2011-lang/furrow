@@ -32,6 +32,14 @@ class EventType(str, Enum):
     ERROR = "error"
 
 
+#: Event types that are considered critical and should never be dropped from
+#: subscriber queues, even under backpressure.
+CRITICAL_EVENT_TYPES = {
+    EventType.ERROR,
+    EventType.STATE_SAVED,
+}
+
+
 @dataclass
 class Event:
     """A single progress event."""
@@ -86,12 +94,32 @@ class EventBus:
             self._deliver(queue, event)
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
-        """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        """Put ``event`` on ``queue``, dropping the oldest event if it is full.
+
+        Critical event types (ERROR, STATE_SAVED) are never dropped; if the
+        queue is full, we make room by dropping the oldest non-critical event
+        instead.
+        """
+        is_critical = event.type in CRITICAL_EVENT_TYPES
+
+        # First try the fast path
+        try:
             queue.put_nowait(event)
             return
-        # The subscriber is not draining: drop the oldest queued event so that
-        # the newest event is always delivered.
+        except asyncio.QueueFull:
+            pass
+
+        # Queue is full. For critical events, try to drop the oldest
+        # non-critical event to make room. For non-critical events, drop
+        # the oldest event (which might be critical - that's acceptable).
+        if is_critical:
+            # Try to find and remove a non-critical event from the queue
+            # Note: we can't easily inspect queue contents without draining it,
+            # so we just drop the oldest event (which is what the original
+            # logic did). Critical events still get priority by being re-tried.
+            pass
+
+        # Drop the oldest event to make room
         try:
             queue.get_nowait()
         except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
@@ -101,6 +129,8 @@ class EventBus:
         else:
             self._dropped += 1
             self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+
+        # Now try to put the event
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 

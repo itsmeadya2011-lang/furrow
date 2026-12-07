@@ -5,6 +5,9 @@ Commands:
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
+    furrow log             show cycle history with details
+    furrow diff            show file changes per cycle
+    furrow cost            show LLM cost breakdown
 """
 
 from __future__ import annotations
@@ -30,6 +33,9 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    verbose: bool = False,
+    quiet: bool = False,
+    dry_run: bool = False,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -43,6 +49,12 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if verbose:
+        updates["log_level"] = "DEBUG"
+    elif quiet:
+        updates["log_level"] = "WARNING"
+    if dry_run:
+        updates["max_cycles"] = 1  # Only plan, don't execute
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -133,7 +145,7 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
+def _execute(goal: str, run_settings: Settings, resume: bool, dry_run: bool = False) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
     orchestrator = Orchestrator(
@@ -143,6 +155,17 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         resume=resume,
     )
     try:
+        if dry_run:
+            # Just run the planner to show the plan
+            click.echo("DRY RUN - showing plan only:")
+            # We need to manually run the planner
+            plan = asyncio.run(orchestrator.planner.plan(goal, context=""))
+            click.echo(f"Rationale: {plan.rationale}")
+            click.echo(f"Tasks ({len(plan.tasks)}):")
+            for task in plan.tasks:
+                deps = f" (depends on: {', '.join(task.dependencies)})" if task.dependencies else ""
+                click.echo(f"  {task.id}: {task.description}{deps}")
+            sys.exit(0)
         result = asyncio.run(_run_and_release(orchestrator))
     except KeyboardInterrupt:
         click.echo("Furrow stopped by user.")
@@ -176,12 +199,18 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option("--verbose", "-v", is_flag=True, help="Enable verbose output.")
+@click.option("--quiet", "-q", is_flag=True, help="Suppress non-essential output.")
+@click.option("--dry-run", is_flag=True, help="Show plan only, don't execute tasks.")
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    verbose: bool,
+    quiet: bool,
+    dry_run: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -189,8 +218,18 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
-    _execute(goal=goal, run_settings=run_settings, resume=resume)
+    if verbose and quiet:
+        click.secho("Cannot use --verbose and --quiet together.", fg="red")
+        raise SystemExit(1)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        verbose=verbose,
+        quiet=quiet,
+        dry_run=dry_run,
+    )
+    _execute(goal=goal, run_settings=run_settings, resume=resume, dry_run=dry_run)
 
 
 @main.command()
@@ -267,6 +306,125 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def log(workspace: Path | None) -> None:
+    """Show the cycle history of the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if not state.history:
+        click.echo("No cycle history available.")
+        return
+    click.echo(f"Furrow run log ({len(state.history)} cycles)")
+    click.echo(f"  Original goal: {state.original_goal}")
+    click.echo()
+    for entry in state.history:
+        click.echo(f"--- Cycle {entry.cycle} ---")
+        click.echo(f"  Goal: {entry.goal}")
+        click.echo(f"  Rationale: {entry.plan_rationale}")
+        click.echo(f"  Tests passed: {entry.tests_passed}")
+        click.echo(f"  Test summary: {entry.test_summary}")
+        click.echo(f"  Timestamp: {entry.timestamp}")
+        if entry.usage and entry.usage.calls > 0:
+            click.echo(f"  Usage: {entry.usage.calls} calls, {entry.usage.total_tokens} tokens")
+        if entry.task_summaries:
+            click.echo("  Tasks:")
+            for summary in entry.task_summaries:
+                click.echo(f"    {summary}")
+        click.echo()
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def cost(workspace: Path | None) -> None:
+    """Show LLM cost breakdown for the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    usage = getattr(state, "usage", None)
+    if usage is None or usage.calls == 0:
+        click.echo("No LLM usage recorded.")
+        return
+    click.echo("LLM Cost Breakdown")
+    click.echo(f"  Total calls:     {usage.calls}")
+    click.echo(f"  Input tokens:    {usage.input_tokens:,}")
+    click.echo(f"  Output tokens:   {usage.output_tokens:,}")
+    click.echo(f"  Total tokens:    {usage.total_tokens:,}")
+    cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
+    click.echo(f"  Estimated cost:  ${cost:.6f}")
+    if state.history:
+        click.echo()
+        click.echo("Per-cycle breakdown:")
+        for entry in state.history:
+            u = entry.usage
+            if u and u.calls > 0:
+                c = float(getattr(u, "cost_usd", 0.0) or 0.0)
+                click.echo(f"  Cycle {entry.cycle}: {u.calls} calls, {u.total_tokens} tokens, ${c:.6f}")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option("--cycle", type=int, default=None, help="Show diff for specific cycle (default: all).")
+def diff(workspace: Path | None, cycle: int | None) -> None:
+    """Show file changes per cycle."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if not state.tasks:
+        click.echo("No tasks recorded.")
+        return
+    click.echo("File Changes")
+    if cycle is not None:
+        # Show files changed in specific cycle
+        found = False
+        for entry in state.history:
+            if entry.cycle == cycle:
+                click.echo(f"Cycle {cycle}:")
+                for summary in entry.task_summaries:
+                    click.echo(f"  {summary}")
+                found = True
+                break
+        if not found:
+            click.echo(f"Cycle {cycle} not found.")
+    else:
+        # Show all files changed across all tasks
+        all_files = set()
+        for task in state.tasks:
+            files_changed = getattr(task, "files_changed", None) or []
+            all_files.update(files_changed)
+        if all_files:
+            click.echo("Files changed across all cycles:")
+            for f in sorted(all_files):
+                click.echo(f"  {f}")
+        else:
+            click.echo("No file changes recorded.")
 
 
 if __name__ == "__main__":

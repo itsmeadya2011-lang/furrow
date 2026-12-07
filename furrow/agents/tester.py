@@ -13,6 +13,7 @@ from typing import Any
 
 from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
+from furrow.agents.worker import is_command_denied
 from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
@@ -379,6 +380,18 @@ class TesterAgent:
                     skipped=True,
                     summary="No test runner detected for this project (tests skipped).",
                     failures=[],
+                )
+
+            # Security check: validate the test command against the policy
+            # (same check used by the worker). This prevents malicious commands
+            # from test_command override, package.json scripts, or Makefile targets.
+            cmd_str = " ".join(cmd)
+            if is_command_denied(cmd_str, self.workspace):
+                return TestResult(
+                    passed=False,
+                    skipped=False,
+                    summary=f"Test command denied by security policy: {cmd_str}",
+                    failures=[f"test command denied: {cmd_str}"],
                 )
 
             # The test-suite timeout is a separate concern from the LLM request

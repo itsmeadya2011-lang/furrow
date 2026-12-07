@@ -640,12 +640,14 @@ class WorkerAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
         goal: str = "",
+        test_failures: str = "",
     ) -> None:
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
+        self.test_failures = test_failures
         self.files_changed: set[str] = set()
 
     async def run(self) -> WorkerResult:
@@ -718,6 +720,10 @@ class WorkerAgent:
         parts = []
         if self.goal:
             parts.append(f"Overall goal: {self.goal}")
+        if self.test_failures:
+            parts.append("=== TEST FAILURES FROM PREVIOUS CYCLE ===")
+            parts.append(self.test_failures)
+            parts.append("=== END TEST FAILURES ===")
         parts.append(f"Task: {self.task.description}")
         parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
         parts.append(f"Workspace: {self.workspace}")
@@ -912,10 +918,6 @@ class WorkerAgent:
         # the workspace.
         if is_command_denied(command, self.workspace):
             return "error: command denied"
-        try:
-            shlex.split(command)
-        except ValueError:
-            return "error: could not parse command"
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
         # On POSIX the command runs in its own session/process group so that a
         # timeout can kill the whole tree (children and grandchildren included)
@@ -924,27 +926,14 @@ class WorkerAgent:
         new_session = os.name == "posix"
         spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
         try:
-            if os.name == "posix":
-                proc = await asyncio.create_subprocess_exec(
-                    "/bin/sh", "-c", command,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            else:
-                parts = shlex.split(command)
-                if not parts:
-                    return "error: empty command"
-                proc = await asyncio.create_subprocess_exec(
-                    *parts,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
+            proc = await asyncio.create_subprocess_shell(
+                command,
+                cwd=str(self.workspace),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
         try:

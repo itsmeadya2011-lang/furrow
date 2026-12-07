@@ -1096,7 +1096,7 @@ async def test_end_turn_response_still_success(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_create_subprocess_exec_passes_stdin_devnull(tmp_path, monkeypatch):
+async def test_create_subprocess_shell_passes_stdin_devnull(tmp_path, monkeypatch):
     from furrow.config import TaskModel
 
     captured = {}
@@ -1109,11 +1109,11 @@ async def test_create_subprocess_exec_passes_stdin_devnull(tmp_path, monkeypatch
         async def communicate(self):
             return (b"", b"")
 
-    async def fake_create_subprocess_exec(*args, **kwargs):
+    async def fake_create_subprocess_shell(*args, **kwargs):
         proc = FakeProc(**kwargs)
         return proc
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", fake_create_subprocess_shell)
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="cmd")

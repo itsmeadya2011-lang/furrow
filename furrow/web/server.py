@@ -7,6 +7,9 @@ orchestrator event to the browser:
     GET  /api/state  persisted run state
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
+    POST /api/stop   stop the current run
+    GET  /health     health check endpoint
+    GET  /ready      readiness check endpoint
     WS   /ws         run a goal and stream its events
 """
 
@@ -15,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import signal
 from typing import Any
 
 import uvicorn
@@ -31,6 +35,9 @@ from furrow.llm import release_client
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Furrow")
+
+# Track shutdown state for graceful shutdown
+_shutting_down = False
 
 POLL_INTERVAL = 0.05
 
@@ -598,6 +605,23 @@ async def index() -> HTMLResponse:
     return HTMLResponse(content=INDEX_HTML)
 
 
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    """Health check endpoint - returns 200 if server is running."""
+    return {"status": "healthy", "shutting_down": _shutting_down}
+
+
+@app.get("/ready")
+async def ready() -> dict[str, Any]:
+    """Readiness check endpoint - returns 200 if server can accept requests."""
+    if _shutting_down:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not ready", "reason": "shutting down"}
+        )
+    return {"status": "ready"}
+
+
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
     """The persisted run state, if there is one."""
@@ -779,4 +803,25 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Furrow web server."""
-    uvicorn.run(app, host=host, port=port)
+    # Install signal handlers for graceful shutdown
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def _signal_handler() -> None:
+        global _shutting_down
+        _shutting_down = True
+        logger.info("Shutdown signal received, stopping server...")
+        # Cancel all running tasks
+        for task in _TASKS:
+            if not task.done():
+                task.cancel()
+
+    if hasattr(signal, "SIGTERM"):
+        loop.add_signal_handler(signal.SIGTERM, _signal_handler)
+    if hasattr(signal, "SIGINT"):
+        loop.add_signal_handler(signal.SIGINT, _signal_handler)
+
+    try:
+        uvicorn.run(app, host=host, port=port, loop="asyncio")
+    finally:
+        loop.close()

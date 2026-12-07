@@ -14,7 +14,7 @@ from furrow.core.state import StateStore
 
 
 class FakeWorker:
-    def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+    def __init__(self, task, client=None, settings=None, workspace=None, goal="", test_failures=""):
         self.task = task
         self._order = None
 
@@ -574,7 +574,7 @@ async def test_task_retries_union_files_changed(tmp_path, monkeypatch):
     class RetryWorker:
         calls = 0
 
-        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="", test_failures=""):
             self.task = task
 
         async def run(self):

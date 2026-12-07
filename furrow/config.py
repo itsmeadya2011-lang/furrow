@@ -128,6 +128,8 @@ class Settings(BaseSettings):
     request_timeout: float = Field(default=120.0, gt=0)
     command_timeout: float = Field(default=300.0, gt=0)
     test_timeout: float = Field(default=600.0, gt=0)
+    cycle_timeout: float = Field(default=1800.0, gt=0)
+    task_timeout: float = Field(default=600.0, gt=0)
     max_tokens: int = Field(default=4096, ge=1)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None

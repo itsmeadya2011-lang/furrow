@@ -171,6 +171,8 @@ class Orchestrator:
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
+        cycle_timeout = float(getattr(self.settings, "cycle_timeout", 1800.0) or 1800.0)
+
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
@@ -179,9 +181,18 @@ class Orchestrator:
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
-                plan = await self.planner.plan(self.goal, context=self._context())
+                plan = await asyncio.wait_for(
+                    self.planner.plan(self.goal, context=self._context()),
+                    timeout=cycle_timeout,
+                )
             except asyncio.CancelledError:
                 raise
+            except asyncio.TimeoutError:
+                self.event_bus.emit(Event(type=EventType.ERROR, message=f"cycle timed out after {cycle_timeout}s"))
+                self._stopped_reason = f"cycle timed out after {cycle_timeout}s"
+                self.cycles -= 1
+                self._accumulate_usage()
+                break
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
@@ -201,9 +212,15 @@ class Orchestrator:
                 break
             self._merge_plan(plan)
             try:
-                await self._execute(plan)
+                await asyncio.wait_for(self._execute(plan), timeout=cycle_timeout)
             except asyncio.CancelledError:
                 raise
+            except asyncio.TimeoutError:
+                self.event_bus.emit(Event(type=EventType.ERROR, message=f"cycle execution timed out after {cycle_timeout}s"))
+                self._stopped_reason = f"cycle timed out after {cycle_timeout}s"
+                self.cycles -= 1
+                self._accumulate_usage()
+                break
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
@@ -408,14 +425,21 @@ class Orchestrator:
         waves = self._plan_waves(plan.tasks)
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
+        task_timeout = float(getattr(self.settings, "task_timeout", 600.0) or 600.0)
         workers: dict[str, WorkerAgent] = {}
 
         def worker_for(task: TaskModel) -> WorkerAgent:
             """Return the worker for *task*, creating it once so retries reuse it."""
             worker = workers.get(task.id)
             if worker is None:
-                worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                worker = WorkerAgent(
+                    task=task,
+                    client=self.client,
+                    settings=self.settings,
+                    workspace=self.settings.workspace,
+                    goal=self.original_goal,
+                    test_failures=self._feedback,
+                )
                 workers[task.id] = worker
             return worker
 
@@ -429,9 +453,44 @@ class Orchestrator:
                 task.started_at = datetime.now(timezone.utc).isoformat()
                 self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
                 try:
-                    result = await worker_for(task).run()
+                    result = await asyncio.wait_for(worker_for(task).run(), timeout=task_timeout)
                 except asyncio.CancelledError:
                     raise  # cancellation is not a task failure
+                except asyncio.TimeoutError:
+                    task.attempts += 1
+                    task.error = f"Task timed out after {task_timeout}s"
+                    task.finished_at = datetime.now(timezone.utc).isoformat()
+                    task.status = "pending" if task.attempts <= max_retries else "failed"
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.ERROR,
+                            message=f"task {task.id} timed out: {task.error}",
+                            data={"task": task.id, "error": task.error,
+                                  "attempts": task.attempts},
+                        )
+                    )
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.TASK_FINISHED,
+                            data={
+                                "task": task.id,
+                                "success": False,
+                                "summary": str(task.error or ""),
+                            },
+                        )
+                    )
+                    task_id = self._escape(task.id)
+                    detail = self._escape(self._one_line(task.error))
+                    if task.status == "pending":
+                        self._say(f"[yellow]Task {task_id} timed out: {detail} - retrying[/yellow]")
+                        self.event_bus.emit(
+                            Event(type=EventType.LOG,
+                                 message=f"task {task.id} timed out, retrying "
+                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                        )
+                    else:
+                        self._say(f"[red]Task {task_id} timed out: {detail}[/red]")
+                    return
                 except Exception as exc:
                     # A raised exception is handled exactly like a worker that
                     # returned success=False: it consumes one attempt and follows
