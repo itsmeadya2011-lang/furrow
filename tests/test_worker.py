@@ -1534,3 +1534,32 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_search_skips_ignored_and_vendored_directories(tmp_path):
+    """The search tool must not descend into vendored/generated directories."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "node_modules").mkdir()
+    (ws / "node_modules" / "hidden.js").write_text("SECRET_TOKEN_HERE\n")
+    (ws / ".venv").mkdir()
+    (ws / ".venv" / "hidden.py").write_text("SECRET_TOKEN_HERE\n")
+    (ws / ".git").mkdir()
+    (ws / ".git" / "hidden").write_text("SECRET_TOKEN_HERE\n")
+    (ws / "__pycache__").mkdir()
+    (ws / "__pycache__" / "hidden.pyc").write_text("SECRET_TOKEN_HERE\n")
+    (ws / "visible.py").write_text("visible_match\n")
+
+    settings = make_settings(ws)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+
+    out = await agent._search("SECRET_TOKEN_HERE", ".")
+    assert "SECRET_TOKEN_HERE" not in out
+    assert "visible_match" in out
+    assert "visible.py" in out

@@ -168,7 +168,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let lastPayload = null;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
-  let statusTimer = null;
   let clientStarted = false;
 
   function append(line) {
@@ -447,7 +446,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
-  statusTimer = setInterval(loadStatus, 5000);
+  // The client does not poll on a timer: status is refreshed by status fetches
+  // triggered by websocket events (task started, task finished, done) plus a
+  // single fetch on page load.
 </script>
 </body>
 </html>
