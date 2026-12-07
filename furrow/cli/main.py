@@ -4,6 +4,7 @@ Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
+    furrow stop            stop a run running in the web server
     furrow web             serve the web UI
 """
 
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+import httpx
 
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
@@ -247,6 +249,28 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True)
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", help="Host of the running web server.")
+@click.option("--port", type=int, default=8000, help="Port of the running web server.")
+def stop(host: str, port: int) -> None:
+    """Stop a run running in the Furrow web server."""
+    url = f"http://{host}:{port}/api/stop"
+    try:
+        response = httpx.post(url, timeout=5.0)
+    except httpx.RequestError as exc:
+        click.secho(f"Furrow failed: could not reach web server at {url}: {exc}", fg="red")
+        sys.exit(1)
+    if response.status_code == 200:
+        data = response.json()
+        if data.get("stopped"):
+            click.echo("Furrow run stopped.")
+        else:
+            click.echo("No furrow run in progress.")
+    else:
+        click.secho(f"Furrow failed: server returned {response.status_code}", fg="red")
+        sys.exit(1)
 
 
 @main.command()

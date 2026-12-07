@@ -737,11 +737,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             }
         )
         while True:
-            if run_task.done() and queue.empty():
-                break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
+                if run_task.done() and queue.empty():
+                    break
                 continue
             await websocket.send_json(event.to_dict())
         if run_task is None:  # pragma: no cover - defensive
