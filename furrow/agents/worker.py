@@ -651,8 +651,21 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            # Cancellation should propagate; it's not a task failure.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            # Log unexpected exceptions for debugging while still returning a
+            # WorkerResult so the orchestrator can handle it as a task failure.
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.exception("Worker task %s raised an unexpected exception", self.task.id)
+            return WorkerResult(
+                summary=f"Unexpected error: {exc}",
+                success=False,
+                error=f"{type(exc).__name__}: {exc}",
+                iterations=0,
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -934,11 +947,10 @@ class WorkerAgent:
                     **spawn_kwargs,
                 )
             else:
-                parts = shlex.split(command)
-                if not parts:
-                    return "error: empty command"
+                # On non-POSIX (Windows), use cmd.exe /c for shell features
+                # (pipes, redirections, etc.) to match POSIX behavior.
                 proc = await asyncio.create_subprocess_exec(
-                    *parts,
+                    "cmd.exe", "/c", command,
                     cwd=str(self.workspace),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,

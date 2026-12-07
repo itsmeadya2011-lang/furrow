@@ -109,9 +109,10 @@ class EventBus:
         self.emit(event)
 
     def clear(self) -> None:
-        """Drop every subscriber."""
+        """Drop every subscriber and reset drop counters."""
         self._subscribers.clear()
         self._dropped_by_queue.clear()
+        self._dropped = 0
 
     @property
     def subscriber_count(self) -> int:

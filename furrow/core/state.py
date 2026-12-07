@@ -33,6 +33,40 @@ STATE_VERSION = 1
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
 
 
+def _migrate_state(state: RunState) -> RunState:
+    """Migrate a RunState from an older version to the current version.
+    
+    This function applies incremental migrations from version to version until
+    the state reaches STATE_VERSION. Returns the migrated state.
+    """
+    if state.version >= STATE_VERSION:
+        return state
+    
+    # Apply migrations incrementally
+    while state.version < STATE_VERSION:
+        if state.version == 0:
+            # Migration from v0 to v1: add missing fields with defaults
+            # v0 didn't have no_progress, prev_sig, tests_run, last_passed, last_skipped, last_summary
+            if not hasattr(state, 'no_progress') or state.no_progress is None:
+                state.no_progress = 0
+            if not hasattr(state, 'prev_sig') or state.prev_sig is None:
+                state.prev_sig = ""
+            if not hasattr(state, 'tests_run') or state.tests_run is None:
+                state.tests_run = 0
+            if not hasattr(state, 'last_passed') or state.last_passed is None:
+                state.last_passed = None
+            if not hasattr(state, 'last_skipped') or state.last_skipped is None:
+                state.last_skipped = False
+            if not hasattr(state, 'last_summary') or state.last_summary is None:
+                state.last_summary = ""
+            state.version = 1
+        else:
+            # Unknown version - shouldn't happen if we're incrementing properly
+            break
+    
+    return state
+
+
 def utcnow() -> str:
     """ISO-8601 UTC timestamp string, e.g. 2026-10-20T12:30:04.395123+00:00"""
     return datetime.now(timezone.utc).isoformat()
@@ -137,13 +171,19 @@ class StateStore:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
         if state.version != STATE_VERSION:
-            logger.warning(
-                "Ignoring state file %s: version %s != expected %s",
-                self.path,
-                state.version,
-                STATE_VERSION,
-            )
-            return None
+            # Attempt to migrate older state versions
+            if state.version < STATE_VERSION:
+                logger.info("Migrating state file %s from version %s to %s", self.path, state.version, STATE_VERSION)
+                state = _migrate_state(state)
+                logger.info("State migration completed successfully")
+            else:
+                logger.warning(
+                    "Ignoring state file %s: version %s > expected %s (future version)",
+                    self.path,
+                    state.version,
+                    STATE_VERSION,
+                )
+                return None
         return state
 
     def save(self, state: RunState) -> None:
