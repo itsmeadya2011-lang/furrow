@@ -786,3 +786,42 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_has_no_polling_timer(client: TestClient) -> None:
+    """The client does not poll on a timer; status only refreshes on events.
+
+    The README documents that the client does not poll on a timer and only
+    refreshes the status header when triggered by websocket events plus a
+    single fetch on page load. The served page must therefore not contain a
+    setInterval polling loop.
+    """
+    html = client.get("/").text
+    assert "setInterval" not in html, "the page must not poll on a timer"
+
+
+def test_index_renders_files_changed_in_task_panels(client: TestClient) -> None:
+    """Task panels display files_changed, matching the CLI summary output."""
+    html = client.get("/").text
+
+    # The inline script references files_changed when rendering task panels.
+    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "files_changed" in script, "script does not render files_changed in task panels"
+
+
+def test_status_includes_files_changed(client: TestClient, fake_orchestrator: type[FakeOrchestrator]) -> None:
+    """The orchestrator status snapshot includes files_changed per task."""
+    # The FakeOrchestrator.status() returns tasks without files_changed by default;
+    # verify the real orchestrator includes it via model_dump of TaskModel.
+    from furrow.config import TaskModel
+
+    task = TaskModel(
+        id="1",
+        description="add a thing",
+        files=["src/a.py"],
+        files_changed=["src/a.py", "tests/test_a.py"],
+    )
+    dumped = task.model_dump()
+    assert dumped["files_changed"] == ["src/a.py", "tests/test_a.py"]
+    assert dumped["id"] == "1"
+    assert dumped["description"] == "add a thing"

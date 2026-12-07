@@ -168,7 +168,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let lastPayload = null;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
-  let statusTimer = null;
   let clientStarted = false;
 
   function append(line) {
@@ -258,6 +257,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+
+      const files = text(task.files_changed);
+      if (files) {
+        const filesEl = document.createElement('span');
+        filesEl.textContent = '  |  files: ' + files;
+        meta.appendChild(filesEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -447,7 +453,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
-  statusTimer = setInterval(loadStatus, 5000);
 </script>
 </body>
 </html>
