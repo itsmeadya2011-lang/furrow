@@ -461,6 +461,9 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee"})
 
+# Programs that write to destination path arguments (cp, mv, rsync, curl, wget, chown)
+_WRITE_DEST_PROGRAMS = frozenset({"cp", "mv", "rsync", "curl", "wget", "chown", "install"})
+
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
@@ -543,6 +546,54 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _writes_dest_outside_workspace(segment: str, workspace: Path) -> bool:
+    """Report whether a segment writes to a destination path outside the workspace.
+
+    This catches programs like cp, mv, rsync, curl, wget, chown, install that
+    take a destination path as an argument. We check the last non-option argument
+    as the likely destination.
+    """
+    parsed = _program_and_args(segment)
+    if parsed is None:
+        return False
+    name, args = parsed
+    if name not in _WRITE_DEST_PROGRAMS:
+        return False
+
+    # Find the last non-option argument (likely the destination)
+    dest_args = [a for a in args if not a.startswith("-")]
+    if not dest_args:
+        return False
+
+    # For cp/mv/install, the last argument is the destination
+    # For curl/wget with -o/--output, the next argument is the destination
+    # For rsync, the last argument is the destination
+    # For chown, we check all non-option args (recursive could apply to any)
+    if name in {"curl", "wget"}:
+        # Check for -o/--output flag
+        for i, arg in enumerate(args):
+            if arg in ("-o", "--output") and i + 1 < len(args):
+                target = args[i + 1].strip().strip("\"'")
+                if target and target not in _SPECIAL_WRITE_TARGETS:
+                    if "$" in target or "`" in target:
+                        return True
+                    if not _target_inside_workspace(target, workspace):
+                        return True
+        return False
+
+    # For other programs, check the last destination argument
+    target = dest_args[-1].strip().strip("\"'")
+    if not target:
+        return False
+    if target in _SPECIAL_WRITE_TARGETS:
+        return False
+    if "$" in target or "`" in target:
+        return True
+    if not _target_inside_workspace(target, workspace):
+        return True
+    return False
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
@@ -582,7 +633,12 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     # DENY a redirection or a file-writing argument that escapes the workspace
     if _redirects_outside_workspace(segment, workspace):
         return True
-    return bool(_writes_outside_workspace(segment, workspace))
+    if _writes_outside_workspace(segment, workspace):
+        return True
+    # DENY destination path arguments that escape the workspace (cp, mv, rsync, etc.)
+    if _writes_dest_outside_workspace(segment, workspace):
+        return True
+    return False
 
 
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:

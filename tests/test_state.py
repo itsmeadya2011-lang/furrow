@@ -313,3 +313,75 @@ def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.version == STATE_VERSION
+
+
+def test_concurrent_save_and_load(tmp_path: Path) -> None:
+    """Test that concurrent saves and loads don't corrupt the state file."""
+    import threading
+    import time
+
+    store = StateStore(tmp_path / "s.json")
+    errors = []
+    results = []
+
+    def writer():
+        try:
+            for i in range(50):
+                state = RunState(goal=f"goal-{i}", cycles=i)
+                store.save(state)
+                time.sleep(0.001)
+        except Exception as e:
+            errors.append(("writer", e))
+
+    def reader():
+        try:
+            for _ in range(50):
+                loaded = store.load()
+                if loaded is not None:
+                    results.append(loaded.goal)
+                time.sleep(0.001)
+        except Exception as e:
+            errors.append(("reader", e))
+
+    threads = [
+        threading.Thread(target=writer),
+        threading.Thread(target=reader),
+        threading.Thread(target=reader),
+    ]
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Concurrent access caused errors: {errors}"
+    # The file should still be valid
+    final = store.load()
+    assert final is not None
+    assert final.goal.startswith("goal-")
+
+
+def test_load_raw_returns_dict(tmp_path: Path) -> None:
+    """Test load_raw returns raw dict without validation."""
+    store = StateStore(tmp_path / "s.json")
+    store.save(RunState(goal="test", cycles=5))
+
+    raw = store.load_raw()
+    assert raw is not None
+    assert raw["goal"] == "test"
+    assert raw["cycles"] == 5
+    assert raw["version"] == STATE_VERSION
+
+
+def test_load_raw_returns_none_for_missing_file(tmp_path: Path) -> None:
+    """Test load_raw returns None for missing file."""
+    store = StateStore(tmp_path / "nonexistent.json")
+    assert store.load_raw() is None
+
+
+def test_load_raw_returns_none_for_corrupt_file(tmp_path: Path) -> None:
+    """Test load_raw returns None for corrupt file."""
+    path = tmp_path / "s.json"
+    path.write_text("not json", encoding="utf-8")
+    store = StateStore(path)
+    assert store.load_raw() is None

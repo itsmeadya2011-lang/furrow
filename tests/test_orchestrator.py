@@ -864,7 +864,7 @@ async def test_failed_task_with_an_exhausted_budget_stays_failed(tmp_path, monke
     t2o = next(t for t in orch2.tasks if t.id == "2")
     assert t2o.status == "blocked"
     # blocked task's worker is never invoked in next cycle
-    assert "2" not in calls or calls.count("2") == 0  # it was never run
+    assert "2" not in calls  # it was never run
 
 
 @pytest.mark.asyncio

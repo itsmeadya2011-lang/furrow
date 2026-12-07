@@ -11,6 +11,7 @@ Design notes:
     A partially written state file can therefore never be observed.
   * Reading is forgiving: a missing or corrupt state file yields ``None``
     instead of raising, so a run can always start fresh.
+  * State migration: when loading an older version, attempt to migrate forward.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
 
@@ -75,6 +76,31 @@ def state_path_for(
 ) -> Path:
     """Absolute-ish path of the state file for a workspace: workspace / relative."""
     return Path(workspace) / Path(relative)
+
+
+def _migrate_state(data: dict) -> dict:
+    """Migrate state data from older versions to current version."""
+    version = data.get("version", 0)
+
+    if version >= STATE_VERSION:
+        return data
+
+    # Migration from version 1 to 2: add default values for new fields
+    if version == 1:
+        logger.info("Migrating state from version 1 to %s", STATE_VERSION)
+        # Ensure new fields have defaults
+        data.setdefault("no_progress", 0)
+        data.setdefault("prev_sig", "")
+        data.setdefault("tests_run", 0)
+        data.setdefault("last_passed", None)
+        data.setdefault("last_skipped", False)
+        data.setdefault("last_summary", "")
+        data["version"] = STATE_VERSION
+        return data
+
+    # For any version we don't know how to migrate, return as-is
+    # The load() method will handle version mismatch
+    return data
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -132,8 +158,11 @@ class StateStore:
             logger.warning("Could not read state file %s: %s", self.path, exc)
             return None
         try:
-            state = RunState.model_validate_json(raw)
-        except (ValidationError, ValueError, RecursionError) as exc:
+            data = json.loads(raw)
+            # Migrate if needed
+            data = _migrate_state(data)
+            state = RunState.model_validate(data)
+        except (ValidationError, ValueError, RecursionError, json.JSONDecodeError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
         if state.version != STATE_VERSION:
@@ -192,3 +221,14 @@ class StateStore:
             pass
         except OSError as exc:  # pragma: no cover - best effort cleanup
             logger.warning("Could not remove state file %s: %s", self.path, exc)
+
+    def load_raw(self) -> dict | None:
+        """Load raw JSON without validation, for debugging/inspection."""
+        if not self.path.is_file():
+            return None
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            return json.loads(raw)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            logger.warning("Could not read raw state file %s: %s", self.path, exc)
+            return None

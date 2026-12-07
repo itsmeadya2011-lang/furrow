@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any
 
 import uvicorn
@@ -32,7 +33,11 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Furrow")
 
+# Configuration
 POLL_INTERVAL = 0.05
+WEBSOCKET_PING_INTERVAL = 30.0  # seconds
+WEBSOCKET_PING_TIMEOUT = 10.0   # seconds
+MAX_CONCURRENT_WEBSOCKETS = 10
 
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
@@ -48,6 +53,9 @@ _CURRENT: dict[str, Any] = dict(DEFAULT_CURRENT)
 # Strong references to background tasks so they are never garbage collected
 # while they are still pending.
 _TASKS: set[asyncio.Task[RunResult]] = set()
+
+# Active websocket connections for monitoring
+_ACTIVE_WEBSOCKETS: dict[str, dict] = {}
 
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -685,11 +693,40 @@ async def api_stop() -> JSONResponse:
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Run a goal and stream every event it emits to the client."""
+    # Check connection limit
+    if len(_ACTIVE_WEBSOCKETS) >= MAX_CONCURRENT_WEBSOCKETS:
+        await websocket.close(code=1013, reason="Too many connections")
+        return
+
     await websocket.accept()
+    connection_id = f"{websocket.client.host}:{websocket.client.port}_{time.time()}"
+    _ACTIVE_WEBSOCKETS[connection_id] = {
+        "connected_at": time.time(),
+        "last_ping": time.time(),
+    }
+
     bus = EventBus()
     queue = bus.subscribe()
     run_task: asyncio.Task[RunResult] | None = None
+    ping_task: asyncio.Task | None = None
+
+    async def send_ping() -> None:
+        """Send periodic pings to keep connection alive."""
+        try:
+            while True:
+                await asyncio.sleep(WEBSOCKET_PING_INTERVAL)
+                try:
+                    await websocket.send_json({"type": "ping", "timestamp": time.time()})
+                    _ACTIVE_WEBSOCKETS[connection_id]["last_ping"] = time.time()
+                except (RuntimeError, WebSocketDisconnect):
+                    break
+        except asyncio.CancelledError:
+            pass
+
     try:
+        # Start ping task
+        ping_task = asyncio.create_task(send_ping())
+
         try:
             payload = await websocket.receive_json()
         except WebSocketDisconnect:
@@ -743,7 +780,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
                 continue
-            await websocket.send_json(event.to_dict())
+            try:
+                await websocket.send_json(event.to_dict())
+            except (RuntimeError, WebSocketDisconnect):
+                logger.debug("WebSocket disconnected during event send")
+                break
         if run_task is None:  # pragma: no cover - defensive
             return
         # The run is over: clear the flag right away instead of waiting for the
@@ -757,13 +798,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, f"run failed: {exc}")
             return
         result = run_task.result()
-        await websocket.send_json(
-            {
-                "type": "done",
-                "message": result.summary,
-                "data": result.model_dump(mode="json"),
-            }
-        )
+        try:
+            await websocket.send_json(
+                {
+                    "type": "done",
+                    "message": result.summary,
+                    "data": result.model_dump(mode="json"),
+                }
+            )
+        except (RuntimeError, WebSocketDisconnect):
+            logger.debug("WebSocket disconnected during final send")
     except asyncio.CancelledError:
         # The client went away (or the server is shutting down): stop the run
         # and make sure the server does not stay stuck in the "running" state.
@@ -774,7 +818,33 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if run_task is not None and not run_task.done():
             _cancel_run(run_task)
     finally:
+        # Clean up ping task
+        if ping_task is not None:
+            ping_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ping_task
+        # Remove from active connections
+        _ACTIVE_WEBSOCKETS.pop(connection_id, None)
         bus.unsubscribe(queue)
+
+
+@app.get("/api/connections")
+async def api_connections() -> dict[str, Any]:
+    """Return information about active websocket connections."""
+    now = time.time()
+    return {
+        "active_count": len(_ACTIVE_WEBSOCKETS),
+        "max_concurrent": MAX_CONCURRENT_WEBSOCKETS,
+        "connections": [
+            {
+                "id": conn_id,
+                "connected_at": info["connected_at"],
+                "duration_seconds": now - info["connected_at"],
+                "last_ping_seconds_ago": now - info.get("last_ping", now),
+            }
+            for conn_id, info in _ACTIVE_WEBSOCKETS.items()
+        ],
+    }
 
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:

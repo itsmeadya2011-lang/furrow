@@ -514,6 +514,7 @@ def test_truncation_keeps_tail_with_summary_marker(tmp_path, monkeypatch):
 
  
 def test_tester_run_exception_includes_message_in_failures(tmp_path, monkeypatch):
+    """When the test runner subprocess fails to spawn, the error appears in failures."""
     (tmp_path / "pyproject.toml").write_text("[project]\n")
 
     async def fake_create_subprocess_exec(*args, **kwargs):
@@ -533,7 +534,9 @@ def test_tester_run_exception_includes_message_in_failures(tmp_path, monkeypatch
     assert res.failures
     assert any("RuntimeError" in f for f in res.failures)
 
-    """Old head-only behaviour is gone - beginning of output is not kept."""
+
+def test_truncation_keeps_tail_when_llm_unavailable(tmp_path, monkeypatch):
+    """Output longer than 20000 chars keeps the tail (with summary) when LLM is down."""
     (tmp_path / "pyproject.toml").write_text("[project]\n")
 
     head_start = "UNIQUE_HEAD_MARKER_111"

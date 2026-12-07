@@ -1534,3 +1534,83 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_is_command_denied_destination_path_cp_mv(tmp_path):
+    """cp/mv/install destination paths outside workspace are denied."""
+    denied_commands = [
+        "cp file.txt /etc/passwd",
+        "mv file.txt /etc/passwd",
+        "install file.txt /etc/passwd",
+        "sudo cp file.txt /etc/passwd",
+        "env mv file.txt /etc/passwd",
+    ]
+    allowed_commands = [
+        "cp file.txt dest.txt",
+        "mv file.txt subdir/",
+        "install -m 644 file.txt dest.txt",
+        "cp file.txt /dev/null",  # special target
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_destination_path_rsync(tmp_path):
+    """rsync destination paths outside workspace are denied."""
+    denied_commands = [
+        "rsync -a src/ /etc/",
+        "rsync -a src/ /tmp/outside/",
+        "sudo rsync -a src/ /etc/",
+    ]
+    allowed_commands = [
+        "rsync -a src/ dest/",
+        "rsync -a . /dev/null",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_destination_path_curl_wget(tmp_path):
+    """curl/wget with -o/--output outside workspace are denied."""
+    denied_commands = [
+        'curl -o /etc/passwd http://example.com',
+        'curl --output /etc/passwd http://example.com',
+        'wget -O /etc/passwd http://example.com',
+        'wget --output-document /etc/passwd http://example.com',
+        'sudo curl -o /etc/passwd http://example.com',
+    ]
+    allowed_commands = [
+        'curl -o file.txt http://example.com',
+        'curl --output dest.txt http://example.com',
+        'wget -O file.txt http://example.com',
+        'curl http://example.com',  # no output flag
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_destination_path_chown(tmp_path):
+    """chown destination paths outside workspace are denied (recursive)."""
+    denied_commands = [
+        "chown -R user:group /etc/",
+        "chown -R user:group /tmp/outside/",
+        "sudo chown -R user:group /etc/",
+    ]
+    allowed_commands = [
+        "chown user:group file.txt",
+        "chown -R user:group subdir/",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"

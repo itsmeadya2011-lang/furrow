@@ -5,11 +5,13 @@ Commands:
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
+    furrow validate        validate configuration and environment
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,62 @@ from furrow.logging import configure_logging
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
+
+# Known model prefixes for validation
+KNOWN_PROVIDERS = {"anthropic", "openai", "ollama"}
+KNOWN_MODEL_PREFIXES = {
+    "claude",
+    "gpt",
+    "o1",
+    "o3",
+    "gemini",
+    "llama",
+    "mistral",
+    "mixtral",
+    "codellama",
+}
+
+
+def _validate_model_name(model: str) -> tuple[bool, str]:
+    """Validate a model name. Returns (is_valid, error_message)."""
+    if not model or not model.strip():
+        return False, "Model name cannot be empty"
+
+    model_lower = model.lower().strip()
+
+    # Check if it starts with a known provider prefix
+    for provider in KNOWN_PROVIDERS:
+        if model_lower.startswith(f"{provider}/"):
+            return True, ""
+
+    # Check for known model families
+    for prefix in KNOWN_MODEL_PREFIXES:
+        if model_lower.startswith(prefix):
+            return True, ""
+
+    # Allow custom models but warn
+    return True, f"Warning: '{model}' is not a recognized model format. Expected format: provider/model-name"
+
+
+def _validate_workspace(workspace: Path | None) -> tuple[bool, str]:
+    """Validate workspace path. Returns (is_valid, error_message)."""
+    if workspace is None:
+        return True, ""
+
+    path = Path(workspace).expanduser().resolve()
+
+    if path.exists() and not path.is_dir():
+        return False, f"Workspace path exists but is not a directory: {path}"
+
+    if not path.exists():
+        # Check if parent exists and is writable
+        parent = path.parent
+        if not parent.exists():
+            return False, f"Parent directory does not exist: {parent}"
+        if not os.access(parent, os.W_OK):
+            return False, f"Parent directory is not writable: {parent}"
+
+    return True, ""
 
 
 def _run_settings(
@@ -167,7 +225,7 @@ def main() -> None:
 
 @main.command()
 @click.argument("goal", required=False)
-@click.option("--model", default=None, help="Override the LLM model.")
+@click.option("--model", default=None, help="Override the LLM model (e.g., anthropic/claude-sonnet-4).")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -189,6 +247,23 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
+
+    # Validate model
+    if model:
+        valid, msg = _validate_model_name(model)
+        if not valid:
+            click.secho(f"Invalid model: {msg}", fg="red")
+            raise SystemExit(1)
+        elif msg.startswith("Warning"):
+            click.secho(msg, fg="yellow")
+
+    # Validate workspace
+    if workspace:
+        valid, msg = _validate_workspace(workspace)
+        if not valid:
+            click.secho(f"Invalid workspace: {msg}", fg="red")
+            raise SystemExit(1)
+
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
@@ -239,6 +314,13 @@ def reset(workspace: Path | None) -> None:
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""
+    # Validate workspace
+    if workspace:
+        valid, msg = _validate_workspace(workspace)
+        if not valid:
+            click.secho(f"Invalid workspace: {msg}", fg="red")
+            raise SystemExit(1)
+
     run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
@@ -267,6 +349,79 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def validate(workspace: Path | None) -> None:
+    """Validate configuration and environment for Furrow."""
+    click.echo("Validating Furrow configuration...")
+
+    # Validate workspace
+    if workspace:
+        valid, msg = _validate_workspace(workspace)
+        if not valid:
+            click.secho(f"  Workspace: FAIL - {msg}", fg="red")
+        else:
+            click.secho("  Workspace: OK", fg="green")
+    else:
+        click.secho("  Workspace: OK (using current directory)", fg="green")
+
+    # Check for API keys
+    from furrow.config import Provider
+
+    provider = settings.provider
+    click.echo(f"  Provider: {provider.value}")
+
+    if provider == Provider.ANTHROPIC:
+        if settings.anthropic_api_key:
+            click.secho("  Anthropic API key: OK", fg="green")
+        else:
+            click.secho("  Anthropic API key: MISSING (set FURROW_ANTHROPIC_API_KEY)", fg="yellow")
+    elif provider == Provider.OPENAI:
+        if settings.openai_api_key:
+            click.secho("  OpenAI API key: OK", fg="green")
+        else:
+            click.secho("  OpenAI API key: MISSING (set FURROW_OPENAI_API_KEY)", fg="yellow")
+    elif provider == Provider.OLLAMA:
+        click.echo(f"  Ollama base URL: {settings.ollama_base_url}")
+
+    # Check models
+    click.echo(f"  Model: {settings.model}")
+    click.echo(f"  Planner model: {settings.planner_model}")
+    click.echo(f"  Worker model: {settings.worker_model}")
+    click.echo(f"  Tester model: {settings.tester_model}")
+
+    # Validate model names
+    for name, model in [
+        ("Model", settings.model),
+        ("Planner model", settings.planner_model),
+        ("Worker model", settings.worker_model),
+        ("Tester model", settings.tester_model),
+    ]:
+        valid, msg = _validate_model_name(model)
+        if not valid:
+            click.secho(f"  {name}: FAIL - {msg}", fg="red")
+        elif msg.startswith("Warning"):
+            click.secho(f"  {name}: WARNING - {msg}", fg="yellow")
+        else:
+            click.secho(f"  {name}: OK", fg="green")
+
+    # Check state directory
+    run_settings = _run_settings(workspace=workspace)
+    state_path = run_settings.state_path()
+    state_dir = state_path.parent
+    if state_dir.exists():
+        click.secho(f"  State directory: OK ({state_dir})", fg="green")
+    else:
+        click.secho(f"  State directory: Will be created ({state_dir})", fg="yellow")
+
+    click.echo("\nValidation complete.")
 
 
 if __name__ == "__main__":
