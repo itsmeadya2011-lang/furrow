@@ -199,7 +199,16 @@ class Orchestrator:
                 )
                 self._stopped_reason = "goal complete"
                 break
-            self._merge_plan(plan)
+            try:
+                self._merge_plan(plan)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                self._stopped_reason = f"merge failed: {e}"
+                self.cycles -= 1
+                self._accumulate_usage()
+                break
             try:
                 await self._execute(plan)
             except asyncio.CancelledError:
@@ -291,7 +300,7 @@ class Orchestrator:
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary)
             try:
-                self.state_store.save(state)
+                await asyncio.to_thread(self.state_store.save, state)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

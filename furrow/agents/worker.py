@@ -891,12 +891,12 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
-        if not resolved.exists():
-            return "error: file not found"
-        if resolved.is_dir():
-            return "error: path is a directory"
         try:
             await asyncio.to_thread(resolved.unlink)
+        except FileNotFoundError:
+            return "error: file not found"
+        except IsADirectoryError:
+            return "error: path is a directory"
         except OSError as exc:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))

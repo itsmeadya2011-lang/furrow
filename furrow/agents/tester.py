@@ -233,9 +233,11 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             # Check package.json for test script
             try:
-                with open(self.workspace / "package.json", encoding="utf-8") as fh:
-                    pkg_data = json.load(fh)
-                scripts = pkg_data.get("scripts", {})
+                def _read_pkg():
+                    with open(self.workspace / "package.json", encoding="utf-8") as fh:
+                        return json.load(fh)
+                pkg_data = await asyncio.to_thread(_read_pkg)
+                scripts = pkg_data.get("scripts", {}) if isinstance(pkg_data, dict) else {}
                 if "test" in scripts:
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -277,7 +279,7 @@ class TesterAgent:
         makefile = self.workspace / "Makefile"
         if makefile.is_file():
             try:
-                content = makefile.read_text(encoding="utf-8")
+                content = await asyncio.to_thread(makefile.read_text, encoding="utf-8")
             except (OSError, UnicodeError):
                 pass
             else:
