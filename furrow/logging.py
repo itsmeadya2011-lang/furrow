@@ -20,12 +20,13 @@ def _configure_stdlib_fallback(level: str = "INFO") -> None:
     )
 
 
+structlog: Any = None
+_STRUCTLOG_AVAILABLE = False
 try:
     import structlog
     _STRUCTLOG_AVAILABLE = True
 except ImportError:
-    structlog = None  # type: ignore[assignment]
-    _STRUCTLOG_AVAILABLE = False
+    pass
 
 
 def configure_logging(level: str = "INFO") -> None:
