@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     max_cycles: int = Field(default=0, ge=0)
     workspace: Path = Field(default_factory=Path.cwd)
     log_level: str = "INFO"
+    log_json: bool = False
     max_worker_iterations: int = Field(default=12, ge=1)
     max_retries: int = Field(default=3, ge=0)
     max_task_retries: int = Field(default=1, ge=0)
@@ -132,6 +133,10 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    # No-progress guard thresholds
+    no_progress_cycles: int = Field(default=2, ge=1)
+    no_progress_task_cycles: int = Field(default=5, ge=1)
+    no_progress_file_cycles: int = Field(default=5, ge=1)
 
     @field_validator("test_command", mode="before")
     @classmethod

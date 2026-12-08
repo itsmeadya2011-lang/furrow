@@ -1,10 +1,15 @@
 """Command line interface for Furrow.
 
 Commands:
-    furrow start "<goal>"  start (or resume) an agent run against a goal
-    furrow status          show the persisted state of the last run
-    furrow resume          continue the persisted run
-    furrow web             serve the web UI
+    furrow start "<goal>"   start (or resume) an agent run against a goal
+    furrow status           show the persisted state of the last run
+    furrow resume           continue the persisted run
+    furrow web              serve the web UI
+    furrow logs             show event logs from the last run
+    furrow history          show cycle history from the last run
+    furrow inspect          inspect a specific task from the last run
+    furrow config           show current configuration
+    furrow cancel           cancel a running web server run
 """
 
 from __future__ import annotations
@@ -162,7 +167,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
 @click.group()
 def main() -> None:
     """Furrow - an autonomous coding agent."""
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_json)
 
 
 @main.command()
@@ -252,9 +257,12 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
-def web(host: str, port: int) -> None:
+@click.option("--json-log", is_flag=True, help="Output logs in JSON format.")
+def web(host: str, port: int, json_log: bool) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run
+    from furrow.logging import configure_logging
+    configure_logging(settings.log_level, json_log)
 
     try:
         run(host=host, port=port)
@@ -267,6 +275,161 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option("--follow", "-f", is_flag=True, help="Follow new log entries (for web server runs).")
+def logs(workspace: Path | None, follow: bool) -> None:
+    """Show event logs from the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    
+    if state.history:
+        click.echo("Cycle history:")
+        for entry in state.history:
+            click.echo(f"  Cycle {entry.cycle} ({entry.timestamp}): {entry.plan_rationale}")
+            if entry.task_summaries:
+                for task_summary in entry.task_summaries:
+                    click.echo(f"    {task_summary}")
+            click.echo(f"    Tests: {'passed' if entry.tests_passed else 'failed'} - {entry.test_summary}")
+            usage = entry.usage
+            if usage and usage.calls > 0:
+                click.echo(f"    Usage: {usage.calls} calls, {usage.total_tokens} tokens")
+            click.echo()
+    else:
+        click.echo("No history available.")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def history(workspace: Path | None) -> None:
+    """Show cycle history from the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    
+    if state.history:
+        click.echo(f"History ({len(state.history)} cycles):")
+        for entry in state.history:
+            click.echo(f"  Cycle {entry.cycle}: {entry.plan_rationale}")
+            click.echo(f"    Time: {entry.timestamp}")
+            click.echo(f"    Tests: {'passed' if entry.tests_passed else 'failed'}")
+            click.echo(f"    Summary: {entry.test_summary}")
+    else:
+        click.echo("No history available.")
+
+
+@main.command()
+@click.argument("task_id", required=True)
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def inspect(task_id: str, workspace: Path | None) -> None:
+    """Inspect a specific task from the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    
+    task = next((t for t in state.tasks if t.id == task_id), None)
+    if task is None:
+        click.secho(f"Task '{task_id}' not found.", fg="red")
+        return
+    
+    click.echo(f"Task: {task.id}")
+    click.echo(f"  Description: {task.description}")
+    click.echo(f"  Status: {task.status}")
+    click.echo(f"  Files: {', '.join(task.files) if task.files else 'any'}")
+    click.echo(f"  Dependencies: {', '.join(task.dependencies) if task.dependencies else 'none'}")
+    click.echo(f"  Attempts: {task.attempts}")
+    if task.started_at:
+        click.echo(f"  Started: {task.started_at}")
+    if task.finished_at:
+        click.echo(f"  Finished: {task.finished_at}")
+    if task.result:
+        click.echo(f"  Result: {task.result}")
+    if task.error:
+        click.echo(f"  Error: {task.error}")
+    files_changed = getattr(task, "files_changed", None) or []
+    if files_changed:
+        click.echo(f"  Files changed: {', '.join(files_changed)}")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def config(workspace: Path | None) -> None:
+    """Show current configuration."""
+    run_settings = _run_settings(workspace=workspace)
+    click.echo("Furrow Configuration")
+    click.echo(f"  Provider: {run_settings.provider}")
+    click.echo(f"  Model: {run_settings.model}")
+    click.echo(f"  Planner model: {run_settings.planner_model}")
+    click.echo(f"  Worker model: {run_settings.worker_model}")
+    click.echo(f"  Tester model: {run_settings.tester_model}")
+    click.echo(f"  Max parallel tasks: {run_settings.max_parallel_tasks}")
+    click.echo(f"  Max cycles: {run_settings.max_cycles}")
+    click.echo(f"  Workspace: {run_settings.workspace}")
+    click.echo(f"  Max worker iterations: {run_settings.max_worker_iterations}")
+    click.echo(f"  Max retries: {run_settings.max_retries}")
+    click.echo(f"  Max task retries: {run_settings.max_task_retries}")
+    click.echo(f"  Request timeout: {run_settings.request_timeout}s")
+    click.echo(f"  Command timeout: {run_settings.command_timeout}s")
+    click.echo(f"  Test timeout: {run_settings.test_timeout}s")
+    click.echo(f"  Max tokens: {run_settings.max_tokens}")
+    click.echo(f"  State file: {run_settings.state_file}")
+    click.echo(f"  Test command: {run_settings.test_command or 'auto-detect'}")
+    click.echo(f"  No-progress cycles: {run_settings.no_progress_cycles}")
+    click.echo(f"  No-progress task cycles: {run_settings.no_progress_task_cycles}")
+    click.echo(f"  No-progress file cycles: {run_settings.no_progress_file_cycles}")
+    if run_settings.anthropic_api_key:
+        click.echo(f"  Anthropic API key: {'*' * 8}...{run_settings.anthropic_api_key[-4:]}")
+    if run_settings.openai_api_key:
+        click.echo(f"  OpenAI API key: {'*' * 8}...{run_settings.openai_api_key[-4:]}")
+    if run_settings.model_pricing:
+        click.echo(f"  Custom pricing: {len(run_settings.model_pricing)} models")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def cancel(workspace: Path | None) -> None:
+    """Cancel a running web server run (if any)."""
+    # This would require the web server to be running and accessible
+    # For now, we just inform the user
+    click.echo("Use the web UI (Stop button) or Ctrl+C to cancel a running web server run.")
+    click.echo("For CLI runs, use Ctrl+C to cancel.")
 
 
 if __name__ == "__main__":

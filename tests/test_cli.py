@@ -337,7 +337,7 @@ def test_main_passes_configured_log_level_to_configure_logging(
 
     captured: list[str] = []
 
-    def fake_configure_logging(level: str) -> None:
+    def fake_configure_logging(level: str, *args, **kwargs) -> None:
         captured.append(level)
 
     monkeypatch.setattr("furrow.cli.main.configure_logging", fake_configure_logging)

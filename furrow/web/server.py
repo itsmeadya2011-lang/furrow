@@ -56,92 +56,183 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Furrow</title>
 <style>
-  :root { color-scheme: dark; }
+  :root { 
+    color-scheme: dark; 
+    --bg: #10131a; 
+    --bg-elevated: #171b23; 
+    --border: #2b3240; 
+    --text: #d7dae0; 
+    --text-muted: #8a93a5; 
+    --accent: #4c8dff; 
+    --success: #57d38c; 
+    --error: #e0685f; 
+    --warning: #f0b367; 
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { 
+      --bg: #f8f9fa; 
+      --bg-elevated: #ffffff; 
+      --border: #dee2e6; 
+      --text: #212529; 
+      --text-muted: #6c757d; 
+      --accent: #0d6efd; 
+      --success: #198754; 
+      --error: #dc3545; 
+      --warning: #fd7e14; 
+    }
+  }
+  [data-theme="light"] { 
+    --bg: #f8f9fa; 
+    --bg-elevated: #ffffff; 
+    --border: #dee2e6; 
+    --text: #212529; 
+    --text-muted: #6c757d; 
+    --accent: #0d6efd; 
+    --success: #198754; 
+    --error: #dc3545; 
+    --warning: #fd7e14; 
+  }
+  [data-theme="dark"] { 
+    --bg: #10131a; 
+    --bg-elevated: #171b23; 
+    --border: #2b3240; 
+    --text: #d7dae0; 
+    --text-muted: #8a93a5; 
+    --accent: #4c8dff; 
+    --success: #57d38c; 
+    --error: #e0685f; 
+    --warning: #f0b367; 
+  }
+  * { box-sizing: border-box; }
   body {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    margin: 0; padding: 1.25rem; background: #10131a; color: #d7dae0;
+    margin: 0; padding: 1.25rem; background: var(--bg); color: var(--text);
+    transition: background 0.2s, color 0.2s;
   }
   h1 {
     font-size: 1.3rem; letter-spacing: .14em; text-transform: uppercase;
-    margin: 0 0 1rem; color: #f0f2f5;
+    margin: 0 0 1rem; color: var(--text);
   }
-  .bar { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .bar { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; align-items: center; }
   input {
-    flex: 1 1 20rem; padding: .55rem .7rem; background: #171b23; color: inherit;
-    border: 1px solid #2b3240; border-radius: 6px; font: inherit;
+    flex: 1 1 20rem; padding: .55rem .7rem; background: var(--bg-elevated); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; font: inherit;
   }
+  input:focus { outline: none; border-color: var(--accent); }
   button {
-    padding: .55rem 1.1rem; border-radius: 6px; border: 1px solid #2b3240;
-    background: #1d2430; color: inherit; font: inherit; cursor: pointer;
+    padding: .55rem 1.1rem; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg-elevated); color: var(--text); font: inherit; cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
   }
-  button:hover { border-color: #4c8dff; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: white; }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-danger { border-color: var(--error); color: var(--error); }
+  .btn-danger:hover { background: var(--error); color: white; }
   #log {
-    background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
     white-space: pre-wrap; word-break: break-word; margin: 0;
+    font-size: 0.85rem; line-height: 1.5;
   }
   .header {
-    border: 1px solid #2b3240; border-radius: 8px; padding: .75rem 1rem;
-    margin-bottom: 1rem; background: #171b23;
+    border: 1px solid var(--border); border-radius: 8px; padding: .75rem 1rem;
+    margin-bottom: 1rem; background: var(--bg-elevated);
   }
   .header .goal {
-    font-size: 1.1rem; font-weight: 700; color: #f0f2f5;
+    font-size: 1.1rem; font-weight: 700; color: var(--text);
     word-break: break-word;
   }
   .header .meta {
     display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .5rem;
-    font-size: .9rem; color: #8a93a5;
+    font-size: .9rem; color: var(--text-muted);
   }
-  .header .meta b { color: #d7dae0; }
-  .header .reason { color: #f0b367; }
+  .header .meta b { color: var(--text); }
+  .header .reason { color: var(--warning); }
+  .progress-bar {
+    height: 6px; background: var(--border); border-radius: 3px; margin: .5rem 0; overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s;
+  }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
-    border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
-    background: #171b23;
+    border: 1px solid var(--border); border-radius: 8px; padding: .6rem .8rem;
+    background: var(--bg-elevated); transition: border-color 0.2s;
   }
+  .panel:hover { border-color: var(--accent); }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
+    flex-wrap: wrap;
   }
-  .panel-id { font-size: .85rem; color: #8a93a5; }
+  .panel-id { font-size: .85rem; color: var(--text-muted); }
   .panel-status {
     font-size: .8rem; font-weight: 700; text-transform: uppercase;
     padding: .05rem .4rem; border-radius: 3px;
   }
   .panel-desc {
-    margin: 0 0 .4rem; font-size: 1rem; color: #d7dae0;
+    margin: 0 0 .4rem; font-size: 1rem; color: var(--text);
     word-break: break-word;
   }
   .panel-meta {
-    display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
+    display: flex; gap: .8rem; font-size: .85rem; color: var(--text-muted);
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    font-size: .8rem; color: var(--text-muted); margin-top: .3rem;
+    font-family: inherit;
+  }
+  .panel-deps {
+    font-size: .8rem; color: var(--text-muted); margin-top: .2rem;
+    font-family: inherit;
+  }
   .panel-result {
-    margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
-    white-space: pre-wrap;
+    margin: 0 0 .3rem; font-size: .9rem; color: var(--success);
+    white-space: pre-wrap; background: rgba(87, 211, 140, 0.1); padding: .4rem; border-radius: 4px;
   }
   .panel-error {
-    margin: 0; font-size: .9rem; color: #e0685f; white-space: pre-wrap;
+    margin: 0; font-size: .9rem; color: var(--error); white-space: pre-wrap;
+    background: rgba(224, 104, 95, 0.1); padding: .4rem; border-radius: 4px;
   }
+  .panel-toggle {
+    cursor: pointer; user-select: none; font-size: .8rem; color: var(--text-muted);
+    margin-left: auto; padding: 0 .4rem;
+  }
+  .panel-toggle:hover { color: var(--accent); }
+  .panel-content { overflow: hidden; }
+  .panel.collapsed .panel-content { display: none; }
   .panel-empty {
-    color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
+    color: var(--text-muted); font-size: .95rem; margin-top: 1rem; text-align: center;
   }
-  .status-pending { color: #8a93a5; }
-  .status-running { color: #4c8dff; }
-  .status-completed { color: #57d38c; }
-  .status-failed { color: #e0685f; }
-  .status-blocked { color: #f0b367; }
-  .status-skipped { color: #8a93a5; }
-  .status-unknown { color: #8a93a5; }
+  .status-pending { background: var(--border); color: var(--text); }
+  .status-running { background: var(--accent); color: white; animation: pulse 1.5s infinite; }
+  .status-completed { background: var(--success); color: white; }
+  .status-failed { background: var(--error); color: white; }
+  .status-blocked { background: var(--warning); color: #10131a; }
+  .status-skipped { background: var(--border); color: var(--text-muted); }
+  .status-unknown { background: var(--border); color: var(--text-muted); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+  .text-muted { color: var(--text-muted); }
+  .text-info { color: var(--accent); }
+  .text-success { color: var(--success); }
+  .text-error { color: var(--error); }
+  .text-warning { color: var(--warning); }
+  .toolbar { display: flex; gap: .5rem; margin-bottom: .5rem; flex-wrap: wrap; }
+  .toolbar button { font-size: .85rem; padding: .4rem .7rem; }
+  .key-hint { font-size: .75rem; color: var(--text-muted); margin-left: auto; }
 </style>
 </head>
 <body>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
-  <button id="start">Start</button>
+  <button id="start" class="btn-primary">Start</button>
   <button id="resume">Resume</button>
-  <button id="stop">Stop</button>
-  <button id="clearlog">Clear</button>
+  <button id="stop" class="btn-danger" disabled>Stop</button>
+  <button id="clearlog">Clear Log</button>
+  <button id="theme-toggle" title="Toggle theme">🌙</button>
+  <span class="key-hint">Enter: Start | Space: Stop | T: Theme</span>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -151,6 +242,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
+  <div class="progress-bar" id="progress-bar" style="display: none;">
+    <div class="progress-fill" id="progress-fill" style="width: 0%;"></div>
+  </div>
+</div>
+<div class="toolbar">
+  <button id="copy-log">Copy Log</button>
+  <button id="toggle-autoscroll" class="btn-primary">Auto-scroll: On</button>
+  <button id="collapse-all">Collapse All</button>
+  <button id="expand-all">Expand All</button>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
@@ -163,6 +263,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const progressBar = document.getElementById('progress-bar');
+  const progressFill = document.getElementById('progress-fill');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -170,10 +272,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let reconnectTimer = null;
   let statusTimer = null;
   let clientStarted = false;
+  let autoScroll = true;
 
   function append(line) {
     logEl.textContent += line + '\n';
-    logEl.scrollTop = logEl.scrollHeight;
+    if (autoScroll) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
   }
 
   function text(value) {
@@ -217,6 +322,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    // Show progress bar when running
+    if (running && status && status.cycles !== undefined) {
+      progressBar.style.display = 'block';
+      // Estimate progress based on cycles (max 10 cycles for visual)
+      const maxCycles = 10;
+      const progress = Math.min(100, (status.cycles / maxCycles) * 100);
+      progressFill.style.width = progress + '%';
+    } else {
+      progressBar.style.display = 'none';
+    }
+    // Enable/disable buttons
+    document.getElementById('start').disabled = running;
+    document.getElementById('resume').disabled = running;
+    document.getElementById('stop').disabled = !running;
   }
 
   function renderTasks(tasks) {
@@ -246,22 +365,57 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const statusEl = document.createElement('span');
       statusEl.className = 'panel-status status-' + statusClass(status);
       statusEl.textContent = status;
+      const toggleBtn = document.createElement('span');
+      toggleBtn.className = 'panel-toggle';
+      toggleBtn.textContent = '▼';
+      toggleBtn.onclick = function () {
+        panel.classList.toggle('collapsed');
+        toggleBtn.textContent = panel.classList.contains('collapsed') ? '▶' : '▼';
+      };
       head.appendChild(idEl);
       head.appendChild(statusEl);
+      head.appendChild(toggleBtn);
+
+      const content = document.createElement('div');
+      content.className = 'panel-content';
 
       const desc = document.createElement('div');
       desc.className = 'panel-desc';
       desc.textContent = text(task.description);
+      content.appendChild(desc);
 
       const meta = document.createElement('div');
       meta.className = 'panel-meta';
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      if (task.started_at) {
+        const started = document.createElement('span');
+        started.textContent = 'started: ' + text(task.started_at).replace('T', ' ').substring(0, 19);
+        meta.appendChild(started);
+      }
+      if (task.finished_at) {
+        const finished = document.createElement('span');
+        finished.textContent = 'finished: ' + text(task.finished_at).replace('T', ' ').substring(0, 19);
+        meta.appendChild(finished);
+      }
+      content.appendChild(meta);
 
-      panel.appendChild(head);
-      panel.appendChild(desc);
-      panel.appendChild(meta);
+      const files = task.files_changed || [];
+      if (files.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        filesEl.textContent = 'files: ' + files.join(', ');
+        content.appendChild(filesEl);
+      }
+      
+      const deps = task.dependencies || [];
+      if (deps.length > 0) {
+        const depsEl = document.createElement('div');
+        depsEl.className = 'panel-deps';
+        depsEl.textContent = 'deps: ' + deps.join(', ');
+        content.appendChild(depsEl);
+      }
 
       const result = text(task.result);
       const error = text(task.error);
@@ -269,15 +423,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const resultEl = document.createElement('div');
         resultEl.className = 'panel-result';
         resultEl.textContent = result;
-        panel.appendChild(resultEl);
+        content.appendChild(resultEl);
       }
       if (error) {
         const errorEl = document.createElement('div');
         errorEl.className = 'panel-error';
         errorEl.textContent = error;
-        panel.appendChild(errorEl);
+        content.appendChild(errorEl);
       }
 
+      panel.appendChild(head);
+      panel.appendChild(content);
       tasksEl.appendChild(panel);
     });
   }
@@ -345,45 +501,54 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const data = (msg && msg.data) || {};
       const time = eventTime(msg);
       let line = '';
-      let color = '#8a93a5';
+      let colorClass = 'text-muted';
       if (type === 'cycle_started') {
         line = 'cycle ' + text(data.cycle) + ' started';
+        colorClass = 'text-info';
       } else if (type === 'cycle_finished') {
         line = 'cycle ' + text(data.cycle) + ' finished';
+        colorClass = 'text-info';
       } else if (type === 'plan_created') {
         line = 'plan: ' + truncate(data.rationale, 200) + ' (' + text(data.tasks) + ' tasks)';
+        colorClass = 'text-info';
       } else if (type === 'task_started') {
         line = 'task ' + text(data.task) + ' started';
+        colorClass = 'text-info';
       } else if (type === 'task_finished') {
         const ok = data.success === true;
         line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') +
           truncate(data.summary, 200);
-        color = ok ? '#57d38c' : '#e0685f';
+        colorClass = ok ? 'text-success' : 'text-error';
       } else if (type === 'test_started') {
         line = 'running tests...';
+        colorClass = 'text-info';
       } else if (type === 'test_finished') {
         const ok = data.passed === true;
         line = (ok ? 'tests passed: ' : 'tests failed: ') + truncate(data.summary, 200);
-        color = ok ? '#57d38c' : '#e0685f';
+        colorClass = ok ? 'text-success' : 'text-error';
       } else if (type === 'state_saved') {
         line = 'state saved';
+        colorClass = 'text-muted';
       } else if (type === 'log') {
         line = text(msg.message);
+        colorClass = 'text-muted';
       } else if (type === 'error') {
         line = 'ERROR: ' + text(msg.message);
-        color = '#e0685f';
+        colorClass = 'text-error';
       } else if (type === 'done') {
         line = 'finished: ' + text(msg.message);
-        color = '#57d38c';
+        colorClass = 'text-success';
       } else {
         try { line = JSON.stringify(msg); } catch (e) { line = String(msg); }
       }
       const span = document.createElement('span');
-      span.style.color = color;
+      span.className = colorClass;
       span.textContent = time + ' ' + line;
       logEl.appendChild(span);
       logEl.appendChild(document.createTextNode('\n'));
-      logEl.scrollTop = logEl.scrollHeight;
+      if (autoScroll) {
+        logEl.scrollTop = logEl.scrollHeight;
+      }
       return line;
     }
 
@@ -444,6 +609,60 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById('clearlog').onclick = function () {
     logEl.textContent = '';
   };
+  document.getElementById('copy-log').onclick = function () {
+    navigator.clipboard.writeText(logEl.textContent).then(function () {
+      append('-- log copied to clipboard');
+    });
+  };
+  document.getElementById('theme-toggle').onclick = function () {
+    const html = document.documentElement;
+    const isDark = html.getAttribute('data-theme') === 'dark';
+    html.setAttribute('data-theme', isDark ? 'light' : 'dark');
+    document.getElementById('theme-toggle').textContent = isDark ? '☀️' : '🌙';
+    localStorage.setItem('theme', isDark ? 'light' : 'dark');
+  };
+  document.getElementById('toggle-autoscroll').onclick = function () {
+    autoScroll = !autoScroll;
+    const btn = document.getElementById('toggle-autoscroll');
+    btn.textContent = 'Auto-scroll: ' + (autoScroll ? 'On' : 'Off');
+    btn.classList.toggle('btn-primary', autoScroll);
+  };
+  document.getElementById('collapse-all').onclick = function () {
+    document.querySelectorAll('.panel').forEach(function (p) { p.classList.add('collapsed'); });
+  };
+  document.getElementById('expand-all').onclick = function () {
+    document.querySelectorAll('.panel').forEach(function (p) { p.classList.remove('collapsed'); });
+  };
+  
+  // Keyboard shortcuts
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!document.getElementById('start').disabled) document.getElementById('start').click();
+    } else if (e.key === ' ' || e.key === 'Space') {
+      e.preventDefault();
+      if (!document.getElementById('stop').disabled) document.getElementById('stop').click();
+    } else if (e.key === 't' || e.key === 'T') {
+      e.preventDefault();
+      document.getElementById('theme-toggle').click();
+    } else if (e.key === 'l' || e.key === 'L') {
+      e.preventDefault();
+      document.getElementById('clearlog').click();
+    }
+  });
+  
+  // Load saved theme
+  (function () {
+    const savedTheme = localStorage.getItem('theme');
+    if (savedTheme) {
+      document.documentElement.setAttribute('data-theme', savedTheme);
+      document.getElementById('theme-toggle').textContent = savedTheme === 'dark' ? '🌙' : '☀️';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      document.getElementById('theme-toggle').textContent = '🌙';
+    }
+  })();
 
   loadState();
   loadStatus();
@@ -779,4 +998,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Furrow web server."""
-    uvicorn.run(app, host=host, port=port)
+    from furrow.logging import configure_logging
+    configure_logging(settings.log_level, settings.log_json)
+    uvicorn.run(app, host=host, port=port, log_config=None)

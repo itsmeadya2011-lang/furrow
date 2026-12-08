@@ -24,6 +24,26 @@ DENIED_COMMANDS = (
     "shutdown",
     "reboot",
     "> /dev/sda",
+    "wipefs",
+    "sgdisk",
+    "fdisk -l",
+    "partprobe",
+    "kexec",
+    "swapon",
+    "swapoff",
+    "losetup",
+    "mount --bind",
+    "pivot_root",
+    "chroot",
+    "nsenter",
+    "unshare",
+    "cryptsetup",
+    "lvextend",
+    "lvreduce",
+    "vgcreate",
+    "vgremove",
+    "pvcreate",
+    "pvremove",
 )
 
 # Programs that are denied by name: the basename of the first token of a
@@ -41,6 +61,40 @@ DENIED_PROGRAMS = frozenset(
         "reboot",
         "shutdown",
         "source",
+        "wipefs",
+        "sgdisk",
+        "partprobe",
+        "kexec",
+        "swapon",
+        "swapoff",
+        "losetup",
+        "cryptsetup",
+        "lvextend",
+        "lvreduce",
+        "vgcreate",
+        "vgremove",
+        "pvcreate",
+        "pvremove",
+        "mount",
+        "umount",
+        "pivot_root",
+        "chroot",
+        "nsenter",
+        "unshare",
+        "mkfs.ext2",
+        "mkfs.ext3",
+        "mkfs.ext4",
+        "mkfs.xfs",
+        "mkfs.btrfs",
+        "mkfs.vfat",
+        "mkfs.fat",
+        "mkfs.ntfs",
+        "mkswap",
+        "tune2fs",
+        "xfs_growfs",
+        "btrfs",
+        "zfs",
+        "zpool",
     }
 )
 
@@ -86,17 +140,89 @@ _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "command",
+        "env",
+        "nohup",
+        "exec",
+        "setsid",
+        "runuser",
+        "su",
+        "pkexec",
+        "gksudo",
+        "kdesudo",
+        "ssh",
+        "sshpass",
+        "parallel",
+        "xargs",
+        "find",
+        "timeout",
+        "watch",
+        "stdbuf",
+        "script",
+        "screen",
+        "tmux",
+        "dtach",
+        "reptyr",
+        "systemd-run",
+        "systemctl",
+        "service",
+        "invoke-rc.d",
+        "update-rc.d",
+        "chkconfig",
+        "systemd-nspawn",
+        "docker",
+        "podman",
+        "containerd",
+        "runc",
+        "nerdctl",
+        "kubectl",
+        "helm",
+        "terraform",
+        "ansible",
+        "ansible-playbook",
+        "packer",
+        "vagrant",
+    }
+)
 
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
-_SHELL_PROGRAMS = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
+_SHELL_PROGRAMS = frozenset(
+    {
+        "ash",
+        "bash",
+        "dash",
+        "ksh",
+        "sh",
+        "zsh",
+        "fish",
+        "csh",
+        "tcsh",
+        "pwsh",
+        "powershell",
+        "cmd",
+        "cmd.exe",
+    }
+)
 
 # Regex for a leading variable assignment such as ``FOO=1`` or ``PATH=/bin``.
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Targets that discard output rather than write a real file.
-_SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+_SPECIAL_WRITE_TARGETS = frozenset(
+    {
+        "/dev/null",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/fd/",
+        "/dev/stdin",
+        "/proc/self/fd/",
+    }
+)
 
 
 def _normalize_command(command: str) -> str:
@@ -459,13 +585,61 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 
 
 # Programs that write to path arguments rather than via shell redirections.
-_WRITE_PATH_PROGRAMS = frozenset({"tee"})
+_WRITE_PATH_PROGRAMS = frozenset(
+    {
+        "tee",
+        "cat",
+        "cp",
+        "mv",
+        "rsync",
+        "scp",
+        "sftp",
+        "wget",
+        "curl",
+        "aria2c",
+        "fetch",
+        "nc",
+        "netcat",
+        "socat",
+        "dd",
+        "cpio",
+        "tar",
+        "gzip",
+        "gunzip",
+        "bzip2",
+        "bunzip2",
+        "xz",
+        "unxz",
+        "lzma",
+        "unlzma",
+        "compress",
+        "uncompress",
+        "zip",
+        "unzip",
+        "7z",
+        "7za",
+        "7zr",
+        "rar",
+        "unrar",
+    }
+)
 
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
-    VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
-                  "--exec-path"}
+    VALUE_OPTS = {
+        "-c",
+        "-C",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--exec-path",
+        "--config",
+        "--literal-pathspecs",
+        "--no-optional-locks",
+        "--git-dir",
+        "--work-tree",
+    }
     i = 0
     while i < len(args):
         t = args[i]
@@ -510,7 +684,12 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     if any(a.lower() == "-f" for a in push_args):
         return True
     # A "+" refspec forces the update on the remote
-    return any(a.startswith("+") or ":+" in a for a in push_args)
+    if any(a.startswith("+") or ":+" in a for a in push_args):
+        return True
+    # Check for --force-with-lease variations
+    if any(a.lower().startswith("--force-with-lease") for a in push_args):
+        return True
+    return False
 
 
 def _writes_outside_workspace(segment: str, workspace: Path) -> bool:

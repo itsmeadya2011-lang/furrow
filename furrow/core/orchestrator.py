@@ -50,11 +50,20 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        # Enhanced no-progress tracking
+        self._prev_files_changed: set[str] = set()
+        self._prev_test_summary: str = ""
+        self._cycles_without_task_completion: int = 0
+        self._cycles_without_file_changes: int = 0
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
             # overwritten by a second (possibly different) read.
-            st = self.state_store.load()
+            # Use load_with_fallback to recover from backups if main file is corrupt
+            if hasattr(self.state_store, 'load_with_fallback'):
+                st = self.state_store.load_with_fallback()
+            else:
+                st = self.state_store.load()
             if st is not None:
                 self.goal = st.goal
                 self.original_goal = st.original_goal
@@ -81,6 +90,23 @@ class Orchestrator:
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
+                # Restore enhanced no-progress tracking
+                try:
+                    self._cycles_without_task_completion = int(getattr(st, "cycles_without_task_completion", 0) or 0)
+                except Exception:
+                    self._cycles_without_task_completion = 0
+                try:
+                    self._cycles_without_file_changes = int(getattr(st, "cycles_without_file_changes", 0) or 0)
+                except Exception:
+                    self._cycles_without_file_changes = 0
+                try:
+                    self._prev_files_changed = set(getattr(st, "prev_files_changed", []) or [])
+                except Exception:
+                    self._prev_files_changed = set()
+                try:
+                    self._prev_test_summary = str(getattr(st, "prev_test_summary", "") or "")
+                except Exception:
+                    self._prev_test_summary = ""
             else:
                 self._resume_state_missing = True
 
@@ -271,25 +297,60 @@ class Orchestrator:
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
+            
+            # Enhanced no-progress tracking: check for ACTUAL progress in this cycle
+            current_files_changed = {f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])}
+            
+            # Check which tasks were ACTUALLY run and completed in this cycle (not just skipped)
+            # A task is "actually completed" if it was run (not in _skip_ids) and has status completed
+            tasks_actually_completed = sum(
+                1 for t in plan.tasks 
+                if t.status == "completed" and t.id not in self._skip_ids
+            )
+            
+            # Check for progress signals
+            has_task_completion = tasks_actually_completed > 0
+            has_file_changes = current_files_changed != self._prev_files_changed
+            test_summary_changed = test_result.summary != self._prev_test_summary
+            plan_changed = sig != self._prev_sig
+            
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if no_signal and not plan_changed and not has_task_completion and not has_file_changes and not test_summary_changed:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                self._cycles_without_task_completion += 1
+                self._cycles_without_file_changes += 1
+                # More sophisticated guard: use configurable thresholds
+                no_progress_threshold = max(1, self.settings.no_progress_cycles)
+                no_progress_task_threshold = max(1, self.settings.no_progress_task_cycles)
+                no_progress_file_threshold = max(1, self.settings.no_progress_file_cycles)
+                if (self._no_progress >= no_progress_threshold 
+                    or self._cycles_without_task_completion >= no_progress_task_threshold 
+                    or self._cycles_without_file_changes >= no_progress_file_threshold):
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
                     guard_tripped = True
             else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
+                if plan_changed or (test_result.passed and not skipped):
                     self._no_progress = 0
+                if has_task_completion:
+                    self._cycles_without_task_completion = 0
+                if has_file_changes:
+                    self._cycles_without_file_changes = 0
                 self._prev_sig = sig
+                self._prev_files_changed = current_files_changed
+                self._prev_test_summary = test_result.summary
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             cycles_without_task_completion=self._cycles_without_task_completion,
+                             cycles_without_file_changes=self._cycles_without_file_changes,
+                             prev_files_changed=list(self._prev_files_changed),
+                             prev_test_summary=self._prev_test_summary)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:

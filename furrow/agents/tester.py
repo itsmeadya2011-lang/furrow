@@ -105,8 +105,8 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
-    # Pattern for file:line:col
-    file_line_col_pattern = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
+    # Pattern for file:line:col (Python, JS, etc.)
+    file_line_col_pattern = re.compile(r"([^\s:]+\.(?:py|js|ts|jsx|tsx|java|rb|php|go|rs|cs)):(\d+):(\d+)")
     for match in file_line_col_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -123,7 +123,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line (without col)
-    file_line_pattern = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
+    file_line_pattern = re.compile(r"([^\s:]+\.(?:py|js|ts|jsx|tsx|java|rb|php|go|rs|cs)):(\d+)(?!\d*:)")
     for match in file_line_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -141,7 +141,99 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
-    # Extract exception types and messages
+    # Jest/Vitest failure patterns
+    jest_failed_pattern = re.compile(
+        r"^\s*●\s+([^\n]+)\n\s*(.+?)(?=\n\s*●|\n\s*$)", re.MULTILINE | re.DOTALL
+    )
+    for match in jest_failed_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"jest::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Jest test file pattern
+    jest_file_pattern = re.compile(r"\s+(?:●|✓|✕)\s+([^\s]+\.test\.(?:js|ts|jsx|tsx))\s+", re.MULTILINE)
+    for match in jest_file_pattern.finditer(output):
+        test_file = match.group(1)
+        location_key = f"file::{test_file}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": test_file,
+                    "line": None,
+                    "test": None,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Mocha failure patterns
+    mocha_failed_pattern = re.compile(
+        r"^\s*\d+\)\s+([^\n]+)\n\s*(.+?)(?=\n\s*\d+\)|\n\s*$)", re.MULTILINE | re.DOTALL
+    )
+    for match in mocha_failed_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"mocha::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Go test failure patterns
+    go_failed_pattern = re.compile(
+        r"^--- FAIL: (\S+)\s+\([\d.]+s\)\n(.+?)(?=\n^---|\n^===|\n^PASS|\n^FAIL|\n^ok|\n^$)", re.MULTILINE | re.DOTALL
+    )
+    for match in go_failed_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"go::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Cargo test failure patterns
+    cargo_failed_pattern = re.compile(
+        r"^test (\S+) \.\.\. FAILED\s*\n(.+?)(?=\n^test |\n^running |\n^$)", re.MULTILINE | re.DOTALL
+    )
+    for match in cargo_failed_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        error_msg = match.group(2).strip()
+        location_key = f"cargo::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Extract exception types and messages (generic)
     exception_pattern = re.compile(r"([A-Za-z]+Error|[A-Za-z]+Exception):\s*(.+)$", re.MULTILINE)
     if not failures:
         for match in exception_pattern.finditer(output):
@@ -244,6 +336,37 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
+            # Check for other Node.js test runners
+            if self._has_jest_config():
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "jest", "--silent"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "jest", "--silent"]
+                return ["npx", "jest", "--silent"]
+            if self._has_vitest_config():
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "vitest", "run"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "vitest", "run"]
+                return ["npx", "vitest", "run"]
+            if self._has_mocha_config():
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "mocha"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "mocha"]
+                return ["npx", "mocha"]
+            if self._has_playwright_config():
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "playwright", "test"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "playwright", "test"]
+                return ["npx", "playwright", "test"]
+            if self._has_cypress_config():
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "exec", "cypress", "run"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "cypress", "run"]
+                return ["npx", "cypress", "run"]
             # Fallback: npm test if package.json exists (Python case handled above)
             if (self.workspace / "pnpm-lock.yaml").is_file():
                 return ["pnpm", "test", "--silent"]
@@ -272,7 +395,23 @@ class TesterAgent:
             return ["cargo", "test", "-q"]
         if (self.workspace / "go.mod").is_file():
             return ["go", "test", "./..."]
-
+        # Java (Maven/Gradle)
+        if (self.workspace / "pom.xml").is_file():
+            return ["./mvnw", "test"] if (self.workspace / "mvnw").is_file() else ["mvn", "test"]
+        if (self.workspace / "build.gradle").is_file() or (self.workspace / "build.gradle.kts").is_file():
+            return ["./gradlew", "test"] if (self.workspace / "gradlew").is_file() else ["gradle", "test"]
+        # PHP
+        if (self.workspace / "composer.json").is_file():
+            if (self.workspace / "phpunit.xml").is_file() or (self.workspace / "phpunit.xml.dist").is_file():
+                return ["./vendor/bin/phpunit"] if (self.workspace / "vendor/bin/phpunit").is_file() else ["phpunit"]
+        # Ruby
+        if (self.workspace / "Gemfile").is_file():
+            if (self.workspace / "Rakefile").is_file():
+                return ["bundle", "exec", "rake", "test"]
+            return ["bundle", "exec", "rspec"]
+        # .NET
+        if any(self.workspace.glob("*.sln")) or any(self.workspace.glob("*.csproj")):
+            return ["dotnet", "test"]
         # Makefile with a `test:` target
         makefile = self.workspace / "Makefile"
         if makefile.is_file():
@@ -286,6 +425,58 @@ class TesterAgent:
                         return ["make", "test"]
 
         return None
+
+    def _has_jest_config(self) -> bool:
+        patterns = ["jest.config.*", "jest.*.config.*", "**/jest.config.*"]
+        for pattern in patterns:
+            if list(self.workspace.glob(pattern)):
+                return True
+        # Check package.json for jest
+        try:
+            with open(self.workspace / "package.json", encoding="utf-8") as fh:
+                pkg_data = json.load(fh)
+            if "jest" in pkg_data:
+                return True
+        except (OSError, UnicodeError, ValueError):
+            pass
+        return False
+
+    def _has_vitest_config(self) -> bool:
+        patterns = ["vitest.config.*", "vite.config.*"]
+        for pattern in patterns:
+            if list(self.workspace.glob(pattern)):
+                return True
+        return False
+
+    def _has_mocha_config(self) -> bool:
+        patterns = [".mocharc.*", "mocha.config.*", ".mocharc"]
+        for pattern in patterns:
+            if list(self.workspace.glob(pattern)):
+                return True
+        # Check package.json for mocha
+        try:
+            with open(self.workspace / "package.json", encoding="utf-8") as fh:
+                pkg_data = json.load(fh)
+            scripts = pkg_data.get("scripts", {})
+            if "test" in scripts and "mocha" in scripts["test"]:
+                return True
+        except (OSError, UnicodeError, ValueError):
+            pass
+        return False
+
+    def _has_playwright_config(self) -> bool:
+        patterns = ["playwright.config.*", "playwright.config.ts", "playwright.config.js"]
+        for pattern in patterns:
+            if list(self.workspace.glob(pattern)):
+                return True
+        return False
+
+    def _has_cypress_config(self) -> bool:
+        patterns = ["cypress.config.*", "cypress.json", "cypress.env.json"]
+        for pattern in patterns:
+            if list(self.workspace.glob(pattern)):
+                return True
+        return False
 
     def _finalize(
         self,
