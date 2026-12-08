@@ -763,3 +763,81 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_prints_version(runner: CliRunner) -> None:
+    """The version command prints the package version."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert "furrow" in result.output
+    assert result.output.strip().endswith("0.1.0")
+
+
+def test_start_passes_planner_model_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The --planner-model flag reaches the run settings."""
+    runner.invoke(
+        main,
+        ["start", "build a thing", "--planner-model", "my-planner-model"],
+    )
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.planner_model == "my-planner-model"
+
+
+def test_start_passes_worker_model_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The --worker-model flag reaches the run settings."""
+    runner.invoke(
+        main,
+        ["start", "build a thing", "--worker-model", "my-worker-model"],
+    )
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.worker_model == "my-worker-model"
+
+
+def test_start_passes_tester_model_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The --tester-model flag reaches the run settings."""
+    runner.invoke(
+        main,
+        ["start", "build a thing", "--tester-model", "my-tester-model"],
+    )
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.tester_model == "my-tester-model"
+
+
+def test_start_passes_all_model_flags(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """All three per-agent model flags can be set at once."""
+    runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--planner-model", "planner-m",
+            "--worker-model", "worker-m",
+            "--tester-model", "tester-m",
+        ],
+    )
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.planner_model == "planner-m"
+    assert settings.worker_model == "worker-m"
+    assert settings.tester_model == "tester-m"
+
+
+def test_resume_passes_model_flags(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """The --planner-model flag reaches the run settings on resume."""
+    _write_state(tmp_path)
+    runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--planner-model", "resume-planner"],
+    )
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.planner_model == "resume-planner"
