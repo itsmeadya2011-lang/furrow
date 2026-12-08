@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any
 
 import uvicorn
@@ -686,6 +687,7 @@ async def api_stop() -> JSONResponse:
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Run a goal and stream every event it emits to the client."""
     await websocket.accept()
+    logger.info("WebSocket connection accepted from %s", websocket.client)
     bus = EventBus()
     queue = bus.subscribe()
     run_task: asyncio.Task[RunResult] | None = None
@@ -693,6 +695,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         try:
             payload = await websocket.receive_json()
         except WebSocketDisconnect:
+            logger.info("WebSocket disconnected before receiving payload")
             return
         except (RuntimeError, ValueError):
             await _send_error(websocket, "expected a JSON object with a goal")
@@ -736,12 +739,25 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "error": None,
             }
         )
+        logger.info("Started run for goal: %s", goal[:100])
+        # Send periodic heartbeats to keep the connection alive
+        last_heartbeat = time.monotonic()
+        HEARTBEAT_INTERVAL = 30.0
         while True:
             if run_task.done() and queue.empty():
                 break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
+                # Send heartbeat if interval elapsed
+                now = time.monotonic()
+                if now - last_heartbeat >= HEARTBEAT_INTERVAL:
+                    try:
+                        await websocket.send_json({"type": "heartbeat", "timestamp": now})
+                        last_heartbeat = now
+                    except Exception:
+                        logger.warning("Failed to send heartbeat, client may be disconnected")
+                        break
                 continue
             await websocket.send_json(event.to_dict())
         if run_task is None:  # pragma: no cover - defensive
@@ -750,6 +766,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # done-callback to be processed.
         _clear_running_flag(run_task)
         if run_task.cancelled():
+            logger.info("Run was cancelled")
             return
         exc = run_task.exception()
         if exc is not None:

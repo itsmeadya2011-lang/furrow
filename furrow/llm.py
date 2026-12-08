@@ -259,6 +259,7 @@ class LLMClient:
         self._openai: AsyncOpenAI | None = None
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
+        self._call_count: int = 0
 
     @property
     def anthropic(self) -> AsyncAnthropic:
@@ -292,6 +293,21 @@ class LLMClient:
                 api_key="ollama", base_url=base_url, timeout=self.settings.request_timeout
             )
         return self._ollama
+
+    def get_usage_summary(self) -> dict[str, Any]:
+        """Return a summary of total usage across all calls."""
+        return {
+            "total_calls": self._call_count,
+            "input_tokens": self.total_usage.input_tokens,
+            "output_tokens": self.total_usage.output_tokens,
+            "total_tokens": self.total_usage.total_tokens,
+            "cost_usd": round(self.total_usage.cost_usd, 6),
+        }
+
+    def reset_usage(self) -> None:
+        """Reset usage counters."""
+        self.total_usage = Usage()
+        self._call_count = 0
 
     async def aclose(self) -> None:
         """Release any lazily-created provider clients.
@@ -409,6 +425,7 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        self._call_count += 1
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _complete_openai(
@@ -442,6 +459,7 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        self._call_count += 1
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _chat_anthropic(
@@ -491,6 +509,7 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        self._call_count += 1
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -551,6 +570,7 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        self._call_count += 1
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,

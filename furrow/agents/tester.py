@@ -214,6 +214,11 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_cargo = (self.workspace / "Cargo.toml").is_file()
+        has_go_mod = (self.workspace / "go.mod").is_file()
+        has_gradle = (self.workspace / "build.gradle").is_file() or (self.workspace / "build.gradle.kts").is_file()
+        has_maven = (self.workspace / "pom.xml").is_file()
+        has_makefile = (self.workspace / "Makefile").is_file()
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
         if has_tests_dir and (
@@ -251,6 +256,25 @@ class TesterAgent:
                 return ["yarn", "test", "--silent"]
             return ["npm", "test", "--silent"]
 
+        # Rust projects
+        if has_cargo:
+            return ["cargo", "test", "-q"]
+
+        # Go projects
+        if has_go_mod:
+            return ["go", "test", "./..."]
+
+        # Java/Gradle projects
+        if has_gradle:
+            gradle_wrapper = (self.workspace / "gradlew").is_file()
+            if gradle_wrapper:
+                return ["./gradlew", "test", "--quiet"]
+            return ["gradle", "test", "--quiet"]
+
+        # Java/Maven projects
+        if has_maven:
+            return ["mvn", "test", "-q"]
+
         python_markers = [
             "pyproject.toml",
             "pytest.ini",
@@ -263,27 +287,25 @@ class TesterAgent:
 
         # A bare tests/ directory with no other language markers -> pytest
         if has_tests_dir:
-            has_cargo = (self.workspace / "Cargo.toml").is_file()
-            has_go_mod = (self.workspace / "go.mod").is_file()
-            if not has_package and not has_cargo and not has_go_mod:
+            if not has_package and not has_cargo and not has_go_mod and not has_gradle and not has_maven:
                 return [sys.executable, "-m", "pytest", "-q"]
 
-        if (self.workspace / "Cargo.toml").is_file():
-            return ["cargo", "test", "-q"]
-        if (self.workspace / "go.mod").is_file():
-            return ["go", "test", "./..."]
-
         # Makefile with a `test:` target
-        makefile = self.workspace / "Makefile"
-        if makefile.is_file():
+        if has_makefile:
             try:
-                content = makefile.read_text(encoding="utf-8")
+                content = (self.workspace / "Makefile").read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 pass
             else:
                 for line in content.splitlines():
                     if re.match(r"^test\s*:", line):
                         return ["make", "test"]
+
+        # Check for other common test configurations
+        if (self.workspace / "tox.ini").is_file():
+            return [sys.executable, "-m", "tox"]
+        if (self.workspace / "setup.py").is_file():
+            return [sys.executable, "setup.py", "test"]
 
         return None
 
@@ -327,15 +349,20 @@ class TesterAgent:
                 f"The test command timed out after {timeout:g}s and was killed; "
                 "the test run did not finish."
             )
+            passed = False
         elif returncode != 0:
             status = f"The test command exited with status {returncode}; the test run failed."
+            passed = False
         else:
             status = "The test command exited with status 0."
+            passed = True
 
         notes: list[str] = [status]
         if llm_result is None:
             # The LLM was unavailable: fall back to the raw output.
-            passed = returncode == 0 and not _has_failure_keywords(combined)
+            # If exit code is 0 but output has failure keywords, treat as failed
+            if returncode == 0 and _has_failure_keywords(combined):
+                passed = False
             failures = _extract_failures(combined)
             notes.append(combined[:500].strip())
         else:
@@ -374,12 +401,15 @@ class TesterAgent:
         try:
             cmd = await self.detect_command()
             if cmd is None:
+                logger.info("No test runner detected for workspace: %s", self.workspace)
                 return TestResult(
                     passed=True,
                     skipped=True,
                     summary="No test runner detected for this project (tests skipped).",
                     failures=[],
                 )
+
+            logger.info("Running test command: %s", " ".join(cmd))
 
             # The test-suite timeout is a separate concern from the LLM request
             # timeout: `request_timeout` bounds a single API call, while a test
@@ -411,6 +441,7 @@ class TesterAgent:
                 spawn_error = (
                     f"{type(exc).__name__}: {message}" if message else type(exc).__name__
                 )
+                logger.error("Failed to start test runner: %s", spawn_error)
                 returncode = 1
                 stdout = b""
                 stderr = b""
@@ -418,6 +449,7 @@ class TesterAgent:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 except asyncio.TimeoutError:
+                    logger.warning("Test command timed out after %.1fs", timeout)
                     await self._kill_process_tree(proc)
                     timed_out = True
                     returncode = 1
@@ -431,8 +463,10 @@ class TesterAgent:
                 + "\n"
                 + stderr.decode("utf-8", errors="replace")
             )
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
+            # Limit output size to prevent context flooding
+            max_output = 20000
+            if len(combined) > max_output:
+                combined = combined[:max_output] + "\n[... output truncated ...]"
 
             llm_result: TestResult | None = None
             if not spawn_failed:
@@ -443,7 +477,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Failed to parse test result via LLM: %s", exc)
                     llm_result = None
 
             return self._finalize(

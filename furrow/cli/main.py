@@ -218,6 +218,74 @@ def status(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+@click.option("--limit", type=int, default=20, help="Number of history entries to show.")
+def logs(workspace: Path | None, limit: int) -> None:
+    """Show the run history/logs from the persisted state."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if not state.history:
+        click.echo("No history entries found.")
+        return
+    click.echo(f"Furrow run history (last {min(limit, len(state.history))} of {len(state.history)} cycles):")
+    for entry in state.history[-limit:]:
+        click.echo(f"\n  Cycle {entry.cycle} ({entry.timestamp}):")
+        click.echo(f"    Goal: {entry.goal[:100]}{'...' if len(entry.goal) > 100 else ''}")
+        click.echo(f"    Plan: {entry.plan_rationale[:100]}{'...' if len(entry.plan_rationale) > 100 else ''}")
+        click.echo(f"    Tests: {'PASSED' if entry.tests_passed else 'FAILED' if entry.tests_passed is not None else 'N/A'}")
+        if entry.test_summary:
+            click.echo(f"    Test summary: {entry.test_summary[:200]}")
+        if entry.task_summaries:
+            click.echo("    Tasks:")
+            for ts in entry.task_summaries:
+                click.echo(f"      {ts}")
+        if entry.usage and entry.usage.calls > 0:
+            click.echo(f"    Usage: {entry.usage.calls} calls, {entry.usage.total_tokens} tokens (${entry.usage.cost_usd:.6f})")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def cost(workspace: Path | None) -> None:
+    """Show the cost breakdown of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    usage = getattr(state, "usage", None)
+    if usage is None or usage.calls == 0:
+        click.echo("No usage data available.")
+        return
+    click.echo("Furrow run cost breakdown:")
+    click.echo(f"  Total calls:     {usage.calls}")
+    click.echo(f"  Input tokens:    {usage.input_tokens:,}")
+    click.echo(f"  Output tokens:   {usage.output_tokens:,}")
+    click.echo(f"  Total tokens:    {usage.total_tokens:,}")
+    click.echo(f"  Estimated cost:  ${usage.cost_usd:.6f}")
+    if state.history:
+        click.echo("\n  Per-cycle breakdown:")
+        for entry in state.history:
+            u = entry.usage
+            if u and u.calls > 0:
+                click.echo(f"    Cycle {entry.cycle}: {u.calls} calls, {u.total_tokens} tokens (${u.cost_usd:.6f})")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 def reset(workspace: Path | None) -> None:
     """Delete the persisted Furrow run state."""
     run_settings = _run_settings(workspace=workspace)

@@ -12,6 +12,9 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 _UNSET = object()
 
@@ -168,7 +171,9 @@ class Orchestrator:
             self._resume_state_missing = False
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
+            logger.info("No state file found for resume, starting fresh")
 
+        logger.info("Starting run with goal: %s", self.original_goal)
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
@@ -176,13 +181,15 @@ class Orchestrator:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            logger.info("Starting cycle %d", self.cycles)
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
-                plan = await self.planner.plan(self.goal, context=self._context())
+                plan = await self.planner.plan(self.goal, context=self._context(), existing_tasks=self.tasks)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                logger.exception("Planner failed")
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
@@ -205,6 +212,7 @@ class Orchestrator:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                logger.exception("Execution failed")
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
@@ -292,12 +300,14 @@ class Orchestrator:
                              last_summary=test_result.summary)
             try:
                 self.state_store.save(state)
+                logger.debug("State saved to %s", self.state_store.path)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 # The state was NOT written: report the failure (including the
                 # path that could not be written) and do NOT emit STATE_SAVED,
                 # which would tell consumers the state was saved when it was not.
+                logger.error("Failed to save state to %s: %s", self.state_store.path, e)
                 self.event_bus.emit(
                     Event(type=EventType.ERROR,
                          message=f"could not save state to {self.state_store.path}: {e}")
@@ -314,6 +324,8 @@ class Orchestrator:
             else:
                 self._stopped_reason = "goal complete"
 
+        logger.info("Run stopped: %s (cycles=%d, completed=%d, failed=%d, blocked=%d)",
+                    self._stopped_reason, self.cycles, completed, failed, blocked)
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
 
         active = (
@@ -340,9 +352,25 @@ class Orchestrator:
         )
 
     def _context(self) -> str:
+        """Build context for the planner including feedback and workspace state."""
+        parts = []
         if self._feedback:
-            return self._feedback
-        return ""
+            parts.append(f"Previous test failures:\n{self._feedback}")
+        # Add summary of current task states
+        if self.tasks:
+            pending = [t for t in self.tasks if t.status == "pending"]
+            running = [t for t in self.tasks if t.status == "running"]
+            failed = [t for t in self.tasks if t.status == "failed"]
+            blocked = [t for t in self.tasks if t.status == "blocked"]
+            if pending:
+                parts.append(f"Pending tasks: {len(pending)}")
+            if running:
+                parts.append(f"Running tasks: {len(running)}")
+            if failed:
+                parts.append(f"Failed tasks: {len(failed)}")
+            if blocked:
+                parts.append(f"Blocked tasks: {len(blocked)}")
+        return "\n\n".join(parts) if parts else ""
 
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
@@ -428,6 +456,7 @@ class Orchestrator:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
                 self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
+                logger.info("Starting task %s: %s", task.id, task.description)
                 try:
                     result = await worker_for(task).run()
                 except asyncio.CancelledError:
@@ -440,6 +469,7 @@ class Orchestrator:
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     task.status = "pending" if task.attempts <= max_retries else "failed"
+                    logger.error("Task %s raised exception: %s", task.id, task.error)
                     self.event_bus.emit(
                         Event(
                             type=EventType.ERROR,

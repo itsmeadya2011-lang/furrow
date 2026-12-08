@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import signal
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -97,6 +101,12 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+
+# Maximum time (seconds) to wait for a tool to complete before timing out.
+TOOL_TIMEOUT = 30.0
+
+# Maximum total output size for a command (bytes).
+MAX_COMMAND_OUTPUT_BYTES = 50000
 
 
 def _normalize_command(command: str) -> str:
@@ -728,29 +738,56 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
-        if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
-        if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
-        if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
-        if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
-        if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
-        if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
-        return f"unknown tool: {name}"
+        start = time.monotonic()
+        try:
+            if name == "read_file":
+                result = await asyncio.wait_for(
+                    self._read_file(str(args.get("path", ""))), timeout=TOOL_TIMEOUT
+                )
+            elif name == "write_file":
+                if "content" not in args:
+                    return "error: missing content"
+                content = args["content"]
+                if not isinstance(content, str):
+                    return "error: invalid content (expected a string)"
+                result = await asyncio.wait_for(
+                    self._write_file(str(args.get("path", "")), content), timeout=TOOL_TIMEOUT
+                )
+            elif name == "list_files":
+                result = await asyncio.wait_for(
+                    self._list_files(
+                        str(args.get("path", "")) if args.get("path") is not None else "."
+                    ),
+                    timeout=TOOL_TIMEOUT,
+                )
+            elif name == "run_command":
+                result = await asyncio.wait_for(
+                    self._run_command(str(args.get("command", ""))), timeout=self.settings.command_timeout
+                )
+            elif name == "search":
+                result = await asyncio.wait_for(
+                    self._search(
+                        str(args.get("pattern", "")),
+                        str(args.get("path", "")) if args.get("path") is not None else ".",
+                    ),
+                    timeout=TOOL_TIMEOUT,
+                )
+            elif name == "delete_file":
+                result = await asyncio.wait_for(
+                    self._delete_file(str(args.get("path", ""))), timeout=TOOL_TIMEOUT
+                )
+            else:
+                result = f"unknown tool: {name}"
+        except asyncio.TimeoutError:
+            logger.warning("Tool %s timed out after %.1fs", name, TOOL_TIMEOUT)
+            return f"error: tool '{name}' timed out"
+        except Exception as exc:
+            logger.exception("Tool %s raised an exception", name)
+            return f"error: {type(exc).__name__}: {exc}"
+        finally:
+            elapsed = time.monotonic() - start
+            logger.debug("Tool %s completed in %.3fs", name, elapsed)
+        return result
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
@@ -911,6 +948,7 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            logger.warning("Command denied by policy: %s", command)
             return "error: command denied"
         try:
             shlex.split(command)
@@ -946,20 +984,24 @@ class WorkerAgent:
                     **spawn_kwargs,
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            logger.exception("Failed to start command: %s", command)
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
+            logger.warning("Command timed out after %.1fs: %s", timeout, command)
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
-        cap = 20000
+        # Limit total output size to prevent context flooding
+        cap = MAX_COMMAND_OUTPUT_BYTES
         if len(combined) > cap:
-            combined = "[... output truncated ...]\n" + combined[-cap:]
+            combined = combined[:cap] + "\n[... output truncated ...]"
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
+        logger.debug("Command completed (exit=%s, output=%d chars): %s", proc.returncode, len(combined), command[:100])
         return combined
 
     @staticmethod
