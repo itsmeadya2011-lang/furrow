@@ -1293,3 +1293,127 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_replanned_completed_task_resets_attempts(tmp_path, monkeypatch):
+    """A completed task re-planned with different work gets a fresh attempt budget."""
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary=f"did {self.task.id}",
+                success=True,
+                files_changed=[],
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)  # forces a second cycle
+    await orch.run()  # cycle 1: task completes, attempts == 1
+
+    task = orch.tasks[0]
+    assert task.status == "completed"
+    assert task.attempts == 1
+    assert calls == ["t1"]
+
+    # Cycle 2: same task id but different description/files -> new work.
+    # The attempts counter must reset so the task is retried, not failed
+    # immediately due to the carried-over budget.
+    orch.planner = FakePlanner(
+        [TaskModel(id="t1", description="do t1 differently", files=["new.py"])]
+    )
+    await orch.run()  # cycle 2
+
+    task = orch.tasks[0]
+    assert task.status == "completed"
+    assert task.attempts == 1  # reset to 0, then incremented to 1
+    assert calls == ["t1", "t1"]  # run again because it's new work
+
+
+@pytest.mark.asyncio
+async def test_replanned_completed_task_same_description_skips_and_keeps_attempts(
+    tmp_path, monkeypatch
+):
+    """A completed task re-planned with the same work is skipped and keeps its attempts."""
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary=f"did {self.task.id}",
+                success=True,
+                files_changed=[],
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)  # forces a second cycle
+    await orch.run()  # cycle 1: task completes
+
+    task = orch.tasks[0]
+    assert task.status == "completed"
+    assert task.attempts == 1
+
+    # Cycle 2: same description and files -> skipped, attempts unchanged.
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    await orch.run()
+
+    task = orch.tasks[0]
+    assert task.status == "completed"
+    assert task.attempts == 1  # unchanged, not reset
+    assert calls == ["t1"]  # not run again
+
+
+@pytest.mark.asyncio
+async def test_handle_task_exception_uses_helper(tmp_path, monkeypatch):
+    """_handle_task_exception increments attempts, sets status, and emits events."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+
+    task = TaskModel(id="t1", description="do t1", attempts=0)
+    exc = RuntimeError("kaboom")
+    orch._handle_task_exception(task, exc, max_retries=0)
+
+    assert task.attempts == 1
+    assert task.error == "RuntimeError: kaboom"
+    assert task.finished_at is not None
+    assert task.status == "failed"
+
+    events = drain(q)
+    assert any(e.type == EventType.ERROR and "kaboom" in e.message for e in events)
+    assert any(
+        e.type == EventType.TASK_FINISHED and e.data.get("success") is False
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_handle_task_exception_retries_when_budget_remains(tmp_path, monkeypatch):
+    """_handle_task_exception leaves a task pending when retries remain."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+
+    task = TaskModel(id="t1", description="do t1", attempts=1)
+    orch._handle_task_exception(task, RuntimeError("kaboom"), max_retries=2)
+
+    assert task.attempts == 2
+    assert task.status == "pending"  # attempts (2) <= max_retries (2)
