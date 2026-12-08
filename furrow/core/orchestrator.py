@@ -274,7 +274,11 @@ class Orchestrator:
             guard_tripped = False
             if no_signal and sig == self._prev_sig:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                # When no test runner was detected, a second identical cycle
+                # cannot produce a verification signal: there is nothing to
+                # verify. Stop after one unproductive cycle instead of two.
+                threshold = 1 if skipped else 2
+                if self._no_progress >= threshold:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
@@ -283,6 +287,17 @@ class Orchestrator:
                 if sig != self._prev_sig or (test_result.passed and not skipped):
                     self._no_progress = 0
                 self._prev_sig = sig
+
+            # Cost safety limit: stop when the estimated LLM cost exceeds the
+            # configured budget. The state is still saved below so the stopped
+            # reason and usage are persisted for resume/inspection.
+            max_cost = self.settings.max_cost_usd
+            if (
+                max_cost is not None
+                and self._usage.cost_usd >= max_cost
+                and not self._stopped_reason
+            ):
+                self._stopped_reason = "max cost exceeded"
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
@@ -305,7 +320,7 @@ class Orchestrator:
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
-            if guard_tripped:
+            if guard_tripped or self._stopped_reason == "max cost exceeded":
                 break
 
         if not self._stopped_reason:

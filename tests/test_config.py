@@ -185,6 +185,8 @@ def test_numeric_settings_reject_invalid_values():
         Settings(max_retries=-1)
     with pytest.raises(ValidationError):
         Settings(max_task_retries=-1)
+    with pytest.raises(ValidationError):
+        Settings(max_cost_usd=-1)
 
 
 def test_numeric_settings_allow_valid_bounds():
@@ -306,4 +308,22 @@ def test_settings_test_command_empty_becomes_none():
 
 def test_settings_test_command_non_blank_preserved_verbatim():
     assert Settings(test_command="pytest -q").test_command == "pytest -q"
+
+
+def test_settings_max_cost_usd_defaults_to_none():
+    s = Settings()
+    assert s.max_cost_usd is None
+
+
+def test_settings_max_cost_usd_accepts_valid_value():
+    s = Settings(max_cost_usd=5.0)
+    assert s.max_cost_usd == 5.0
+    s = Settings(max_cost_usd=0)
+    assert s.max_cost_usd == 0.0
+
+
+def test_settings_max_cost_usd_env_override(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_COST_USD", "12.5")
+    s = Settings(_env_file=None)
+    assert s.max_cost_usd == 12.5
 

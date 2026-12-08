@@ -132,6 +132,7 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    max_cost_usd: float | None = Field(default=None, ge=0)
 
     @field_validator("test_command", mode="before")
     @classmethod

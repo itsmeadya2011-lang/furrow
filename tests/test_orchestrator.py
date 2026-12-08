@@ -7,7 +7,7 @@ import pytest
 from furrow.agents.planner import Plan
 from furrow.agents.tester import TestResult
 from furrow.agents.worker import WorkerResult
-from furrow.config import RunResult, Settings, TaskModel
+from furrow.config import RunResult, Settings, TaskModel, Usage
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
@@ -233,6 +233,52 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
     orch.tester = FakeTester(passed=False)
     result = await orch.run()
     assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
+async def test_cost_limit_stops_run(tmp_path, monkeypatch):
+    """A run stops when estimated LLM cost exceeds max_cost_usd."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+
+    class CostlyClient:
+        def __init__(self):
+            self.total_usage = Usage(
+                input_tokens=10, output_tokens=20, calls=1, cost_usd=0.5
+            )
+
+    settings = Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        max_cycles=10,
+        max_cost_usd=0.1,
+    )
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(
+        goal="g", client=CostlyClient(), settings=settings, state_store=store
+    )
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "max cost exceeded"
+    assert result.usage.cost_usd >= 0.1
+
+
+@pytest.mark.asyncio
+async def test_skipped_tests_no_progress_guard_stops_after_one_cycle(
+    tmp_path, monkeypatch
+):
+    """When no test runner is detected, the no-progress guard trips after one
+    unproductive cycle instead of two."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=10)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    result = await orch.run()
+    assert result.stopped_reason == "no test runner detected"
+    assert result.cycles == 2
+    assert result.skipped is True
 
 
 @pytest.mark.asyncio
