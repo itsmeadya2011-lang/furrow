@@ -381,12 +381,13 @@ def test_worker_tools():
     assert sorted(names) == [
         "delete_file",
         "list_files",
+        "patch_file",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -399,6 +400,7 @@ def test_worker_tools_include_search_and_delete():
     names = [t["name"] for t in WORKER_TOOLS]
     assert "search" in names
     assert "delete_file" in names
+    assert "patch_file" in names
 
 
 def test_resolve_in_workspace():
@@ -1534,3 +1536,296 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+# Tests for patch_file tool
+
+
+@pytest.mark.asyncio
+async def test_patch_file_basic(tmp_path):
+    """Test basic patch_file functionality."""
+    (tmp_path / "hello.py").write_text("def foo():\n    return 1\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "hello.py",
+                        "diff": """--- a/hello.py
++++ b/hello.py
+@@ -1,2 +1,2 @@
+ def foo():
+-    return 1
++    return 2
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert result.files_changed == ["hello.py"]
+    assert (tmp_path / "hello.py").read_text() == "def foo():\n    return 2\n"
+
+
+@pytest.mark.asyncio
+async def test_patch_file_add_line(tmp_path):
+    """Test adding a line with patch_file."""
+    (tmp_path / "test.txt").write_text("line 1\nline 2\nline 3\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "test.txt",
+                        "diff": """--- a/test.txt
++++ b/test.txt
+@@ -1,3 +1,4 @@
+ line 1
++line 1.5
+ line 2
+ line 3
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch add")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    content = (tmp_path / "test.txt").read_text()
+    assert "line 1.5" in content
+    assert content == "line 1\nline 1.5\nline 2\nline 3\n"
+
+
+@pytest.mark.asyncio
+async def test_patch_file_remove_line(tmp_path):
+    """Test removing a line with patch_file."""
+    (tmp_path / "test.txt").write_text("line 1\nline 2\nline 3\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "test.txt",
+                        "diff": """--- a/test.txt
++++ b/test.txt
+@@ -1,3 +1,2 @@
+ line 1
+-line 2
+ line 3
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch remove")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    content = (tmp_path / "test.txt").read_text()
+    assert content == "line 1\nline 3\n"
+
+
+@pytest.mark.asyncio
+async def test_patch_file_path_escape(tmp_path):
+    """Test that patch_file rejects paths outside workspace."""
+    (tmp_path / "test.txt").write_text("content\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "../evil.txt",
+                        "diff": """--- a/evil.txt
++++ b/evil.txt
+@@ -1 +1 @@
+-content
++evil
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch escape")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "escapes workspace" in b["content"].lower()
+                    found = True
+    assert found
+
+
+@pytest.mark.asyncio
+async def test_patch_file_missing_file(tmp_path):
+    """Test that patch_file returns error for missing file."""
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "missing.txt",
+                        "diff": """--- a/missing.txt
++++ b/missing.txt
+@@ -1 +1 @@
+-old
++new
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch missing")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "not found" in b["content"].lower()
+                    found = True
+    assert found
+
+
+@pytest.mark.asyncio
+async def test_patch_file_invalid_diff(tmp_path):
+    """Test that patch_file returns error for invalid diff."""
+    (tmp_path / "test.txt").write_text("line 1\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "test.txt",
+                        "diff": "not a valid diff",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch invalid")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "invalid diff" in b["content"].lower()
+                    found = True
+    assert found
+
+
+@pytest.mark.asyncio
+async def test_patch_file_context_mismatch(tmp_path):
+    """Test that patch_file returns error when context doesn't match."""
+    (tmp_path / "test.txt").write_text("line 1\nline 2\nline 3\n")
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="patch_file",
+                    arguments={
+                        "path": "test.txt",
+                        "diff": """--- a/test.txt
++++ b/test.txt
+@@ -1,3 +1,3 @@
+ line 1
+-line X
++line 2
+ line 3
+""",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch mismatch")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "mismatch" in b["content"].lower()
+                    found = True
+    assert found

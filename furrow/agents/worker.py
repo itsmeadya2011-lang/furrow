@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -750,6 +751,13 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "patch_file":
+            if "diff" not in args:
+                return "error: missing diff"
+            diff = args["diff"]
+            if not isinstance(diff, str):
+                return "error: invalid diff (expected a string)"
+            return await self._patch_file(str(args.get("path", "")), diff)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +910,121 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _patch_file(self, path: str, diff: str) -> str:
+        """Apply a unified diff to a file."""
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+
+        try:
+            original_content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+
+        # Parse and apply the unified diff
+        try:
+            patched_content = self._apply_unified_diff(original_content, diff)
+        except ValueError as exc:
+            return f"error: invalid diff: {exc}"
+
+        try:
+            await self.client.write_file(resolved, patched_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"patched {path}"
+
+    def _apply_unified_diff(self, original: str, diff: str) -> str:
+        """Apply a unified diff to the original content and return the patched content."""
+        original_lines = original.splitlines(keepends=True)
+        diff_lines = diff.splitlines(keepends=True)
+
+        # Parse the unified diff
+        # Expected format:
+        # --- a/file
+        # +++ b/file
+        # @@ -start,count +start,count @@
+        #  context line
+        # -removed line
+        # +added line
+        #  context line
+
+        i = 0
+        # Skip header lines (--- and +++)
+        while i < len(diff_lines):
+            line = diff_lines[i]
+            if line.startswith("@@"):
+                break
+            i += 1
+        else:
+            raise ValueError("no hunk header found in diff")
+
+        # Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
+        hunk_header = diff_lines[i]
+        i += 1
+
+        import re
+        hunk_match = re.match(r"^@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", hunk_header)
+        if not hunk_match:
+            raise ValueError(f"invalid hunk header: {hunk_header.strip()}")
+
+        old_start = int(hunk_match.group(1)) - 1  # Convert to 0-based index
+        old_count = int(hunk_match.group(2)) if hunk_match.group(2) else 1
+        new_start = int(hunk_match.group(3)) - 1  # Convert to 0-based index
+        new_count = int(hunk_match.group(4)) if hunk_match.group(4) else 1
+
+        # Build the new content
+        result = []
+        result.extend(original_lines[:old_start])
+
+        old_line_idx = old_start
+        while i < len(diff_lines):
+            line = diff_lines[i]
+            if line.startswith(" "):
+                # Context line - must match original
+                if old_line_idx >= len(original_lines):
+                    raise ValueError("context line exceeds original file")
+                if original_lines[old_line_idx] != line[1:]:
+                    raise ValueError(
+                        f"context line mismatch at line {old_line_idx + 1}: "
+                        f"expected {original_lines[old_line_idx]!r}, got {line[1:]!r}"
+                    )
+                result.append(original_lines[old_line_idx])
+                old_line_idx += 1
+            elif line.startswith("-"):
+                # Removed line - must match original
+                if old_line_idx >= len(original_lines):
+                    raise ValueError("removed line exceeds original file")
+                if original_lines[old_line_idx] != line[1:]:
+                    raise ValueError(
+                        f"removed line mismatch at line {old_line_idx + 1}: "
+                        f"expected {original_lines[old_line_idx]!r}, got {line[1:]!r}"
+                    )
+                old_line_idx += 1
+            elif line.startswith("+"):
+                # Added line - add to result
+                result.append(line[1:])
+            elif line.startswith("\\"):
+                # "No newline at end of file" marker - skip
+                pass
+            elif line.startswith("@@"):
+                # Next hunk - not supported in this simple implementation
+                raise ValueError("multiple hunks not supported")
+            else:
+                raise ValueError(f"invalid diff line: {line!r}")
+            i += 1
+
+        # Add remaining original lines
+        result.extend(original_lines[old_line_idx:])
+
+        return "".join(result)
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

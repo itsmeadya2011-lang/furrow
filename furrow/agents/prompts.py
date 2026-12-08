@@ -111,4 +111,16 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "patch_file",
+        "description": "apply a unified diff to a file in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "diff": {"type": "string"},
+            },
+            "required": ["path", "diff"],
+        },
+    },
 ]
