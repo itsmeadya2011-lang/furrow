@@ -193,6 +193,9 @@ def parse_plan(text: str) -> Plan:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        ids = [t.id for t in tasks]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate task IDs in plan")
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]
