@@ -755,6 +755,82 @@ async def test_merge_plan_adopts_result_and_error_from_planned_task(tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_merge_plan_clears_timestamps_when_task_reset_to_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "completed"
+    task.started_at = "2026-01-01T00:00:00+00:00"
+    task.finished_at = "2026-01-01T00:01:00+00:00"
+
+    # Same id, different description -> task counts as new work, reset to pending.
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description="do t1 differently")],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].started_at is None
+    assert plan.tasks[0].finished_at is None
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_clears_timestamps_when_failed_task_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 1  # still within retry budget
+    task.started_at = "2026-01-01T00:00:00+00:00"
+    task.finished_at = "2026-01-01T00:01:00+00:00"
+
+    # Same id, same description -> failed task with attempts left gets retried.
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].started_at is None
+    assert plan.tasks[0].finished_at is None
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_keeps_timestamps_when_task_stays_completed(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "completed"
+    task.started_at = "2026-01-01T00:00:00+00:00"
+    task.finished_at = "2026-01-01T00:01:00+00:00"
+
+    # Same id, same description -> stays completed, timestamps preserved.
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "completed"
+    assert plan.tasks[0].started_at == "2026-01-01T00:00:00+00:00"
+    assert plan.tasks[0].finished_at == "2026-01-01T00:01:00+00:00"
+
+
+@pytest.mark.asyncio
 async def test_resume_restores_no_progress_and_prev_sig(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

@@ -216,6 +216,16 @@ def test_index_script_declares_every_element_reference(client: TestClient) -> No
     assert not undeclared, f"used but never declared: {sorted(undeclared)}"
 
 
+def test_index_renders_files_changed_in_task_panels(client: TestClient) -> None:
+    """Task panels render each task's files_changed list."""
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "files: " in script, "task panels do not render files_changed"
+    assert "task.files_changed" in script, (
+        "task panels do not read files_changed from the task model"
+    )
+
+
 def test_index_status_header_elements_bound_in_script(client: TestClient) -> None:
     """The script binds to every status header element present in the page."""
     html = client.get("/").text

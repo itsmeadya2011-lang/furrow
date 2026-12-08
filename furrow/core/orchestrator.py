@@ -375,6 +375,12 @@ class Orchestrator:
                 old.files = pt.files
                 old.dependencies = pt.dependencies
                 old.status = pt.status
+                # A task that was reset to pending (new work or a retry) must not
+                # carry over stale timestamps from a previous attempt: its first
+                # started_at/finished_at are set when the worker actually runs.
+                if pt.status == "pending":
+                    old.started_at = None
+                    old.finished_at = None
                 # A freshly planned task carries result=None and error=None,
                 # so never let that wipe a result or error already recorded by
                 # a previous cycle. Only adopt non-None values from the plan.
@@ -557,7 +563,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
