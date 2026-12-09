@@ -362,15 +362,24 @@ class Orchestrator:
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
+                        old.attempts = 0  # fresh retry budget for re-planned work
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
-                        pt.status = "pending"
+                    if old_desc == pt.description and old_files == pt.files:
+                        # Same work: retry budget applies
+                        if old.attempts <= max_retries:
+                            pt.status = "pending"
+                            old.attempts = 0  # fresh retry budget for retried task
+                        else:
+                            pt.status = "failed"
                     else:
-                        pt.status = "failed"
+                        # Different work: fresh start with a fresh retry budget
+                        pt.status = "pending"
+                        old.attempts = 0  # fresh retry budget for re-planned work
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
+                    old.attempts = 0  # fresh retry budget for newly pending task
                 old.description = pt.description
                 old.files = pt.files
                 old.dependencies = pt.dependencies

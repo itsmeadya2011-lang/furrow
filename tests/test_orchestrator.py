@@ -819,7 +819,45 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
     await orch.run()  # cycle 2
     assert len(calls) == 2
-    assert orch.tasks[0].attempts == 2
+    # A re-planned task gets a fresh retry budget: attempts reset to 0 then
+    # incremented to 1 when it runs again.
+    assert orch.tasks[0].attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_replanned_task_gets_fresh_retry_budget(tmp_path, monkeypatch):
+    """A task re-planned as new work gets a full fresh retry budget in the new cycle."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary="fail",
+                success=False,
+                files_changed=[],
+                error="boom",
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=5, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)
+    await orch.run()  # cycle 1: task runs once, fails, retried once, then failed
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    assert task.attempts == 2  # 1 initial + 1 retry
+
+    # Cycle 2: re-plan with a different description -> fresh retry budget
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
+    await orch.run()  # cycle 2: task gets fresh budget, runs twice then fails again
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    # Fresh budget: 1 initial + 1 retry = 2 attempts in this cycle
+    assert task.attempts == 2
+    assert len(calls) == 4  # 2 in cycle 1 + 2 in cycle 2
 
 
 @pytest.mark.asyncio
