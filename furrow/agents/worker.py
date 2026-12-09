@@ -719,6 +719,8 @@ class WorkerAgent:
         if self.goal:
             parts.append(f"Overall goal: {self.goal}")
         parts.append(f"Task: {self.task.description}")
+        if self.task.dependencies:
+            parts.append(f"Depends on: {', '.join(self.task.dependencies)}")
         parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
         parts.append(f"Workspace: {self.workspace}")
         return "\n".join(parts)

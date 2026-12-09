@@ -266,7 +266,9 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            sig = "|".join(
+                f"{t.id}:{t.description}:{','.join(sorted(t.files))}" for t in plan.tasks
+            )
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
@@ -316,9 +318,10 @@ class Orchestrator:
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
 
-        active = (
-            [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
-        )
+        # Count all tasks ever planned across all cycles, not just those in
+        # the final plan. Tasks from earlier cycles that were completed,
+        # failed or blocked should still appear in the summary.
+        active = self.tasks
         completed = sum(1 for t in active if t.status == "completed")
         failed = sum(1 for t in active if t.status == "failed")
         blocked = sum(1 for t in active if t.status == "blocked")
@@ -357,11 +360,26 @@ class Orchestrator:
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    # Normalize the comparison so trailing whitespace or a
+                    # reordered file list does not prevent skipping a completed
+                    # task that is genuinely unchanged.
+                    same_desc = old_desc.strip() == pt.description.strip()
+                    same_files = sorted(old_files) == sorted(pt.files)
+                    if same_desc and same_files:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # Same task id but different work: treat as new work.
+                        # Reset all mutable state so stale results, errors,
+                        # attempts and file changes from the previous execution
+                        # do not leak into the new attempt.
                         pt.status = "pending"
+                        old.files_changed = []
+                        old.result = None
+                        old.error = None
+                        old.attempts = 0
+                        old.started_at = None
+                        old.finished_at = None
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
