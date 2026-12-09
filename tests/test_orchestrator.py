@@ -1293,3 +1293,102 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_preserves_skipped_status(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "skipped"
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_skipped_task_is_not_executed(tmp_path, monkeypatch):
+    calls = []
+
+    class SW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()  # cycle 1: task completes
+
+    # Now carry the task over as "skipped" for cycle 2
+    task = orch.tasks[0]
+    task.status = "skipped"
+    calls.clear()  # reset so we can verify the skipped task is not re-run
+    orch._active_ids = {"t1"}
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="do t1")], rationale="r"
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "skipped"
+    await orch._execute(plan)
+    assert calls == []  # the skipped task's worker was never invoked
+
+
+@pytest.mark.asyncio
+async def test_skipped_task_does_not_block_dependents(tmp_path, monkeypatch):
+    calls = []
+
+    class OW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", OW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="1", description="one", status="skipped")
+    t2 = TaskModel(id="2", description="two", dependencies=["1"])
+    orch.tasks = [t1, t2]
+    orch._active_ids = {"1", "2"}
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert by_id["1"] == "skipped"
+    assert by_id["2"] == "completed"
+    assert calls == ["2"]  # dependent ran; skipped task did not block it
+
+
+@pytest.mark.asyncio
+async def test_skipped_task_counted_in_tasks_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()  # cycle 1: task completes
+    # Carry the task over as skipped for cycle 2
+    task = orch.tasks[0]
+    task.status = "skipped"
+    orch._active_ids = {task.id}
+    orch.planner = FakePlanner(tasks=[TaskModel(id=task.id, description=task.description)])
+    result = await orch.run()  # cycle 2: task is skipped, not executed
+    assert result.tasks_skipped == 1
+
+
+def test_done_event_type_exists():
+    from furrow.core.events import EventType
+    assert EventType.DONE.value == "done"

@@ -99,6 +99,7 @@ class RunResult(BaseModel):
     tasks_completed: int = 0
     tasks_failed: int = 0
     tasks_blocked: int = 0
+    tasks_skipped: int = 0
     tests_run: int = 0
     summary: str = ""
     stopped_reason: str = ""

@@ -322,6 +322,7 @@ class Orchestrator:
         completed = sum(1 for t in active if t.status == "completed")
         failed = sum(1 for t in active if t.status == "failed")
         blocked = sum(1 for t in active if t.status == "blocked")
+        tasks_skipped = sum(1 for t in active if t.status == "skipped")
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
@@ -331,6 +332,7 @@ class Orchestrator:
             tasks_completed=completed,
             tasks_failed=failed,
             tasks_blocked=blocked,
+            tasks_skipped=tasks_skipped,
             tests_run=int(getattr(self, "_tests_run", 0) or 0),
             summary=f"stopped: {self._stopped_reason}",
             stopped_reason=self._stopped_reason,
@@ -369,6 +371,8 @@ class Orchestrator:
                         pt.status = "failed"
                 elif old.status == "blocked":
                     pt.status = "blocked"
+                elif old.status == "skipped":
+                    pt.status = "skipped"
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -609,6 +613,16 @@ class Orchestrator:
                         )
                     )
                     unavailable.add(t.id)
+                    continue
+                if t.status == "skipped":
+                    # A skipped task is not executed again: no attempt is
+                    # consumed and it does not block its dependents.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=f"task {t.id} already skipped - not running",
+                        )
+                    )
                     continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
