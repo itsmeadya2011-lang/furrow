@@ -258,6 +258,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesChanged = text(task.files_changed);
+      if (filesChanged) {
+        const files = document.createElement('span');
+        files.textContent = '  files: ' + filesChanged;
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -372,7 +378,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       } else if (type === 'error') {
         line = 'ERROR: ' + text(msg.message);
         color = '#e0685f';
-      } else if (type === 'done') {
+      } else if (type === 'done' || type === 'run_completed') {
         line = 'finished: ' + text(msg.message);
         color = '#57d38c';
       } else {
@@ -759,7 +765,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         result = run_task.result()
         await websocket.send_json(
             {
-                "type": "done",
+                "type": "run_completed",
                 "message": result.summary,
                 "data": result.model_dump(mode="json"),
             }

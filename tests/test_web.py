@@ -332,16 +332,16 @@ def test_websocket_streams_events(
             except WebSocketDisconnect:
                 break
             messages.append(message)
-            if message.get("type") == "done":
+            if message.get("type") == "run_completed":
                 break
 
-    events = [message for message in messages if message.get("type") != "done"]
+    events = [message for message in messages if message.get("type") != "run_completed"]
     assert events, f"expected at least one event message, got {messages}"
     assert any(message.get("type") == "cycle_started" for message in events)
     assert any(message.get("type") == "task_finished" for message in events)
 
     done = messages[-1]
-    assert done["type"] == "done"
+    assert done["type"] == "run_completed"
     assert done["message"] == "done"
     assert done["data"]["passed"] is True
 
@@ -417,7 +417,7 @@ def test_websocket_applies_a_valid_max_cycles_override(
                 message = ws.receive_json()
             except WebSocketDisconnect:
                 break
-            if message.get("type") == "done":
+            if message.get("type") == "run_completed":
                 break
 
     assert fake_orchestrator.instances, "the run must have started"

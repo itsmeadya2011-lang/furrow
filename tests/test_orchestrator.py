@@ -280,6 +280,7 @@ async def test_events(tmp_path, monkeypatch):
     assert EventType.CYCLE_STARTED in types
     assert EventType.TASK_STARTED in types
     assert EventType.TASK_FINISHED in types
+    assert EventType.RUN_COMPLETED in types
 
 
 @pytest.mark.asyncio
@@ -755,6 +756,38 @@ async def test_merge_plan_adopts_result_and_error_from_planned_task(tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_merge_plan_new_work_resets_exhausted_failed_task(tmp_path, monkeypatch):
+    """A failed task with an exhausted retry budget gets a fresh budget when
+    re-planned with a different description (new work)."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary="fail", success=False, files_changed=[], error="boom"
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)
+    await orch.run()  # cycle 1: fails, attempts=1, exhausted (max_task_retries=0)
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    assert task.attempts == 1
+
+    # Cycle 2: same task id, different description => new work, fresh budget.
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
+    await orch.run()  # cycle 2: retried with new description
+    assert task.status == "failed"  # worker still fails
+    assert task.attempts == 1  # reset to 0, then 1 attempt in this cycle
+    assert len(calls) == 2  # one attempt per cycle
+
+
+@pytest.mark.asyncio
 async def test_resume_restores_no_progress_and_prev_sig(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
@@ -819,7 +852,9 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
     await orch.run()  # cycle 2
     assert len(calls) == 2
-    assert orch.tasks[0].attempts == 2
+    # New work resets the attempt budget, so the re-planned task starts at 0
+    # and accumulates 1 attempt in this cycle.
+    assert orch.tasks[0].attempts == 1
 
 
 @pytest.mark.asyncio

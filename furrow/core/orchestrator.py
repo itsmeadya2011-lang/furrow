@@ -325,7 +325,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
-        return RunResult(
+        result = RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
             tasks_completed=completed,
@@ -338,6 +338,22 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+        self.event_bus.emit(
+            Event(
+                type=EventType.RUN_COMPLETED,
+                data={
+                    "passed": result.passed,
+                    "cycles": result.cycles,
+                    "stopped_reason": result.stopped_reason,
+                    "tasks_completed": result.tasks_completed,
+                    "tasks_failed": result.tasks_failed,
+                    "tasks_blocked": result.tasks_blocked,
+                    "tests_run": result.tests_run,
+                    "skipped": result.skipped,
+                },
+            )
+        )
+        return result
 
     def _context(self) -> str:
         if self._feedback:
@@ -353,17 +369,21 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
+                # Same task id but different description or files: new work.
+                is_new_work = old_desc != pt.description or old_files != pt.files
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    if not is_new_work:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # New work for a previously completed task: reset the
+                        # attempt budget so it gets a fresh retry allowance.
                         pt.status = "pending"
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
+                    if is_new_work or old.attempts <= max_retries:
                         pt.status = "pending"
                     else:
                         pt.status = "failed"
@@ -375,6 +395,13 @@ class Orchestrator:
                 old.files = pt.files
                 old.dependencies = pt.dependencies
                 old.status = pt.status
+                if is_new_work:
+                    # New work starts with a clean slate: no prior attempts,
+                    # result, or error should carry over.
+                    pt.attempts = 0
+                    pt.result = None
+                    pt.error = None
+                old.attempts = pt.attempts
                 # A freshly planned task carries result=None and error=None,
                 # so never let that wipe a result or error already recorded by
                 # a previous cycle. Only adopt non-None values from the plan.
@@ -382,6 +409,9 @@ class Orchestrator:
                     old.result = pt.result
                 if pt.error is not None:
                     old.error = pt.error
+                if is_new_work:
+                    old.result = None
+                    old.error = None
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)
