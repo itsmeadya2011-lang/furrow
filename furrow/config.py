@@ -132,6 +132,15 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    # Additional configuration options
+    enable_linting: bool = True
+    enable_type_checking: bool = True
+    commit_on_success: bool = False
+    push_on_success: bool = False
+    base_branch: str | None = None
+    web_host: str = "127.0.0.1"
+    web_port: int = 8000
+    auto_install_deps: bool = False
 
     @field_validator("test_command", mode="before")
     @classmethod

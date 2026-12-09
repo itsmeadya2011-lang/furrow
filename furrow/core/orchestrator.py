@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,10 +13,13 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger, log_metric
 
 _UNSET = object()
 
 _MAX_TEXT = 120
+
+_logger = get_logger(__name__)
 
 
 class Orchestrator:
@@ -178,6 +182,9 @@ class Orchestrator:
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            
+            # Planning phase
+            plan_start = time.monotonic()
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
@@ -188,6 +195,9 @@ class Orchestrator:
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            plan_duration = time.monotonic() - plan_start
+            log_metric(_logger, "furrow.phase.planning_seconds", plan_duration, "seconds", cycle=self.cycles)
+            
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
                                     data={"rationale": plan.rationale, "tasks": len(plan.tasks)}))
             planned = len(plan.tasks)
@@ -200,6 +210,9 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            
+            # Execution phase
+            exec_start = time.monotonic()
             try:
                 await self._execute(plan)
             except asyncio.CancelledError:
@@ -210,6 +223,11 @@ class Orchestrator:
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            exec_duration = time.monotonic() - exec_start
+            log_metric(_logger, "furrow.phase.execution_seconds", exec_duration, "seconds", cycle=self.cycles)
+            
+            # Testing phase
+            test_start = time.monotonic()
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
@@ -221,6 +239,9 @@ class Orchestrator:
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            test_duration = time.monotonic() - test_start
+            log_metric(_logger, "furrow.phase.testing_seconds", test_duration, "seconds", cycle=self.cycles)
+            
             skipped = bool(getattr(test_result, "skipped", False))
             if not skipped:
                 self._tests_run += 1
@@ -255,6 +276,14 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            # Log metrics for monitoring
+            log_metric(_logger, "furrow.cycle_duration_seconds", 0, "seconds", cycle=self.cycles)
+            log_metric(_logger, "furrow.cycle_tasks_planned", len(plan.tasks), "tasks", cycle=self.cycles)
+            log_metric(_logger, "furrow.cycle_llm_calls", cycle_usage.calls, "calls", cycle=self.cycles)
+            log_metric(_logger, "furrow.cycle_llm_tokens", cycle_usage.total_tokens, "tokens", cycle=self.cycles)
+            log_metric(_logger, "furrow.cycle_llm_cost_usd", cycle_usage.cost_usd, "usd", cycle=self.cycles)
+            log_metric(_logger, "furrow.cycle_tests_passed", 1 if test_result.passed else 0, "", cycle=self.cycles)
+            
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[

@@ -21,17 +21,20 @@ Repeat this cycle continuously until explicitly stopped:
 - Each task should be completable in 1-3 tool call rounds.
 - Prefer small, verifiable steps over large risky changes.
 - If the user provides new mid-loop input, incorporate it into the next plan.
+- Use the furrow-planner subagent to generate structured task plans.
 
 ## Execution Rules
 - Always use `subagent_type: "furrow-worker"` when spawning `furrow-worker` agents.
 - Run tests after every cycle, not just at the end.
 - Do not ask for permission during the loop. Execute with `allow` and `ask` fallback as configured.
 - If a worker fails, spawn a `furrow-worker` with the fix instructions.
+- Use the furrow-tester subagent to verify test results.
 
 ## Stopping
 - The loop runs forever. The user stops it with Ctrl+C or by closing the session.
 - Do not ask "should I continue?" at the end of each cycle. Just start the next one.
 - Only stop if there are no tasks left and the goal is fully complete, OR if the user explicitly says stop.
+- Respect `--max-cycles` limit if provided.
 
 ## State Management
 - Maintain a short internal todo list of remaining tasks.
@@ -45,3 +48,17 @@ Repeat this cycle continuously until explicitly stopped:
 - If the session was given a base branch, fast-forward it to your tip and push it so the next run starts from your work.
 - Never force-push or rewrite a published branch.
 - Keep `.furrow/` untracked; it is local scratch state.
+
+## Configuration Options
+The following options can be passed via the `/furrow` command:
+- `--max-cycles <n>`: Maximum number of cycles (0 = unlimited)
+- `--model <model>`: Override the LLM model for this run
+- `--workspace <path>`: Project directory the agent works in
+- `--resume`: Resume the persisted run instead of starting fresh
+- `--web`: Open the web UI at http://127.0.0.1:8000 instead of running in the terminal
+
+## Best Practices
+- Break large goals into multiple cycles; don't try to do everything at once.
+- Use the web UI (`/furrow --web`) for long-running tasks to monitor progress.
+- Check `furrow status` to see the current state of a persisted run.
+- Use `furrow reset` to clear state if you want to start fresh.

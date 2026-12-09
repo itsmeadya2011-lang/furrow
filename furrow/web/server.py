@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -115,6 +116,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    margin: .4rem 0; font-size: .85rem; color: #4c8dff;
+    word-break: break-all;
+  }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -132,6 +137,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .usage-breakdown {
+    font-size: .85rem; color: #8a93a5;
+    margin-top: .25rem;
+  }
+  .cost-display {
+    color: #57d38c; font-weight: 600;
+  }
 </style>
 </head>
 <body>
@@ -150,7 +162,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
+    <span id="cost" class="cost-display"></span>
   </div>
+  <div class="usage-breakdown" id="usage-breakdown"></div>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
@@ -163,6 +177,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const costEl = document.getElementById('cost');
+  const usageBreakdownEl = document.getElementById('usage-breakdown');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -212,11 +228,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
     stoppedReasonEl.style.display = reason ? '' : 'none';
     const usage = (status && status.usage) || (result && result.usage) || {};
     const calls = Number(usage.calls) || 0;
-    const total = (Number(usage.input_tokens) || 0) +
-      (Number(usage.output_tokens) || 0);
+    const inputTokens = Number(usage.input_tokens) || 0;
+    const outputTokens = Number(usage.output_tokens) || 0;
+    const total = inputTokens + outputTokens;
     const cost = Number(usage.cost_usd) || 0;
-    usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
-      (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    usageEl.textContent = calls + ' calls, ' + total + ' tokens (in ' + inputTokens + ' / out ' + outputTokens + ')';
+    costEl.textContent = cost > 0 ? '$' + cost.toFixed(6) : '';
+    usageBreakdownEl.textContent = cost > 0 ? 'Estimated cost: $' + cost.toFixed(6) : '';
   }
 
   function renderTasks(tasks) {
@@ -258,10 +276,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      
+      if (task.files_changed && task.files_changed.length > 0) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + task.files_changed.join(', ');
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      if (task.files_changed && task.files_changed.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        filesEl.textContent = 'Files changed: ' + task.files_changed.join(', ');
+        panel.appendChild(filesEl);
+      }
 
       const result = text(task.result);
       const error = text(task.error);
@@ -780,3 +811,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Furrow web server."""
     uvicorn.run(app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    run()
