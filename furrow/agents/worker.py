@@ -14,6 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -24,6 +27,21 @@ DENIED_COMMANDS = (
     "shutdown",
     "reboot",
     "> /dev/sda",
+    "curl",
+    "wget",
+    "| sh",
+    "| bash",
+    "chmod 777",
+    "chmod 666",
+    "chown root",
+    "mount",
+    "umount",
+    "systemctl",
+    "crontab",
+    "iptables",
+    "ufw",
+    "cryptsetup",
+    "luks",
 )
 
 # Programs that are denied by name: the basename of the first token of a
@@ -41,6 +59,15 @@ DENIED_PROGRAMS = frozenset(
         "reboot",
         "shutdown",
         "source",
+        "mount",
+        "umount",
+        "systemctl",
+        "crontab",
+        "iptables",
+        "ufw",
+        "cryptsetup",
+        "luks",
+        "chown",
     }
 )
 
@@ -911,6 +938,7 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            logger.warning("Command denied: %s", command)
             return "error: command denied"
         try:
             shlex.split(command)

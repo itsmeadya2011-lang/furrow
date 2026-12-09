@@ -122,9 +122,9 @@ def _extract_openai_usage(response: Any) -> Usage:
     return Usage(input_tokens=prompt_tokens, output_tokens=completion_tokens, calls=1)
 
 
-def to_anthropic_tools(tools: list[dict]) -> list[dict]:
+def to_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert neutral tool schemas to Anthropic tool definitions."""
-    converted: list[dict] = []
+    converted: list[dict[str, Any]] = []
     for tool in tools:
         converted.append(
             {
@@ -136,9 +136,9 @@ def to_anthropic_tools(tools: list[dict]) -> list[dict]:
     return converted
 
 
-def to_openai_tools(tools: list[dict]) -> list[dict]:
+def to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert neutral tool schemas to OpenAI function definitions."""
-    converted: list[dict] = []
+    converted: list[dict[str, Any]] = []
     for tool in tools:
         converted.append(
             {
@@ -153,7 +153,7 @@ def to_openai_tools(tools: list[dict]) -> list[dict]:
     return converted
 
 
-def _anthropic_block(block: dict) -> dict:
+def _anthropic_block(block: dict[str, Any]) -> dict[str, Any]:
     btype = block.get("type")
     if btype == "text":
         return {"type": "text", "text": block.get("text", "")}
@@ -173,9 +173,9 @@ def _anthropic_block(block: dict) -> dict:
     return dict(block)
 
 
-def to_anthropic_messages(messages: list[dict]) -> list[dict]:
+def to_anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert neutral messages to Anthropic message format."""
-    converted: list[dict] = []
+    converted: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
         content = message.get("content")
@@ -188,15 +188,15 @@ def to_anthropic_messages(messages: list[dict]) -> list[dict]:
     return converted
 
 
-def to_openai_messages(messages: list[dict]) -> list[dict]:
+def to_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert neutral messages to OpenAI chat completions format."""
-    converted: list[dict] = []
+    converted: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
         content = message.get("content")
         if role == "assistant" and isinstance(content, list):
             text_parts: list[str] = []
-            tool_calls: list[dict] = []
+            tool_calls: list[dict[str, Any]] = []
             for block in content:
                 btype = block.get("type")
                 if btype == "text":
@@ -239,7 +239,7 @@ def to_openai_messages(messages: list[dict]) -> list[dict]:
     return converted
 
 
-def parse_tool_arguments(raw: Any) -> dict:
+def parse_tool_arguments(raw: Any) -> dict[str, Any]:
     """Parse tool call arguments from a dict or JSON string ({} on failure)."""
     if isinstance(raw, dict):
         return raw
@@ -259,15 +259,22 @@ class LLMClient:
         self._openai: AsyncOpenAI | None = None
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
+        self._list_files_cache: dict[str, tuple[list[str], float]] = {}
+        self._cache_ttl: float = 5.0  # seconds
 
     @property
     def anthropic(self) -> AsyncAnthropic:
         if self._anthropic is None:
             api_key = self.settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
             if not api_key:
-                raise ValueError("ANTHROPIC_API_KEY is not set")
+                raise ValueError(
+                    "ANTHROPIC_API_KEY is not set. Set it via environment variable, "
+                    "FURROW_ANTHROPIC_API_KEY, or in .env file."
+                )
             self._anthropic = AsyncAnthropic(
-                api_key=api_key, timeout=self.settings.request_timeout
+                api_key=api_key,
+                timeout=self.settings.request_timeout,
+                max_retries=0,  # We handle retries at our layer
             )
         return self._anthropic
 
@@ -276,9 +283,14 @@ class LLMClient:
         if self._openai is None:
             api_key = self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")
             if not api_key:
-                raise ValueError("OPENAI_API_KEY is not set")
+                raise ValueError(
+                    "OPENAI_API_KEY is not set. Set it via environment variable, "
+                    "FURROW_OPENAI_API_KEY, or in .env file."
+                )
             self._openai = AsyncOpenAI(
-                api_key=api_key, timeout=self.settings.request_timeout
+                api_key=api_key,
+                timeout=self.settings.request_timeout,
+                max_retries=0,  # We handle retries at our layer
             )
         return self._openai
 
@@ -289,7 +301,10 @@ class LLMClient:
             if not base_url.endswith("/v1"):
                 base_url = base_url + "/v1"
             self._ollama = AsyncOpenAI(
-                api_key="ollama", base_url=base_url, timeout=self.settings.request_timeout
+                api_key="ollama",
+                base_url=base_url,
+                timeout=self.settings.request_timeout,
+                max_retries=0,  # We handle retries at our layer
             )
         return self._ollama
 
@@ -364,8 +379,8 @@ class LLMClient:
 
     async def chat(
         self,
-        messages: list[dict],
-        tools: list[dict] | None = None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
         system: str = "",
         model: str | None = None,
     ) -> LLMResponse:
@@ -446,8 +461,8 @@ class LLMClient:
 
     async def _chat_anthropic(
         self,
-        messages: list[dict],
-        tools: list[dict] | None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
         system: str,
         model: str,
     ) -> LLMResponse:
@@ -502,8 +517,8 @@ class LLMClient:
     async def _chat_openai_compatible(
         self,
         client: AsyncOpenAI,
-        messages: list[dict],
-        tools: list[dict] | None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
         system: str,
         model: str,
     ) -> LLMResponse:
@@ -577,8 +592,20 @@ class LLMClient:
         :data:`IGNORED_DIRECTORIES`): they are not first-party source and
         would otherwise bury the real files. A ``*.egg-info`` directory is
         skipped too. The result is sorted so the listing is deterministic.
+
+        Results are cached for ``_cache_ttl`` seconds to avoid repeated
+        directory walks during a single worker session.
         """
-        p = Path(directory)
+        import time
+        p = Path(directory).resolve()
+        cache_key = str(p)
+        now = time.monotonic()
+        cached = self._list_files_cache.get(cache_key)
+        if cached is not None:
+            cached_results, cached_time = cached
+            if now - cached_time < self._cache_ttl:
+                return cached_results
+
         if not p.exists():
             return []
         results: list[str] = []
@@ -592,6 +619,7 @@ class LLMClient:
             for name in files:
                 results.append(os.path.relpath(os.path.join(root, name), p))
         results.sort()
+        self._list_files_cache[cache_key] = (results, now)
         return results
 
 

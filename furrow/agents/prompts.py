@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 PLANNER_PROMPT = """You are a planning agent for an autonomous coding system called Furrow.
 
 Break the user's goal into 1-5 parallelizable tasks. Each task must be:
@@ -49,7 +51,7 @@ tool calls."""
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
 
-WORKER_TOOLS: list[dict] = [
+WORKER_TOOLS: list[dict[str, Any]] = [
     {
         "name": "read_file",
         "description": "read a UTF-8 text file from the workspace.",

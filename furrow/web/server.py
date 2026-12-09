@@ -654,6 +654,13 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
         )
+    except ValueError as exc:
+        # Catch configuration errors like missing API keys
+        logger.error("orchestrator_config_error: %s", str(exc))
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": f"configuration error: {exc}"},
+        )
     run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
     run_task.add_done_callback(_on_run_done)
@@ -724,6 +731,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # override can never reach the orchestrator.
             await _send_error(websocket, _describe_validation_error(validation_error))
             return
+        except ValueError as exc:
+            # Catch configuration errors like missing API keys
+            logger.error("orchestrator_config_error: %s", str(exc))
+            await _send_error(websocket, f"configuration error: {exc}")
+            return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)
         run_task.add_done_callback(_on_run_done)
@@ -751,10 +763,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         _clear_running_flag(run_task)
         if run_task.cancelled():
             return
-        exc = run_task.exception()
-        if exc is not None:
-            logger.error("Furrow run failed: %s", exc)
-            await _send_error(websocket, f"run failed: {exc}")
+        run_exc = run_task.exception()
+        if run_exc is not None:
+            logger.error("Furrow run failed: %s", run_exc)
+            await _send_error(websocket, f"run failed: {run_exc}")
             return
         result = run_task.result()
         await websocket.send_json(

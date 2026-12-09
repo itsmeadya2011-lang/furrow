@@ -75,9 +75,9 @@ def resolve_test_timeout(settings: Settings) -> float:
     return timeout
 
 
-def parse_test_output(output: str) -> list[dict]:
+def parse_test_output(output: str) -> list[dict[str, Any]]:
     """Parse raw test output and return structured failure information."""
-    failures: list[dict] = []
+    failures: list[dict[str, Any]] = []
     seen_locations = set()
 
     # Patterns for pytest-style failures
@@ -374,12 +374,19 @@ class TesterAgent:
         try:
             cmd = await self.detect_command()
             if cmd is None:
+                logger.info("tester_no_runner", workspace=str(self.workspace))
                 return TestResult(
                     passed=True,
                     skipped=True,
                     summary="No test runner detected for this project (tests skipped).",
                     failures=[],
                 )
+
+            logger.info(
+                "tester_detected_command",
+                command=" ".join(cmd),
+                workspace=str(self.workspace),
+            )
 
             # The test-suite timeout is a separate concern from the LLM request
             # timeout: `request_timeout` bounds a single API call, while a test
@@ -411,6 +418,7 @@ class TesterAgent:
                 spawn_error = (
                     f"{type(exc).__name__}: {message}" if message else type(exc).__name__
                 )
+                logger.error("tester_spawn_failed", command=" ".join(cmd), error=spawn_error)
                 returncode = 1
                 stdout = b""
                 stderr = b""
@@ -423,8 +431,10 @@ class TesterAgent:
                     returncode = 1
                     stdout = b""
                     stderr = f"Test command timed out after {timeout:g}s.".encode()
+                    logger.warning("tester_timeout", command=" ".join(cmd), timeout=timeout)
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
+                    logger.info("tester_finished", command=" ".join(cmd), returncode=returncode)
 
             combined = (
                 stdout.decode("utf-8", errors="replace")
@@ -443,7 +453,9 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
-                except Exception:
+                    logger.info("tester_llm_verdict", passed=llm_result.passed)
+                except Exception as exc:
+                    logger.warning("tester_llm_failed", error=str(exc))
                     llm_result = None
 
             return self._finalize(

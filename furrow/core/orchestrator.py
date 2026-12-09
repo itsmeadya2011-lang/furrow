@@ -12,6 +12,9 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 _UNSET = object()
 
@@ -168,8 +171,10 @@ class Orchestrator:
             self._resume_state_missing = False
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
+            logger.info("no_state_file_found", resume=True)
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        logger.info("run_started", goal=self.original_goal, resume=self._resume)
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
@@ -178,12 +183,14 @@ class Orchestrator:
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            logger.info("cycle_started", cycle=self.cycles, goal=self._clip(self.goal, 200))
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                logger.error("planner_failed", cycle=self.cycles, error=str(e))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -193,10 +200,12 @@ class Orchestrator:
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+            logger.info("plan_created", cycle=self.cycles, tasks=planned, rationale=plan.rationale)
             if not plan.tasks:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
+                logger.info("no_tasks_planned", cycle=self.cycles, reason="goal_complete")
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
@@ -206,6 +215,7 @@ class Orchestrator:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                logger.error("execute_failed", cycle=self.cycles, error=str(e))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -233,8 +243,15 @@ class Orchestrator:
             summary = self._escape(self._one_line(test_result.summary))
             if test_result.passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
+                logger.info("tests_passed", cycle=self.cycles, summary=summary)
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
+                logger.warning(
+                    "tests_failed",
+                    cycle=self.cycles,
+                    summary=summary,
+                    failures=test_result.failures,
+                )
             self._last_test_passed = test_result.passed
             self._tests_skipped = skipped
             if skipped:
@@ -243,6 +260,7 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
+                logger.info("tests_skipped", cycle=self.cycles, reason="no_test_runner")
             elif not test_result.passed:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
@@ -266,6 +284,12 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+            logger.info(
+                "cycle_finished",
+                cycle=self.cycles,
+                tests_passed=test_result.passed,
+                skipped=skipped,
+            )
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
@@ -315,6 +339,7 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        logger.info("run_stopped", cycles=self.cycles, reason=self._stopped_reason)
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
@@ -324,6 +349,15 @@ class Orchestrator:
         blocked = sum(1 for t in active if t.status == "blocked")
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
+        )
+        logger.info(
+            "run_summary",
+            cycles=self.cycles,
+            tasks_completed=completed,
+            tasks_failed=failed,
+            tasks_blocked=blocked,
+            tests_run=self._tests_run,
+            total_cost_usd=self._usage.cost_usd,
         )
         return RunResult(
             passed=bool(self._last_test_passed),
@@ -401,7 +435,8 @@ class Orchestrator:
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            wave_ids = {t.id for t in wave}
+            remaining = [t for t in remaining if t.id not in wave_ids]
         return waves
 
     async def _execute(self, plan: Plan) -> None:
@@ -557,7 +592,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
