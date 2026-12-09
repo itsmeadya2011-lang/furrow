@@ -819,7 +819,9 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
     await orch.run()  # cycle 2
     assert len(calls) == 2
-    assert orch.tasks[0].attempts == 2
+    # New work gets a fresh attempt budget: the task ran once in cycle 2
+    # after its attempts were reset to 0 by the merge.
+    assert orch.tasks[0].attempts == 1
 
 
 @pytest.mark.asyncio
@@ -1293,3 +1295,103 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_attempts_for_completed_task_with_changed_description(
+    tmp_path, monkeypatch
+):
+    """A completed task re-planned with a different description counts as new work
+    and gets a fresh attempt budget."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "completed"
+    task.attempts = 3  # stale exhausted counter
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description="completely different description",
+                         dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_attempts_for_completed_task_with_changed_files(
+    tmp_path, monkeypatch
+):
+    """A completed task re-planned with different files counts as new work
+    and gets a fresh attempt budget."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "completed"
+    task.attempts = 3  # stale exhausted counter
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description,
+                         files=["new_file.py"], dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_attempts_for_unknown_status_task(tmp_path, monkeypatch):
+    """A task with an unknown prior status (e.g. "running") treated as new work
+    gets a fresh attempt budget."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "running"  # unknown/shouldn't persist but defensively handled
+    task.attempts = 3
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description,
+                         dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_keeps_attempts_for_failed_task_being_retried(tmp_path, monkeypatch):
+    """A failed task re-planned with the same work is a retry, not new work:
+    its attempt counter is preserved so the retry budget is enforced."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 1  # one attempt used, retry budget remains
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description,
+                         dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 1  # unchanged: still a retry of the same work

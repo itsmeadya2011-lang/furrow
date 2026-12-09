@@ -361,7 +361,12 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # Same task id, different description or files: this
+                        # counts as new work, so the task gets a fresh attempt
+                        # budget instead of inheriting a stale (possibly
+                        # exhausted) retry counter from the completed task.
                         pt.status = "pending"
+                        old.attempts = 0
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
@@ -370,7 +375,9 @@ class Orchestrator:
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
+                    # Unknown prior status (e.g. "running"): treat as new work.
                     pt.status = "pending"
+                    old.attempts = 0
                 old.description = pt.description
                 old.files = pt.files
                 old.dependencies = pt.dependencies
@@ -557,7 +564,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

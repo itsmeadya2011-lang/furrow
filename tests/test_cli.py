@@ -303,6 +303,45 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_passes_test_command_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    result = runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--test-command",
+            "pytest -q --timeout=60",
+            "--workspace",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -q --timeout=60"
+
+
+def test_resume_passes_model_and_test_command_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--model", "claude-opus-4",
+         "--test-command", "pytest -q"],
+    )
+
+    assert result.exit_code == 0
+    kwargs = fake_orchestrator.init_kwargs
+    assert kwargs["resume"] is True
+    run_settings = kwargs["settings"]
+    assert str(run_settings.model) == "claude-opus-4"
+    assert run_settings.test_command == "pytest -q"
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
