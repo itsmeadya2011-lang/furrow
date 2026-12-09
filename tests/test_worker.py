@@ -713,7 +713,8 @@ def test_is_command_denied_allows_special_write_targets(tmp_path):
 
 
 def test_is_command_denied_wrapper_bypass(tmp_path):
-    """Guard-level tests for wrapper program bypasses (sudo, command, env, nohup)."""
+    """Guard-level tests for wrapper program bypasses (sudo, command, env,
+    nohup, timeout, nice, stdbuf, setsid, ionice)."""
     denied_commands = [
         "sudo fdisk /dev/sda",
         "command mkfs.ext4 /dev/sda",
@@ -723,12 +724,39 @@ def test_is_command_denied_wrapper_bypass(tmp_path):
         "exec fdisk /dev/sda",
         "sudo rm -rf /",
         "env chmod -R 777 /",
+        "timeout 5 rm -rf /",
+        "timeout -k 5 10 rm -rf /",
+        "timeout -s KILL 5 rm -rf /",
+        "timeout --foreground 5 rm -rf /",
+        "timeout 5 -- rm -rf /",
+        "timeout 5 sudo rm -rf /",
+        "sudo timeout 5 rm -rf /",
+        "nice rm -rf /",
+        "nice -n 10 rm -rf /",
+        "nice -n10 rm -rf /",
+        "stdbuf -oL shutdown -h now",
+        "stdbuf -o L rm -rf /",
+        "setsid mkfs.ext4 /dev/sda",
+        "setsid --wait rm -rf /",
+        "ionice -c2 rm -rf /",
+        "ionice -c 2 -n 4 rm -rf /",
+        "timeout 5 git push --force",
+        "nice tee /etc/passwd",
+        "timeout 5 bash -c 'rm -rf /'",
     ]
     allowed_commands = [
         "echo rm",
         "echo chmod",
         "git status",
         "ls -f",
+        "timeout 5 pytest -q",
+        "timeout -k 5 10 sleep 1",
+        "nice -n 10 make test",
+        "nice pytest",
+        "stdbuf -oL pytest",
+        "setsid pytest",
+        "ionice -c2 pytest",
+        "timeout 5 ls -la",
     ]
 
     for cmd in denied_commands:

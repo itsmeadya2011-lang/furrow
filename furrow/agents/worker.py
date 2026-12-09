@@ -86,7 +86,21 @@ _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "command",
+        "env",
+        "nohup",
+        "exec",
+        "timeout",
+        "nice",
+        "stdbuf",
+        "setsid",
+        "ionice",
+    }
+)
 
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
@@ -166,6 +180,10 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "env": {"-u", "--unset", "-C", "--chdir"},
+        "nice": {"-n", "--adjustment"},
+        "timeout": {"-k", "--kill-after", "-s", "--signal"},
+        "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+        "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-u", "--uid"},
     }
     i = 0
     while i < len(tokens):
@@ -201,6 +219,14 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
                     i += 1
                     continue
                 break
+            # ``timeout <duration> command ...``: the first positional token
+            # after the options is a duration, not the program; skip exactly
+            # one duration token (and a following ``--`` if present) before
+            # resuming wrapper unwrapping.
+            if base == "timeout" and i < len(tokens):
+                i += 1
+                if i < len(tokens) and tokens[i] == "--":
+                    i += 1
             continue
         break
     if i >= len(tokens):
