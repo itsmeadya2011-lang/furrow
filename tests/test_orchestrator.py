@@ -977,7 +977,8 @@ async def test_state_saved_is_emitted_only_for_cycles_whose_save_succeeded(tmp_p
 
     def flaky_save(state):
         attempts.append(1)
-        if len(attempts) == 1:
+        # Fail the first 3 attempts (cycle 1's 3 retries), then succeed
+        if len(attempts) <= 3:
             raise OSError("disk full")
         return original_save(state)
 
@@ -987,7 +988,8 @@ async def test_state_saved_is_emitted_only_for_cycles_whose_save_succeeded(tmp_p
 
     assert isinstance(result, RunResult)
     assert result.cycles == 2
-    assert len(attempts) == 2
+    # Cycle 1: 3 failed retries, Cycle 2: 1 success = 4 total attempts
+    assert len(attempts) == 4
     events = drain(q)
     state_saved = [e for e in events if e.type == EventType.STATE_SAVED]
     errors = [e for e in events if e.type == EventType.ERROR]

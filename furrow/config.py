@@ -37,6 +37,8 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    # Priority for execution ordering (higher = more important, default=0)
+    priority: int = Field(default=0, ge=0)
 
     @field_validator("status", mode="before")
     @classmethod
@@ -132,6 +134,9 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    # Cost budget controls (0 = unlimited)
+    max_cost_usd: float = Field(default=0.0, ge=0.0, description="Maximum USD cost for entire run")
+    max_cycle_cost_usd: float = Field(default=0.0, ge=0.0, description="Maximum USD cost per cycle")
 
     @field_validator("test_command", mode="before")
     @classmethod

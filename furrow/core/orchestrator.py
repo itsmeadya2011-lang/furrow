@@ -12,6 +12,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import clear_run_context, get_logger, new_run_id, set_run_context
 
 _UNSET = object()
 
@@ -163,6 +164,12 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        # Set up correlation IDs for structured logging
+        run_id = new_run_id()
+        set_run_context(run_id=run_id)
+        logger = get_logger("furrow.orchestrator")
+        logger.info("run_started", goal=self.original_goal, run_id=run_id, max_cycles=self.settings.max_cycles)
+
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -176,14 +183,18 @@ class Orchestrator:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            set_run_context(cycle=self.cycles)
+            logger.info("cycle_started", cycle=self.cycles)
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
+                logger.info("plan_created", rationale=plan.rationale, task_count=len(plan.tasks))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                logger.error("planner_failed", error=str(e))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -206,17 +217,21 @@ class Orchestrator:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                logger.error("execute_failed", error=str(e))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
+            logger.info("test_started")
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
+                logger.info("test_finished", passed=test_result.passed, skipped=test_result.skipped)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
+                logger.error("tester_failed", error=str(e))
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
                 self._accumulate_usage()
@@ -255,6 +270,37 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            # Check cost budget controls
+            if self.settings.max_cycle_cost_usd > 0 and cycle_usage.cost_usd > self.settings.max_cycle_cost_usd:
+                self._stopped_reason = f"max cycle cost exceeded: ${cycle_usage.cost_usd:.6f} > ${self.settings.max_cycle_cost_usd:.6f}"
+                logger.warning("max_cycle_cost_exceeded", cycle_cost=cycle_usage.cost_usd, limit=self.settings.max_cycle_cost_usd)
+                self.history.append(HistoryEntry(
+                    cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
+                    task_summaries=[
+                        f"{t.id}: {self._clip(t.description, 60)} ({t.status})"
+                        for t in self.tasks
+                    ],
+                    tests_passed=test_result.passed, test_summary=test_result.summary,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    usage=cycle_usage,
+                ))
+                self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+                break
+            if self.settings.max_cost_usd > 0 and self._usage.cost_usd > self.settings.max_cost_usd:
+                self._stopped_reason = f"max run cost exceeded: ${self._usage.cost_usd:.6f} > ${self.settings.max_cost_usd:.6f}"
+                logger.warning("max_run_cost_exceeded", total_cost=self._usage.cost_usd, limit=self.settings.max_cost_usd)
+                self.history.append(HistoryEntry(
+                    cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
+                    task_summaries=[
+                        f"{t.id}: {self._clip(t.description, 60)} ({t.status})"
+                        for t in self.tasks
+                    ],
+                    tests_passed=test_result.passed, test_summary=test_result.summary,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    usage=cycle_usage,
+                ))
+                self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+                break
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -290,21 +336,34 @@ class Orchestrator:
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary)
-            try:
-                self.state_store.save(state)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                # The state was NOT written: report the failure (including the
-                # path that could not be written) and do NOT emit STATE_SAVED,
-                # which would tell consumers the state was saved when it was not.
-                self.event_bus.emit(
-                    Event(type=EventType.ERROR,
-                         message=f"could not save state to {self.state_store.path}: {e}")
-                )
-            else:
-                self.event_bus.emit(Event(type=EventType.STATE_SAVED,
-                                        data={"path": str(self.state_store.path)}))
+            # Retry state save with exponential backoff
+            max_save_retries = 3
+            save_delay = 0.5  # seconds
+            for attempt in range(max_save_retries):
+                try:
+                    self.state_store.save(state)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if attempt < max_save_retries - 1:
+                        logger.warning("state_save_failed_retrying", attempt=attempt + 1, max_retries=max_save_retries, error=str(e))
+                        await asyncio.sleep(save_delay)
+                        save_delay *= 2  # exponential backoff
+                        continue
+                    # The state was NOT written: report the failure (including the
+                    # path that could not be written) and do NOT emit STATE_SAVED,
+                    # which would tell consumers the state was saved when it was not.
+                    self.event_bus.emit(
+                        Event(type=EventType.ERROR,
+                             message=f"could not save state to {self.state_store.path}: {e}")
+                    )
+                    logger.error("state_save_failed_final", error=str(e), path=str(self.state_store.path))
+                    break
+                else:
+                    # Save succeeded - emit STATE_SAVED and exit retry loop
+                    self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                            data={"path": str(self.state_store.path)}))
+                    break
             if guard_tripped:
                 break
 
@@ -322,6 +381,12 @@ class Orchestrator:
         completed = sum(1 for t in active if t.status == "completed")
         failed = sum(1 for t in active if t.status == "failed")
         blocked = sum(1 for t in active if t.status == "blocked")
+
+        logger.info("run_finished", stopped_reason=self._stopped_reason, cycles=self.cycles,
+                    tasks_completed=completed, tasks_failed=failed, tasks_blocked=blocked,
+                    tests_run=int(getattr(self, "_tests_run", 0) or 0),
+                    usage=self._usage.model_dump())
+        clear_run_context()
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
@@ -388,7 +453,21 @@ class Orchestrator:
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
+        """Compute dependency waves and sort tasks by priority within each wave.
+
+        Priority rules (highest first):
+        1. Tasks with more dependents (unblock more work)
+        2. Tasks that have failed and are being retried (don't waste retries)
+        3. Tasks with higher explicit priority value
+        """
         ids = {t.id for t in tasks}
+        # Compute number of dependents for each task
+        dependent_counts: dict[str, int] = {t.id: 0 for t in tasks}
+        for t in tasks:
+            for dep in t.dependencies:
+                if dep in dependent_counts:
+                    dependent_counts[dep] += 1
+
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
         remaining = list(tasks)
@@ -398,6 +477,12 @@ class Orchestrator:
                 for t in remaining:
                     t.status = "blocked"
                 break
+            # Sort by priority: more dependents first, then retries, then explicit priority
+            wave.sort(key=lambda t: (
+                -dependent_counts.get(t.id, 0),
+                -t.attempts,  # tasks that failed and are retrying first
+                -t.priority,
+            ))
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
@@ -427,6 +512,9 @@ class Orchestrator:
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
+                set_run_context(task_id=task.id)
+                logger = get_logger("furrow.orchestrator")
+                logger.info("task_started", task_id=task.id, description=task.description)
                 self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
                 try:
                     result = await worker_for(task).run()
@@ -498,6 +586,7 @@ class Orchestrator:
                     detail = self._escape(self._one_line(task.error or "unknown error"))
                     if task.status == "completed":
                         self._say(f"[green]Task {task_id} completed[/green]")
+                        logger.info("task_completed", task_id=task.id, files_changed=task.files_changed)
                     elif task.status == "pending":
                         self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
                         self.event_bus.emit(
@@ -505,8 +594,10 @@ class Orchestrator:
                                  message=f"task {task.id} failed, retrying "
                                          f"(attempt {task.attempts} of {max_retries + 1})")
                         )
+                        logger.warning("task_failed_retrying", task_id=task.id, error=task.error, attempt=task.attempts)
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        logger.error("task_failed", task_id=task.id, error=task.error, attempts=task.attempts)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -541,8 +632,12 @@ class Orchestrator:
                                  message=f"task {task.id} failed, retrying "
                                          f"(attempt {task.attempts} of {max_retries + 1})")
                         )
+                        logger.warning("task_failed_retrying", task_id=task.id, error=task.error, attempt=task.attempts)
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        logger.error("task_failed", task_id=task.id, error=task.error, attempts=task.attempts)
+                finally:
+                    set_run_context(task_id=None)
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.

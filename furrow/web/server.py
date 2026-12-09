@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button.active { background: #2d4a6e; border-color: #4c8dff; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,11 +95,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .filter-bar {
+    display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem;
+    padding: .5rem; background: #171b23; border: 1px solid #2b3240; border-radius: 6px;
+  }
+  .filter-bar select, .filter-bar input {
+    padding: .4rem .6rem; background: #10131a; color: inherit;
+    border: 1px solid #2b3240; border-radius: 4px; font: inherit;
+  }
+  .filter-bar select { min-width: 10rem; }
+  .filter-bar input { flex: 1 1 15rem; }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
-    background: #171b23;
+    background: #171b23; transition: opacity .15s, transform .15s;
   }
+  .panel.hidden { display: none; }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
   }
@@ -132,6 +144,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .highlight { background: #3d2a10; padding: 0 2px; border-radius: 2px; }
 </style>
 </head>
 <body>
@@ -152,6 +165,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
 </div>
+<div class="filter-bar">
+  <select id="status-filter">
+    <option value="">All Statuses</option>
+    <option value="pending">Pending</option>
+    <option value="running">Running</option>
+    <option value="completed">Completed</option>
+    <option value="failed">Failed</option>
+    <option value="blocked">Blocked</option>
+    <option value="skipped">Skipped</option>
+  </select>
+  <input id="task-search" type="search" placeholder="Search tasks (id, description, files)..." />
+  <button id="clear-filters">Clear Filters</button>
+</div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
 <script>
@@ -163,6 +189,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const statusFilterEl = document.getElementById('status-filter');
+  const taskSearchEl = document.getElementById('task-search');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -170,6 +198,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let reconnectTimer = null;
   let statusTimer = null;
   let clientStarted = false;
+  let allTasks = [];  // Store all tasks for filtering
 
   function append(line) {
     logEl.textContent += line + '\n';
@@ -178,6 +207,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function text(value) {
     return value === undefined || value === null ? '' : String(value);
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  function createHighlightedText(text, query) {
+    const fragment = document.createDocumentFragment();
+    if (!query || !text) {
+      fragment.appendChild(document.createTextNode(text));
+      return fragment;
+    }
+    const regex = new RegExp('(' + query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+    const parts = text.split(regex);
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 0) {
+        fragment.appendChild(document.createTextNode(parts[i]));
+      } else {
+        const span = document.createElement('span');
+        span.className = 'highlight';
+        span.textContent = parts[i];
+        fragment.appendChild(span);
+      }
+    }
+    return fragment;
   }
 
   // The task status is planned by the LLM, so it is untrusted input: it is
@@ -200,6 +256,45 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return 'unknown';
   }
 
+  function applyFilters() {
+    const statusFilter = statusFilterEl.value;
+    const searchQuery = taskSearchEl.value.toLowerCase().trim();
+
+    document.querySelectorAll('#tasks .panel').forEach(panel => {
+      const taskId = panel.dataset.taskId;
+      const task = allTasks.find(t => t.id === taskId);
+      if (!task) return;
+
+      const status = text(task.status) || 'pending';
+      const desc = text(task.description) || '';
+      const files = (task.files || []).join(' ');
+      const filesChanged = (task.files_changed || []).join(' ');
+      const result = text(task.result) || '';
+      const error = text(task.error) || '';
+
+      let matches = true;
+
+      // Status filter
+      if (statusFilter && status !== statusFilter) {
+        matches = false;
+      }
+
+      // Search filter
+      if (matches && searchQuery) {
+        const searchText = (taskId + ' ' + desc + ' ' + files + ' ' + filesChanged + ' ' + result + ' ' + error).toLowerCase();
+        if (!searchText.includes(searchQuery)) {
+          matches = false;
+        }
+      }
+
+      if (matches) {
+        panel.classList.remove('hidden');
+      } else {
+        panel.classList.add('hidden');
+      }
+    });
+  }
+
   function renderStatus(status, result, running) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
     cycleEl.textContent =
@@ -220,10 +315,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function renderTasks(tasks) {
+    allTasks = tasks || [];
     while (tasksEl.firstChild) {
       tasksEl.removeChild(tasksEl.firstChild);
     }
-    const list = tasks || [];
+    const list = allTasks;
     if (list.length === 0) {
       const hint = document.createElement('p');
       hint.className = 'panel-empty';
@@ -237,6 +333,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const panel = document.createElement('div');
       panel.className = 'panel';
       panel.id = 'task-' + text(task.id);
+      panel.dataset.taskId = text(task.id);
 
       const head = document.createElement('div');
       head.className = 'panel-head';
@@ -251,13 +348,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       const desc = document.createElement('div');
       desc.className = 'panel-desc';
-      desc.textContent = text(task.description);
+      desc.appendChild(createHighlightedText(text(task.description), taskSearchEl.value));
 
       const meta = document.createElement('div');
       meta.className = 'panel-meta';
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      if (task.priority !== undefined && task.priority > 0) {
+        const priority = document.createElement('span');
+        priority.textContent = 'priority: ' + task.priority;
+        priority.style.color = '#4c8dff';
+        meta.appendChild(priority);
+      }
+      if (task.files && task.files.length) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + task.files.join(', ');
+        files.style.color = '#8a93a5';
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -268,18 +377,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (result) {
         const resultEl = document.createElement('div');
         resultEl.className = 'panel-result';
-        resultEl.textContent = result;
+        resultEl.appendChild(createHighlightedText(result, taskSearchEl.value));
         panel.appendChild(resultEl);
       }
       if (error) {
         const errorEl = document.createElement('div');
         errorEl.className = 'panel-error';
-        errorEl.textContent = error;
+        errorEl.appendChild(createHighlightedText(error, taskSearchEl.value));
         panel.appendChild(errorEl);
       }
 
       tasksEl.appendChild(panel);
     });
+    applyFilters();
   }
 
   async function loadState() {
@@ -443,6 +553,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   };
   document.getElementById('clearlog').onclick = function () {
     logEl.textContent = '';
+  };
+  statusFilterEl.onchange = applyFilters;
+  taskSearchEl.oninput = applyFilters;
+  document.getElementById('clear-filters').onclick = function () {
+    statusFilterEl.value = '';
+    taskSearchEl.value = '';
+    applyFilters();
   };
 
   loadState();

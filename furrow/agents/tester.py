@@ -223,8 +223,16 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            # Check for vitest config first (more specific)
+            for pattern in ["vitest.config.*", "vitest.*.config.*"]:
+                for _f in self.workspace.glob(pattern):
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        return ["pnpm", "test", "--silent"]
+                    if (self.workspace / "yarn.lock").is_file():
+                        return ["yarn", "test", "--silent"]
+                    return ["npm", "test", "--silent"]
+            # Check for jest config
+            for pattern in ["jest.config.*", "jest.*.config.*"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -251,14 +259,29 @@ class TesterAgent:
                 return ["yarn", "test", "--silent"]
             return ["npm", "test", "--silent"]
 
+        # Python project markers (enhanced with hatch, poetry, setup.py)
         python_markers = [
             "pyproject.toml",
             "pytest.ini",
             "setup.cfg",
             "tox.ini",
             "requirements.txt",
+            "hatch.toml",
+            "poetry.lock",
+            "setup.py",
         ]
         if any((self.workspace / m).is_file() for m in python_markers):
+            # Check if it's a hatch project with test command
+            if (self.workspace / "pyproject.toml").is_file():
+                try:
+                    import tomllib
+                    with open(self.workspace / "pyproject.toml", "rb") as fh:
+                        pyproject = tomllib.load(fh)
+                    # Check for hatch test environment
+                    if pyproject.get("tool", {}).get("hatch", {}).get("envs", {}).get("test"):
+                        return [sys.executable, "-m", "hatch", "run", "test:pytest"]
+                except (OSError, UnicodeError, ValueError, ImportError):
+                    pass
             return [sys.executable, "-m", "pytest", "-q"]
 
         # A bare tests/ directory with no other language markers -> pytest

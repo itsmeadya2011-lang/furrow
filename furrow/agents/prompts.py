@@ -14,11 +14,15 @@ Return JSON only (no markdown, no explanation) with this shape:
       "id": "1",
       "description": "Implement user authentication with JWT",
       "files": ["src/auth.py", "tests/test_auth.py"],
-      "dependencies": []
+      "dependencies": [],
+      "priority": 5
     }
   ],
   "rationale": "Brief explanation of the plan"
 }
+
+Optional fields:
+- "priority": integer (0-10, default 0). Higher = more important. Use for tasks that unblock others or are critical path.
 
 If the goal is too large for one cycle, say so in rationale and break it
 into the most critical first slice."""

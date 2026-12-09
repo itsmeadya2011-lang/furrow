@@ -191,11 +191,29 @@ def test_index_contains_ui_hooks(client: TestClient) -> None:
 
 
 def test_index_uses_text_content_for_untrusted_text(client: TestClient) -> None:
-    """Task text is assigned via textContent, never innerHTML interpolation."""
+    """Untrusted text is assigned via textContent through createHighlightedText,
+    which builds DOM nodes safely. No innerHTML interpolation of raw values is used."""
     html = client.get("/").text
 
+    # The escapeHtml function uses textContent to safely escape HTML (used elsewhere)
     assert "textContent" in html
-    assert "innerHTML" not in html
+    assert "escapeHtml" in html
+
+    # Untrusted task fields (description, result, error) are passed through
+    # createHighlightedText which uses textContent and createElement, never innerHTML.
+    assert "createHighlightedText" in html
+    assert "createHighlightedText(text(task.description" in html
+    assert "createHighlightedText(result" in html
+    assert "createHighlightedText(error" in html
+
+    # The goal display (user input) uses textContent directly
+    assert "goalDisplayEl.textContent" in html
+
+    # Verify no direct innerHTML assignment of untrusted values
+    # (innerHTML is only used in escapeHtml's internal implementation)
+    # Count occurrences: should only be in escapeHtml function
+    inner_html_count = html.count("innerHTML")
+    assert inner_html_count == 1, f"Expected 1 innerHTML (in escapeHtml), found {inner_html_count}"
 
 
 def test_index_script_declares_every_element_reference(client: TestClient) -> None:
