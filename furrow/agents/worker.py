@@ -82,7 +82,7 @@ _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
-_MAX_SUBSTITUTION_DEPTH = 3
+_MAX_SUBSTITUTION_DEPTH = 6
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
@@ -672,7 +672,7 @@ class WorkerAgent:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
                 if response.stop_reason in TRUNCATED_STOP_REASONS:
                     return WorkerResult(
-                        summary=summary,
+                        summary=(summary if response.text.strip() else "Worker response truncated before completion."),
                         success=False,
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
