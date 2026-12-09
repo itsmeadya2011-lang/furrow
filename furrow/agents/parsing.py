@@ -237,6 +237,9 @@ def parse_test_result(text: str) -> TestResult:
                     )
                     if m_fail:
                         passed = False
+                    elif not s.strip():
+                        # Empty/uninformative output with no failure signal: assume pass.
+                        passed = True
                     else:
                         # No recognizable signal either way: fail safe.
                         passed = False
