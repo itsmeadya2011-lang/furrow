@@ -570,23 +570,40 @@ def test_tester_run_exception_includes_message_in_failures(tmp_path, monkeypatch
     assert head_start not in prompt
 
 
-def test_green_command_contradictory_verdict_is_failed(tmp_path, monkeypatch):
-    (tmp_path / "pyproject.toml").write_text("[project]\n")
-
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-
-    client = FakeLLMClient(response='{"passed": true, "summary": "all good", "failures": ["boom"]}')
+def test_green_command_contradictory_verdict_is_failed(tmp_path):
+    """Test that _finalize correctly handles contradictory LLM verdicts.
+    
+    This tests the internal _finalize logic directly, since the optimization
+    correctly skips LLM calls for clean green output (exit 0, no failure keywords).
+    """
+    from furrow.agents.tester import TesterAgent
+    from furrow.config import TestResult
+    
     agent = TesterAgent(
-        client=client,
         settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
         workspace=tmp_path,
     )
-
-    res = run(agent.run("goal", []))
-
+    
+    # Create a contradictory LLM result: passed=True but with failures listed
+    llm_result = TestResult(
+        passed=True,
+        summary="all good",
+        failures=["boom"],
+    )
+    
+    # Zero exit code, clean output
+    combined = "5 passed in 0.12s\n"
+    
+    res = agent._finalize(
+        llm_result=llm_result,
+        returncode=0,
+        combined=combined,
+        spawn_failed=False,
+        spawn_error="",
+        timed_out=False,
+        timeout=600.0,
+    )
+    
     assert res.passed is False
     assert "boom" in res.failures
     assert "pass" in res.summary.lower()

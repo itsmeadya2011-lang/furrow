@@ -381,12 +381,13 @@ def test_worker_tools():
     assert sorted(names) == [
         "delete_file",
         "list_files",
+        "patch_file",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]

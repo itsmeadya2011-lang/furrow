@@ -436,15 +436,38 @@ class TesterAgent:
 
             llm_result: TestResult | None = None
             if not spawn_failed:
-                # A runner that never started has no output worth summarising.
-                prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
-                try:
-                    response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                # Optimization: skip LLM call only when outcome is unambiguously a clean pass.
+                # - Zero exit + no failure keywords + no "no tests" phrases = definite pass
+                # - All other cases: call LLM for structured summary/failure extraction
+                #   (non-zero exit, zero exit with ambiguous output, contradictory verdicts)
+                needs_llm = True
+                if returncode == 0:
+                    # Check for phrases that indicate zero tests ran or other ambiguous outcomes
+                    has_no_tests_phrase = any(
+                        phrase in combined.lower()
+                        for phrase in [
+                            "no tests",
+                            "0 tests",
+                            "zero tests",
+                            "no test",
+                            "collected 0",
+                            "collected 0 items",
+                        ]
                     )
-                    llm_result = parse_test_result(response)
-                except Exception:
-                    llm_result = None
+                    if not _has_failure_keywords(combined) and not has_no_tests_phrase:
+                        # Zero exit + no failure keywords + no "no tests" phrases = definite pass
+                        needs_llm = False
+
+                if needs_llm:
+                    # A runner that never started has no output worth summarising.
+                    prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
+                    try:
+                        response = await self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        )
+                        llm_result = parse_test_result(response)
+                    except Exception:
+                        llm_result = None
 
             return self._finalize(
                 llm_result=llm_result,

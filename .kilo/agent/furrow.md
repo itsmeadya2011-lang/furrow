@@ -21,12 +21,15 @@ Repeat this cycle continuously until explicitly stopped:
 - Each task should be completable in 1-3 tool call rounds.
 - Prefer small, verifiable steps over large risky changes.
 - If the user provides new mid-loop input, incorporate it into the next plan.
+- Use the `patch_file` tool for efficient partial edits instead of full file rewrites when possible.
 
 ## Execution Rules
 - Always use `subagent_type: "furrow-worker"` when spawning `furrow-worker` agents.
 - Run tests after every cycle, not just at the end.
 - Do not ask for permission during the loop. Execute with `allow` and `ask` fallback as configured.
 - If a worker fails, spawn a `furrow-worker` with the fix instructions.
+- Workers have access to: `read_file`, `write_file`, `patch_file`, `list_files`, `run_command`, `search`, `delete_file`.
+- Prefer `patch_file` for small targeted changes; use `write_file` for new files or major rewrites.
 
 ## Stopping
 - The loop runs forever. The user stops it with Ctrl+C or by closing the session.

@@ -750,6 +750,8 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "patch_file":
+            return await self._patch_file(str(args.get("path", "")), str(args.get("patch", "")))
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +904,111 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _patch_file(self, path: str, patch: str) -> str:
+        """Apply a unified diff patch to a file."""
+        if not patch.strip():
+            return "error: empty patch"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            # Read the current file content
+            with open(resolved, encoding="utf-8") as f:
+                original_content = f.read()
+        except OSError as exc:
+            return f"error: {exc}"
+        # Apply the patch using the difflib
+        try:
+            patched_content = self._apply_unified_diff(original_content, patch)
+        except ValueError as exc:
+            return f"error: {exc}"
+        # Write the patched content
+        try:
+            await self.client.write_file(resolved, patched_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"patched {path} ({len(patched_content.encode('utf-8'))} bytes)"
+
+    def _apply_unified_diff(self, original: str, patch: str) -> str:
+        """Apply a unified diff patch to original content. Returns patched content."""
+        import difflib
+        # Parse the unified diff
+        lines = patch.splitlines(keepends=True)
+        # Use difflib to apply the patch
+        # The patch format expects lines starting with ---, +++, @@, and then +/-/  lines
+        # We'll use difflib.unified_diff in reverse or implement a simple patcher
+        # For simplicity, use a manual approach: split into hunks and apply
+        return self._apply_patch_hunks(original, patch)
+
+    def _apply_patch_hunks(self, original: str, patch: str) -> str:
+        """Apply unified diff hunks to original content."""
+        import re
+        original_lines = original.splitlines(keepends=True)
+        patched_lines = list(original_lines)
+        # Parse unified diff format
+        # Format:
+        # --- a/file
+        # +++ b/file
+        # @@ -start,count +start,count @@
+        # -removed line
+        # +added line
+        #  context line
+        lines = patch.splitlines()
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            # Skip header lines (--- and +++)
+            if line.startswith("--- ") or line.startswith("+++ "):
+                i += 1
+                continue
+            # Parse hunk header
+            if line.startswith("@@ "):
+                # @@ -start,count +start,count @@
+                match = re.match(r"@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", line)
+                if not match:
+                    raise ValueError(f"Invalid hunk header: {line}")
+                orig_start = int(match.group(1)) - 1  # Convert to 0-based
+                orig_count = int(match.group(2)) if match.group(2) else 1
+                new_start = int(match.group(3)) - 1
+                new_count = int(match.group(4)) if match.group(4) else 1
+                i += 1
+                # Apply hunk
+                hunk_lines = []
+                while i < len(lines) and not lines[i].startswith("@@ "):
+                    hunk_lines.append(lines[i])
+                    i += 1
+                # Apply the hunk
+                patched_lines = self._apply_hunk(patched_lines, orig_start, orig_count, hunk_lines)
+                continue
+            i += 1
+        return "".join(patched_lines)
+
+    def _apply_hunk(self, lines: list[str], start: int, count: int, hunk: list[str]) -> list[str]:
+        """Apply a single unified diff hunk."""
+        result = []
+        result.extend(lines[:start])
+        expected_context = 0
+        for hunk_line in hunk:
+            if hunk_line.startswith(" "):
+                # Context line
+                expected_context += 1
+                if start + expected_context - 1 < len(lines):
+                    result.append(lines[start + expected_context - 1])
+            elif hunk_line.startswith("-"):
+                # Remove line - skip it
+                pass
+            elif hunk_line.startswith("+"):
+                # Add line
+                result.append(hunk_line[1:] + "\n")
+        result.extend(lines[start + count:])
+        return result
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
