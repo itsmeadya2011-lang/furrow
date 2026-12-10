@@ -361,16 +361,23 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The task is being re-planned with different work: give it
+                        # a fresh retry budget in this cycle.
                         pt.status = "pending"
+                        pt.attempts = 0
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
+                        # Retry-eligible: reset the attempt counter so the retry
+                        # budget is enforced within this cycle, not carried over.
                         pt.status = "pending"
+                        pt.attempts = 0
                     else:
                         pt.status = "failed"
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
+                    pt.attempts = 0
                 old.description = pt.description
                 old.files = pt.files
                 old.dependencies = pt.dependencies
@@ -557,7 +564,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
