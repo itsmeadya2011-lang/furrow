@@ -665,19 +665,31 @@ def test_is_command_denied_allows_redirect_inside_workspace(tmp_path):
 
 
 def test_is_command_denied_rm_token_aware(tmp_path):
-    """Dangerous ``rm`` is caught token-aware regardless of flag order."""
+    """Dangerous ``rm`` is caught token-aware regardless of flag order.
+
+    The check is target-centric: any target outside the workspace is denied
+    regardless of the recursive/force flags, so plain ``rm /etc/passwd``
+    (no ``-rf`` at all) is denied too.
+    """
     denied_commands = [
         "rm -r -f /",
         "rm --recursive --force /",
         "rm -Rf /",
         "rm -rf -- /",
         "sudo rm -rf /",
+        # outside targets are denied even without recursive/force flags
+        "rm /etc/passwd",
+        "rm /etc/",
+        "rm -f /etc/passwd",
     ]
     allowed_commands = [
         "rm -rf build",
         f"rm -rf {tmp_path}/build",
-        # no targets at all: nothing to recursively force-delete
+        # no targets at all: nothing to delete
         "rm -rf --",
+        "rm local.txt",
+        # a dash-leading name after -- is a relative, inside target
+        "rm -- -weird-name",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
@@ -686,14 +698,79 @@ def test_is_command_denied_rm_token_aware(tmp_path):
 
 
 def test_is_command_denied_chmod_token_aware(tmp_path):
-    """Recursive ``chmod`` outside the workspace is caught token-aware."""
+    """``chmod`` outside the workspace is caught token-aware.
+
+    The check is target-centric: any operand outside the workspace is denied
+    regardless of ``-R``, so plain ``chmod 777 /etc/passwd`` is denied too.
+    The mode operand itself (``777``, ``+x``) resolves relative-inside, so it
+    never trips the check on its own.
+    """
     denied_commands = [
         "chmod 777 -R /",
         "chmod -R 777 /*",
         "sudo chmod -R 777 /",
+        "chmod 777 /etc/passwd",
     ]
     allowed_commands = [
         "chmod -R 777 ./sub",
+        "chmod +x script.sh",
+        "chmod 777 ./file",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_write_path_programs(tmp_path, tmp_path_factory, monkeypatch):
+    """Write-through-argument programs are checked target-centrically.
+
+    ``cp``/``mv``/``install``/``touch``/``mkdir`` (and ``tee``) must not read
+    from or write to a path outside the workspace: every non-option path
+    argument is checked, sources and destination alike. In-place ``sed``
+    (``-i``/``--in-place``) is checked the same way, while plain ``sed``
+    filtering to stdout is not newly denied for its file arguments. Option
+    values misclassified as positionals (``install -m 755 ...``) resolve as
+    relative-inside paths and stay allowed. HOME points at a throwaway
+    directory outside the workspace so the ``~``/``$HOME`` rows can never
+    touch the real home directory.
+    """
+    fake_home = tmp_path_factory.mktemp("fake_home")
+    assert not fake_home.is_relative_to(tmp_path)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    denied_commands = [
+        "cp out.txt /etc/passwd",
+        "mv out.txt /etc/passwd",
+        "install out.txt /etc/passwd",
+        "touch /etc/x",
+        "sed -i 's/a/b/' /etc/passwd",
+        "sed -i.bak 's/a/b/' /etc/passwd",
+        "sed --in-place 's/a/b/' /etc/passwd",
+        "mkdir /tmp/evil_dir",
+        "cp -r outdir /etc/",
+        "cp out.txt ../../etc/passwd",
+        "cp out.txt ~/x",
+        "cp out.txt $HOME/x",
+        # reading an outside source into the workspace is denied as well
+        "cp /etc/passwd ./leaked.txt",
+        # wrappers do not hide the real program
+        "sudo cp out.txt /etc/passwd",
+        "env touch /etc/x",
+    ]
+    allowed_commands = [
+        "cp a.txt b.txt",
+        "mv a.txt b.txt",
+        "touch local.txt",
+        "touch /dev/null",
+        "sed -i 's/a/b/' ./file",
+        "sed -i -e 's/a/b/' file",
+        # no -i: sed is a stdout filter, its file argument is not checked
+        "sed -n '1p' file",
+        "mkdir -p sub/dir",
+        "install -m 755 src dst",
+        "mkdir -m 755 dir",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
@@ -1041,6 +1118,35 @@ async def test_write_file_valid_content_writes_file(tmp_path):
     out = await agent._execute_tool(tc)
     assert out.startswith("wrote ")
     assert target.read_text() == "print('hi')"
+
+
+@pytest.mark.asyncio
+async def test_run_command_denies_write_outside_workspace(tmp_path):
+    """Executor-level: a denied outside-write command creates no file.
+
+    ``cp`` to a destination outside the workspace (and ``touch`` of an
+    outside path) must be rejected by the command guard before anything
+    runs, so the outside target is never created.
+    """
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    (tmp_path / "out.txt").write_text("payload")
+    outside = tmp_path.parent / f"{tmp_path.name}-evil.txt"
+    assert not outside.exists()
+
+    tc = ToolCall(
+        id="t1", name="run_command", arguments={"command": f"cp out.txt {outside}"}
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: command denied"
+    assert not outside.exists()
+
+    out = await agent._run_command(f"touch {outside}")
+    assert out == "error: command denied"
+    assert not outside.exists()
 
 
 @pytest.mark.asyncio

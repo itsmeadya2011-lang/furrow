@@ -226,15 +226,38 @@ def _short_cluster_has(token: str, letters: str) -> bool:
     return any(ch in letters for ch in token[1:])
 
 
-def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+def _target_is_denied(
+    target: str, workspace: Path, *, exempt_special: bool = False
+) -> bool:
+    """Report whether a single path target must be denied.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    A target is denied when it still contains a shell expansion (``$`` or a
+    backtick, so it cannot be resolved statically) or when it resolves
+    outside the workspace. Write-through-argument programs may exempt the
+    special discard targets (``/dev/null`` and friends) via
+    ``exempt_special``; destructive programs (``rm``/``chmod``) and in-place
+    ``sed`` do not.
     """
-    recursive = False
-    force = False
+    cleaned = target.strip().strip("\"'")
+    if not cleaned:
+        return False
+    if exempt_special and cleaned in _SPECIAL_WRITE_TARGETS:
+        return False
+    if "$" in cleaned or "`" in cleaned:
+        return True
+    return not _target_inside_workspace(cleaned, workspace)
+
+
+def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
+    """Report whether an ``rm`` invocation targets outside the workspace.
+
+    The check is target-centric: any target outside the workspace (or still
+    containing a shell expansion) is denied regardless of the recursive /
+    force flags, so plain ``rm /etc/passwd`` is caught as well as
+    ``rm -rf /``. Flag-like tokens (``--recursive``, ``--force``, short
+    clusters, ...) are simply skipped; targets are the positional tokens,
+    honouring ``--``.
+    """
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -244,33 +267,21 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
         targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
+    return any(_target_is_denied(target, workspace) for target in targets)
 
 
 def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
-    """Report whether a recursive ``chmod`` targets outside the workspace."""
-    recursive = False
+    """Report whether a ``chmod`` invocation targets outside the workspace.
+
+    The check is target-centric: any operand outside the workspace (or still
+    containing a shell expansion) is denied regardless of ``-R``. The first
+    positional is the mode (``777``, ``+x``, ...); it is checked like every
+    other operand but naturally resolves relative-inside the workspace, so
+    only the real file operands can trip the check.
+    """
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -280,23 +291,10 @@ def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token.startswith("--"):
-            continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
             continue
         targets.append(token)
-    if recursive:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
+    return any(_target_is_denied(target, workspace) for target in targets)
 
 
 def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
@@ -459,7 +457,10 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 
 
 # Programs that write to path arguments rather than via shell redirections.
-_WRITE_PATH_PROGRAMS = frozenset({"tee"})
+# For these, *every* non-option path argument is checked (sources and
+# destination alike): checking only the destination of ``cp``/``mv`` would
+# miss ``cp /etc/passwd ./leaked``, which reads a file outside the workspace.
+_WRITE_PATH_PROGRAMS = frozenset({"cp", "install", "mkdir", "mv", "tee", "touch"})
 
 
 def _git_subcommand(args: list[str]) -> str | None:
@@ -513,32 +514,109 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     return any(a.startswith("+") or ":+" in a for a in push_args)
 
 
+def _is_dangerous_sed(args: list[str], workspace: Path) -> bool:
+    """Report whether an in-place ``sed`` edits a file outside the workspace.
+
+    ``sed`` only writes a file when invoked in-place: ``-i`` (including
+    ``-i.bak`` and short clusters containing ``i`` such as ``-ni``) or
+    ``--in-place`` / ``--in-place=...``. Without an in-place flag ``sed`` is
+    a stdout filter, so its file arguments are *not* checked here.
+
+    When in-place, the file operands are checked: option tokens are skipped
+    and the script operand is skipped too - it is the first positional
+    unless ``-e``/``--expression`` was given, in which case that option's
+    argument is the script and every positional is a file.
+    """
+    in_place = False
+    has_expression = False
+    positionals: list[str] = []
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            positionals.append(token)
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token == "--in-place" or token.startswith("--in-place="):
+            in_place = True
+            i += 1
+            continue
+        if token in ("-e", "--expression"):
+            # The next token is the script, not a file operand.
+            has_expression = True
+            i += 2
+            continue
+        if token.startswith("--expression="):
+            has_expression = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            if _short_cluster_has(token, "i"):
+                in_place = True
+            if token == "-f":
+                # The next token is the script file, not an edited target.
+                i += 2
+                continue
+            if len(token) > 2 and _short_cluster_has(token, "e") and token.endswith("e"):
+                # A combined cluster ending in -e (e.g. -ne): its script is
+                # the next token.
+                has_expression = True
+                i += 2
+                continue
+            if len(token) > 2 and token.startswith("-e"):
+                # Script attached to -e (e.g. -eSCRIPT).
+                has_expression = True
+                i += 1
+                continue
+            i += 1
+            continue
+        positionals.append(token)
+        i += 1
+    if not in_place:
+        return False
+    files = positionals if has_expression else positionals[1:]
+    return any(_target_is_denied(target, workspace) for target in files)
+
+
 def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment writes to a path argument outside the workspace.
 
     This catches programs that write files through arguments rather than shell
-    redirections (e.g. ``tee``). Non-option tokens are treated as path
-    arguments; a path outside the workspace or one that still contains a shell
-    expansion (``$`` or a backtick) is denied. A program with no path argument
-    is allowed.
+    redirections (``tee``, ``cp``, ``mv``, ``install``, ``touch``, ``mkdir``
+    and in-place ``sed``). Non-option tokens are treated as path arguments;
+    a path outside the workspace or one that still contains a shell
+    expansion (``$`` or a backtick) is denied, except for the special
+    discard targets (``/dev/null`` and friends). A program with no path
+    argument is allowed.
+
+    Option *values* are not distinguished from positionals (``install -m
+    755 src dst`` sees ``755`` as a path), but such values resolve as
+    relative-inside paths, so they stay allowed.
     """
     parsed = _program_and_args(segment)
     if parsed is None:
         return False
     name, args = parsed
+    if name == "sed":
+        return _is_dangerous_sed(args, workspace)
     if name not in _WRITE_PATH_PROGRAMS:
         return False
+    options_done = False
     for token in args:
-        if token.startswith("-"):
+        if not options_done and token == "--":
+            options_done = True
             continue
-        target = token.strip().strip("\"'")
-        if not target:
+        if not options_done and token.startswith("-"):
             continue
-        if target in _SPECIAL_WRITE_TARGETS:
-            continue
-        if "$" in target or "`" in target:
-            return True
-        if not _target_inside_workspace(target, workspace):
+        if _target_is_denied(token, workspace, exempt_special=True):
             return True
     return False
 

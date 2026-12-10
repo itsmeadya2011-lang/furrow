@@ -786,3 +786,21 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_page_does_not_poll_on_a_timer(client: TestClient) -> None:
+    """The web UI is purely event-driven: no polling timer remains."""
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+
+    assert "setInterval" not in html
+    assert "statusTimer" not in html
+    assert "statusTimer" not in script
+
+    # Page-load fetch still present.
+    assert "loadState();" in script
+    assert "loadStatus();" in script
+
+    # Websocket-triggered fetches still present in handlers.
+    for marker in ("task_started", "task_finished", "done"):
+        assert marker in script
