@@ -30,6 +30,8 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    max_task_retries: int | None = None,
+    max_worker_iterations: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -43,6 +45,10 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -170,6 +176,18 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Times a failed task is retried before it is marked failed.",
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -180,6 +198,8 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    max_task_retries: int | None,
+    max_worker_iterations: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -189,7 +209,13 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_task_retries=max_task_retries,
+        max_worker_iterations=max_worker_iterations,
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -237,9 +263,31 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Times a failed task is retried before it is marked failed.",
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum tool-call iterations per worker task.",
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_task_retries: int | None,
+    max_worker_iterations: int | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        workspace=workspace,
+        max_task_retries=max_task_retries,
+        max_worker_iterations=max_worker_iterations,
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
