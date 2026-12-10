@@ -50,6 +50,7 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._unknown_deps_reported: set[tuple[str, str]] = set()
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -344,11 +345,69 @@ class Orchestrator:
             return self._feedback
         return ""
 
+    def _report_unknown_dependencies(
+        self, tasks: list[TaskModel], known_ids: set[str]
+    ) -> None:
+        """Report deps that are neither in *tasks* nor known persisted tasks.
+
+        A dependency may legitimately reference a task from a previous cycle:
+        ``self.tasks`` persists across cycles (and is restored on resume), and
+        only outcomes from the current plan affect dependency checks. So a dep
+        is unknown only when it is in neither the current plan nor the persisted
+        tasks. Unknown-dep tasks are marked blocked (terminal completed/failed
+        statuses are preserved) and each unknown dep is reported once per merge.
+        Completed-skip tasks are already done, so their deps are not reported.
+        """
+        known = set(known_ids)
+        for t in tasks:
+            if t.id in self._skip_ids:
+                continue
+            unknown = [d for d in (t.dependencies or []) if d not in known]
+            if not unknown:
+                continue
+            for dep in unknown:
+                key = (t.id, dep)
+                if key in self._unknown_deps_reported:
+                    continue
+                self._unknown_deps_reported.add(key)
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.ERROR,
+                        message=(
+                            f"task '{t.id}' depends on unknown task id '{dep}'; "
+                            "marking task blocked"
+                        ),
+                        data={"task": t.id, "unknown_dependency": dep,
+                              "dependency": dep},
+                    )
+                )
+            if t.status not in {"completed", "failed"}:
+                t.status = "blocked"
+                t.error = "unknown dependency: " + ", ".join(repr(d) for d in unknown)
+
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
-        by_id = {t.id: t for t in self.tasks}
+        self._unknown_deps_reported = set()
+        by_id: dict[str, TaskModel] = {}
+        for existing in self.tasks:
+            by_id.setdefault(existing.id, existing)
         max_retries = max(0, self.settings.max_task_retries)
-        for index, pt in enumerate(plan.tasks):
+        seen_ids: set[str] = set()
+        merged_tasks: list[TaskModel] = []
+        for pt in plan.tasks:
+            if pt.id in seen_ids:
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.ERROR,
+                        message=(
+                            f"duplicate task id '{pt.id}' in plan; "
+                            "dropping duplicate task, keeping first occurrence"
+                        ),
+                        data={"task": pt.id},
+                    )
+                )
+                continue
+            seen_ids.add(pt.id)
             old = by_id.get(pt.id)
             if old is not None:
                 old_desc = old.description
@@ -382,21 +441,64 @@ class Orchestrator:
                     old.result = pt.result
                 if pt.error is not None:
                     old.error = pt.error
-                plan.tasks[index] = old
+                merged_tasks.append(old)
             else:
                 self.tasks.append(pt)
-        self._active_ids = {t.id for t in plan.tasks}
+                by_id[pt.id] = pt
+                merged_tasks.append(pt)
+        plan.tasks[:] = merged_tasks
+        # Known ids = persisted tasks (previous cycles / resumed state, still in
+        # self.tasks) plus the current plan (just merged into self.tasks /
+        # merged_tasks). A dep outside both is unknown and must not run.
+        known_ids = {t.id for t in self.tasks} | {t.id for t in merged_tasks}
+        self._report_unknown_dependencies(merged_tasks, known_ids)
+        self._active_ids = {t.id for t in merged_tasks}
 
-    def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
-        ids = {t.id for t in tasks}
+    def _plan_waves(
+        self, tasks: list[TaskModel], known_ids: set[str] | None = None
+    ) -> list[list[TaskModel]]:
+        # Defense in depth for plans that reach execution without _merge_plan:
+        # keep only the first task per id.
+        seen_ids: set[str] = set()
+        unique_tasks: list[TaskModel] = []
+        for t in tasks:
+            if t.id in seen_ids:
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.ERROR,
+                        message=(
+                            f"duplicate task id '{t.id}' in plan; "
+                            "dropping duplicate task, keeping first occurrence"
+                        ),
+                        data={"task": t.id},
+                    )
+                )
+                continue
+            seen_ids.add(t.id)
+            unique_tasks.append(t)
+        ids = {t.id for t in unique_tasks}
+        if known_ids is None:
+            # Persisted tasks from previous cycles / resumed state live in
+            # self.tasks; after _merge_plan they are known alongside the plan.
+            known_ids = {t.id for t in self.tasks}
+        external_ids = set(known_ids) - ids
+        self._report_unknown_dependencies(unique_tasks, ids | external_ids)
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
-        remaining = list(tasks)
+        remaining = list(unique_tasks)
         while remaining:
-            wave = [t for t in remaining if all(d in done or d not in ids for d in t.dependencies)]
+            wave = [
+                t for t in remaining
+                if t.id in self._skip_ids
+                or all(d in done or d in external_ids for d in t.dependencies)
+            ]
             if not wave:
+                # Remaining tasks depend on a task that can never complete in
+                # this plan (unknown dep or a cycle): block them (preserving
+                # terminal statuses) instead of spinning forever.
                 for t in remaining:
-                    t.status = "blocked"
+                    if t.status not in {"completed", "failed"}:
+                        t.status = "blocked"
                 break
             waves.append(wave)
             for t in wave:
@@ -557,7 +659,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

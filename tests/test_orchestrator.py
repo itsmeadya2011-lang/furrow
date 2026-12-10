@@ -1293,3 +1293,64 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_task_ids_in_plan_keep_first_and_report_error(
+    tmp_path, monkeypatch,
+):
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="first"),
+        TaskModel(id="t1", description="duplicate"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert isinstance(result, RunResult)
+    events = drain(q)
+    errors = [e for e in events if e.type == EventType.ERROR]
+    assert any("duplicate" in e.message.lower() for e in errors)
+    assert [t.id for t in orch.tasks] == ["t1"]
+    assert orch.tasks[0].description == "first"
+    assert orch.tasks[0].status == "completed"
+    assert calls == ["t1"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_dependency_task_is_blocked_and_never_run(tmp_path, monkeypatch):
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one", dependencies=["ghost"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert isinstance(result, RunResult)
+    events = drain(q)
+    errors = [e for e in events if e.type == EventType.ERROR]
+    assert any("unknown" in e.message.lower() and "ghost" in e.message for e in errors)
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].status == "blocked"
+    assert calls == []
+    assert result.tasks_blocked == 1

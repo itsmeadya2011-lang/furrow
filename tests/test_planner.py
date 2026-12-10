@@ -79,3 +79,45 @@ def test_uses_planner_model():
     agent = PlannerAgent(client=client, settings=s)
     run(agent.plan("g"))
     assert client.models[0] == "my-model"
+
+
+class FakeLLMClientSequence:
+    """Fake client that returns a sequence of responses, one per call."""
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.prompts = []
+        self.models = []
+        self.call_count = 0
+
+    async def complete(self, prompt, system="", model=None):
+        self.prompts.append(prompt)
+        self.models.append(model)
+        if self.call_count >= len(self.responses):
+            return self.responses[-1]
+        response = self.responses[self.call_count]
+        self.call_count += 1
+        return response
+
+
+def test_planner_retries_on_duplicate_id_then_succeeds():
+    """Duplicate IDs (parse error) then a valid plan: succeeds in 2 calls."""
+    # First response: duplicate task IDs -> parse_plan raises ValueError
+    # Second response: valid plan
+    dup = (
+        '{"tasks": [{"id": "t1", "description": "a"}, '
+        '{"id": "t1", "description": "b"}], "rationale": "r"}'
+    )
+    valid = (
+        '{"tasks": [{"id": "t1", "description": "valid"}, '
+        '{"id": "t2", "description": "also valid"}], "rationale": "ok"}'
+    )
+    client = FakeLLMClientSequence([dup, valid])
+    s = Settings(_env_file=None)
+    agent = PlannerAgent(client=client, settings=s)
+    plan = run(agent.plan("goal"))
+    assert isinstance(plan, Plan)
+    assert len(plan.tasks) == 2
+    assert plan.tasks[0].id == "t1"
+    assert plan.tasks[1].id == "t2"
+    # Two complete() calls were made (first failed parse, second succeeded)
+    assert client.call_count == 2

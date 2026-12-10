@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from pathlib import Path
 
@@ -307,6 +308,36 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
     agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._run_command(command)
     assert out == "command timed out"
+    await asyncio.sleep(1.0)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_run_command_cancellation_kills_grandchildren(tmp_path):
+    """Regression: cancelling ``_run_command`` kills the whole process group.
+
+    Cancellation must kill the spawned tree (via a shielded kill) and then
+    re-raise ``CancelledError`` rather than leaking the grandchildren, which
+    would otherwise go on to create the marker file.
+    """
+    marker = tmp_path / "cancelled.txt"
+    command = f"sh -c '(sleep 0.5; touch {marker}) & wait'"
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    cmd_task = asyncio.create_task(agent._run_command(command))
+    await asyncio.sleep(0.1)
+    cmd_task.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await cmd_task
+    finally:
+        if not cmd_task.done():
+            cmd_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await cmd_task
     await asyncio.sleep(1.0)
     assert not marker.exists()
 
@@ -758,6 +789,36 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "grep -f push-notes git-log",
         "git status",
         "git push origin main",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_grouping_wrappers(tmp_path):
+    """Shell grouping wrappers must not hide the real program.
+
+    A subshell ``(...)``, a group ``{ ...; }``, the logical-not prefix ``!``
+    and a function definition all wrap a command that still runs, so the
+    guard peels the grouping (and denies function definitions) instead of
+    treating the wrapper character as part of the program name. Harmless
+    groupings stay allowed.
+    """
+    denied_commands = [
+        "(rm -rf /)",
+        "(fdisk /dev/sda)",
+        "(cd / && echo x > etc/passwd)",
+        "{ rm -rf /; }",
+        "! rm -rf /",
+        "(git push --force)",
+        "f() { rm -rf /; }; f",
+    ]
+    allowed_commands = [
+        "(cd sub && ls)",
+        "(echo hi > out.txt)",
+        "{ echo hi; }",
     ]
 
     for cmd in denied_commands:

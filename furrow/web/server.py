@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -30,7 +31,27 @@ from furrow.llm import release_client
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Furrow")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan: cancel unfinished background tasks on shutdown."""
+    try:
+        yield
+    finally:
+        # Snapshot tasks to avoid modification during iteration
+        tasks = list(_TASKS)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            # Wait for cancellation with a timeout (~10s)
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=10.0,
+            )
+
+
+app = FastAPI(title="Furrow", lifespan=lifespan)
 
 POLL_INTERVAL = 0.05
 

@@ -193,6 +193,15 @@ def parse_plan(text: str) -> Plan:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        seen_ids: set[str] = set()
+        for task in tasks:
+            if not task.id or not str(task.id).strip():
+                raise ValueError("task id must not be empty or whitespace-only")
+            if task.id in seen_ids:
+                raise ValueError(f"duplicate task id: {task.id!r}")
+            seen_ids.add(task.id)
+            if task.id in (task.dependencies or []):
+                raise ValueError(f"task {task.id!r} depends on itself (self-dependency)")
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]
@@ -228,18 +237,9 @@ def parse_test_result(text: str) -> TestResult:
                     r"\b(no failures?|0 failed|all tests passed|tests passed|success)\b",
                     lower,
                 )
-                if m_success:
-                    passed = True
-                else:
-                    m_fail = re.search(
-                        r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
-                        lower,
-                    )
-                    if m_fail:
-                        passed = False
-                    else:
-                        # No recognizable signal either way: fail safe.
-                        passed = False
+                # Explicit failure signal or no recognizable signal
+                # either way: fail safe.
+                passed = bool(m_success)
 
         summary = s.strip()[:500]
 
@@ -269,6 +269,9 @@ def parse_test_result(text: str) -> TestResult:
         logger.warning("Could not parse tester response; treating as failed: %s", e)
         return TestResult(
             passed=False,
-            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            summary=(
+                "Could not parse tester response; treating as failed. "
+                + s.strip()[:500]
+            ).strip(),
             failures=[f"Could not parse tester response: {e}"],
         )

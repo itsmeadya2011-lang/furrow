@@ -197,7 +197,7 @@ class TesterAgent:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
         with contextlib.suppress(Exception):
-            await proc.wait()
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -402,6 +402,8 @@ class TesterAgent:
                     stderr=asyncio.subprocess.PIPE,
                     **spawn_kwargs,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -417,6 +419,9 @@ class TesterAgent:
             else:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.CancelledError:
+                    await asyncio.shield(self._kill_process_tree(proc))
+                    raise
                 except asyncio.TimeoutError:
                     await self._kill_process_tree(proc)
                     timed_out = True
@@ -443,6 +448,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +462,10 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            # Cancellation is not a test failure: it must propagate to the
+            # caller instead of being turned into a TestResult below.
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

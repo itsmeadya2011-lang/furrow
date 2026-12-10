@@ -786,3 +786,107 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_concurrent_api_start_only_one_runs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Firing multiple concurrent POST /api/start should start exactly one run.
+
+    The check-and-update of the running flag has no await between them,
+    so within a single asyncio task it is atomic. Concurrent requests run
+    in separate tasks but the first to execute the check wins.
+    """
+
+    class SlowStartOrchestrator(FakeOrchestrator):
+        """Orchestrator that delays before starting to expose race windows."""
+
+        instances: ClassVar[list[SlowStartOrchestrator]] = []
+        init_kwargs: ClassVar[dict[str, Any]] = {}
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            SlowStartOrchestrator.instances.append(self)
+            SlowStartOrchestrator.init_kwargs = {
+                "goal": self.goal,
+                "client": kwargs.get("client"),
+                "settings": kwargs.get("settings"),
+                "state_store": kwargs.get("state_store"),
+                "event_bus": kwargs.get("event_bus"),
+                "resume": kwargs.get("resume", False),
+            }
+            self._started = asyncio.Event()
+
+        async def run(self) -> RunResult:
+            self._started.set()
+            await asyncio.sleep(10)
+            raise AssertionError("should have been cancelled")
+
+    SlowStartOrchestrator.instances.clear()
+    SlowStartOrchestrator.init_kwargs = {}
+    monkeypatch.setattr("furrow.web.server.Orchestrator", SlowStartOrchestrator)
+
+    # Fire 5 concurrent start requests using threads since TestClient is synchronous
+    import concurrent.futures
+
+    def start_one() -> dict[str, Any]:
+        response = client.post("/api/start", json={"goal": "build it"})
+        return {"status": response.status_code, "body": response.json()}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+        futures = [executor.submit(start_one) for _ in range(5)]
+        results = [f.result() for f in futures]
+
+    started = [r for r in results if r["status"] == 200]
+    rejected = [r for r in results if r["status"] == 409]
+
+    assert len(started) == 1, f"Expected exactly 1 started, got {len(started)}"
+    assert len(rejected) == 4, f"Expected 4 rejected, got {len(rejected)}"
+    assert len(SlowStartOrchestrator.instances) == 1, (
+        f"Expected 1 orchestrator instance, got {len(SlowStartOrchestrator.instances)}"
+    )
+
+
+async def test_lifespan_shutdown_cancels_tasks_and_releases_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Server lifespan shutdown cancels unfinished tasks and releases LLM clients."""
+    from fastapi.testclient import TestClient
+
+    run_settings = settings.model_copy(update={"workspace": tmp_path})
+    monkeypatch.setattr(server, "settings", run_settings)
+    server._reset_registry()
+    # HangingClientOrchestrator.instances is aliased to FakeOrchestrator.instances
+    # (the base-class ClassVar), so clear it to keep this test isolated from
+    # earlier tests that subclass FakeOrchestrator.
+    HangingClientOrchestrator.instances.clear()
+
+    # Use HangingClientOrchestrator which has a RecordingClient
+    monkeypatch.setattr(
+        "furrow.web.server.Orchestrator", HangingClientOrchestrator
+    )
+
+    # Start a run via the API
+    with TestClient(server.app) as test_client:
+        response = test_client.post("/api/start", json={"goal": "hang"})
+        assert response.status_code == 200
+        assert response.json()["started"] is True
+
+        # Verify the run started and client exists
+        assert len(HangingClientOrchestrator.instances) == 1
+        recorder = cast(RecordingClient, HangingClientOrchestrator.instances[0].client)
+        assert recorder.closed is False
+
+        # Verify task is running
+        assert server._CURRENT.get("running") is True
+        run_task = server._CURRENT.get("task")
+        assert run_task is not None
+        assert not run_task.done()
+
+    # Exiting the TestClient context triggers lifespan shutdown
+    # Wait for the task to be cancelled and client released
+    await asyncio.sleep(0.1)  # allow event loop to process cancellation
+
+    assert recorder.closed is True, "LLM client was not released on shutdown"
+    assert run_task.cancelled() or run_task.done(), "background task was not cancelled"
+    assert server._CURRENT.get("running") is False, "running flag not cleared"

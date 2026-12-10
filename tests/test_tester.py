@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
+
+import pytest
 
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
@@ -286,6 +289,71 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+def test_run_cancellation_kills_process_and_reraises(tmp_path, monkeypatch):
+    """Cancelling ``run`` kills the test process and re-raises CancelledError.
+
+    Cancellation must shield-kill the process tree and propagate as
+    ``CancelledError``; it must not be swallowed into a ``TestResult``.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    procs = []
+
+    class FakeProc:
+        pid = 12345
+        returncode = None
+
+        def __init__(self):
+            self.killed = False
+            procs.append(self)
+
+        async def communicate(self):
+            await asyncio.sleep(10)
+            return b"", b""
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    killed = {"pg": False}
+
+    def fake_killpg(pgid, sig):
+        killed["pg"] = True
+        raise OSError("no pg")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=30)
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+
+    async def main():
+        task = asyncio.create_task(agent.run("goal", []))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    run(main())
+
+    assert procs, "fake test process was never spawned"
+    assert killed["pg"] is True or procs[0].killed is True
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):

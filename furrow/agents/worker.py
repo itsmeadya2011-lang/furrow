@@ -143,12 +143,63 @@ def _shell_tokens(segment: str) -> list[str]:
         return segment.split()
 
 
+# Shell grouping characters that can wrap a command: a subshell `(...)`, a
+# group `{ ...; }`, and the logical-not prefix `!`. They are peeled from
+# tokens so the real program behind them is exposed and a closing grouping
+# character does not attach to the last argument.
+_GROUPING_OPENERS = "({!"
+_GROUPING_CLOSERS = ")}"
+
+# A shell function definition such as ``f()``: the first token is a name
+# immediately followed by ``()``.
+_FUNCTION_DEF_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\(\)$")
+
+
+def _strip_grouping(token: str) -> str:
+    """Strip leading grouping openers and trailing grouping closers from a token.
+
+    Leading ``(``, ``{`` and ``!`` and trailing ``)`` and ``}`` are peeled
+    repeatedly, so nested wrappers resolve: ``((cd`` -> ``cd``, ``!(rm`` ->
+    ``rm``. A token that is only grouping (standalone ``(``, ``{``, ``!``)
+    reduces to ``.
+    """
+    while token and token[0] in _GROUPING_OPENERS:
+        token = token[1:]
+    while token and token[-1] in _GROUPING_CLOSERS:
+        # A trailing ``()`` is a function-definition suffix (``f()``), not a
+        # grouping closer: peeling it would turn ``f()`` into ``f(`` and hide
+        # the definition from ``_is_function_definition``.
+        if token.endswith("()"):
+            break
+        token = token[:-1]
+    return token
+
+
+def _peeled_tokens(segment: str) -> list[str]:
+    """Split a segment into tokens with shell grouping peeled.
+
+    Every token is passed through :func:`_strip_grouping` and tokens that
+    reduce to `` (standalone grouping) are dropped. This exposes the real
+    program behind wrappers such as ``(sudo rm`` and prevents a closing
+    parenthesis from attaching to the last argument (``(rm -rf /)`` yields
+    ``rm`` and ``/`` instead of ``(rm`` and ``/ )``).
+    """
+    return [
+        t for t in (_strip_grouping(token) for token in _shell_tokens(segment.strip())) if t
+    ]
+
+
 def _get_program_basename(segment: str) -> str | None:
     """Get basename of first token in segment."""
-    tokens = _shell_tokens(segment.strip())
+    tokens = _peeled_tokens(segment.strip())
     if not tokens:
         return None
     return os.path.basename(tokens[0])
+
+
+def _is_function_definition(token: str) -> bool:
+    """Report whether *token* is a shell function definition such as ``f()``."""
+    return bool(_FUNCTION_DEF_RE.match(token))
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
@@ -157,9 +208,10 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     Leading variable assignments (``FOO=1``) and wrapper program names
     (``sudo``, ``env``, ``nohup``, ...) are skipped so that the real program
     that runs is reported, together with the remaining argument tokens.
-    Wrapper option flags are skipped too.
+    Wrapper option flags are skipped too. Shell grouping is peeled from every
+    token so ``(sudo rm -rf /)`` resolves to ``rm`` and ``/``.
     """
-    tokens = _shell_tokens(segment.strip())
+    tokens = _peeled_tokens(segment.strip())
     if not tokens:
         return None
     VALUE_OPTS = {
@@ -445,6 +497,10 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
         target = match.group(1).strip().strip("\"'")
         if not target:
             continue
+        # A trailing grouping closer such as the ``)`` in
+        # ``(echo x > out.txt)`` must not become part of the target.
+        while target and target[-1] in _GROUPING_CLOSERS:
+            target = target[:-1]
         # /dev/null, /dev/stdout and /dev/stderr discard output rather than
         # write a real file, so they are never a policy violation.
         if target in _SPECIAL_WRITE_TARGETS:
@@ -554,6 +610,10 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     if program:
         program = program.lower()
         if program in DENIED_PROGRAMS or program.startswith("mkfs."):
+            return True
+        if _is_function_definition(program):
+            # A function definition such as ``f() { rm -rf /; }; f`` runs its
+            # body when invoked, so the segment is denied outright.
             return True
 
     # DENY by PATTERN
@@ -949,6 +1009,9 @@ class WorkerAgent:
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._kill_process_tree(proc, new_session))
+            raise
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
@@ -983,5 +1046,5 @@ class WorkerAgent:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()
+        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError, OSError):
+            await asyncio.wait_for(proc.wait(), timeout=5.0)

@@ -75,6 +75,34 @@ def test_parse_plan_raises_on_tasks_not_a_list():
         parsing.parse_plan('{"tasks": "not-a-list"}')
 
 
+def test_parse_plan_rejects_duplicate_task_ids():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a"}, '
+        '{"id": "t1", "description": "b"}], "rationale": "r"}'
+    )
+    with pytest.raises(ValueError, match="duplicate task id"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_empty_task_id():
+    with pytest.raises(ValueError, match="empty"):
+        parsing.parse_plan('{"tasks": [{"id": "", "description": "a"}], "rationale": "r"}')
+
+
+def test_parse_plan_rejects_whitespace_only_task_id():
+    with pytest.raises(ValueError, match="empty"):
+        parsing.parse_plan('{"tasks": [{"id": "   ", "description": "a"}], "rationale": "r"}')
+
+
+def test_parse_plan_rejects_self_dependency():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a", "dependencies": ["t1"]}], '
+        '"rationale": "r"}'
+    )
+    with pytest.raises(ValueError, match=r"itself|self-dependency"):
+        parsing.parse_plan(text)
+
+
 def test_parse_test_result_json():
     r = parsing.parse_test_result('{"passed": false, "summary": "x", "failures": ["a"]}')
     assert isinstance(r, TestResult)
