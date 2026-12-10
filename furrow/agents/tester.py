@@ -421,8 +421,24 @@ class TesterAgent:
                     await self._kill_process_tree(proc)
                     timed_out = True
                     returncode = 1
+                    # Capture whatever output was produced before the timeout.
                     stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
+                    stderr = b""
+                    try:
+                        if proc.stdout is not None:
+                            stdout = await asyncio.wait_for(
+                                proc.stdout.read(), timeout=2.0
+                            )
+                    except Exception:
+                        stdout = b""
+                    try:
+                        if proc.stderr is not None:
+                            stderr = await asyncio.wait_for(
+                                proc.stderr.read(), timeout=2.0
+                            )
+                    except Exception:
+                        stderr = b""
+                    stderr = f"Test command timed out after {timeout:g}s.\n".encode() + stderr
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 
