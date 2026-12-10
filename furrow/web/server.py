@@ -168,7 +168,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let lastPayload = null;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
-  let statusTimer = null;
   let clientStarted = false;
 
   function append(line) {
@@ -447,7 +446,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
-  statusTimer = setInterval(loadStatus, 5000);
 </script>
 </body>
 </html>
@@ -664,6 +662,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             "result": None,
             "task": run_task,
             "error": None,
+            "bus": bus,
         }
     )
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
@@ -686,9 +685,10 @@ async def api_stop() -> JSONResponse:
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Run a goal and stream every event it emits to the client."""
     await websocket.accept()
-    bus = EventBus()
-    queue = bus.subscribe()
+    bus: EventBus | None = None
+    queue = None
     run_task: asyncio.Task[RunResult] | None = None
+    observe_mode = False
     try:
         try:
             payload = await websocket.receive_json()
@@ -713,57 +713,75 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "goal is required")
             return
         if _CURRENT.get("running"):
-            # A run is already in flight: refuse to start a second one instead
-            # of overwriting the registry entry of the running one.
-            await _send_error(websocket, "a run is already in progress")
-            return
-        try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
-        except ValidationError as validation_error:
-            # Defence in depth: the run settings are validated, so an invalid
-            # override can never reach the orchestrator.
-            await _send_error(websocket, _describe_validation_error(validation_error))
-            return
-        run_task = asyncio.create_task(_run_orchestrator(orchestrator))
-        _TASKS.add(run_task)
-        run_task.add_done_callback(_on_run_done)
-        _CURRENT.update(
-            {
-                "running": True,
-                "orchestrator": orchestrator,
-                "result": None,
-                "task": run_task,
-                "error": None,
-            }
-        )
-        while True:
-            if run_task.done() and queue.empty():
-                break
+            existing_bus = _CURRENT.get("bus")
+            if existing_bus is None:
+                # A run is already in flight: refuse to start a second one instead
+                # of overwriting the registry entry of the running one.
+                await _send_error(websocket, "a run is already in progress")
+                return
+            # Observe mode: subscribe to the existing bus, forward events.
+            observe_mode = True
+            bus = existing_bus
+            queue = bus.subscribe()
+        else:
+            bus = EventBus()
+            queue = bus.subscribe()
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
-            except asyncio.TimeoutError:
-                continue
-            await websocket.send_json(event.to_dict())
-        if run_task is None:  # pragma: no cover - defensive
-            return
-        # The run is over: clear the flag right away instead of waiting for the
-        # done-callback to be processed.
-        _clear_running_flag(run_task)
-        if run_task.cancelled():
-            return
-        exc = run_task.exception()
-        if exc is not None:
-            logger.error("Furrow run failed: %s", exc)
-            await _send_error(websocket, f"run failed: {exc}")
-            return
-        result = run_task.result()
-        await websocket.send_json(
-            {
-                "type": "done",
-                "message": result.summary,
-                "data": result.model_dump(mode="json"),
-            }
-        )
+                orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            except ValidationError as validation_error:
+                # Defence in depth: the run settings are validated, so an invalid
+                # override can never reach the orchestrator.
+                await _send_error(websocket, _describe_validation_error(validation_error))
+                return
+            run_task = asyncio.create_task(_run_orchestrator(orchestrator))
+            _TASKS.add(run_task)
+            run_task.add_done_callback(_on_run_done)
+            _CURRENT.update(
+                {
+                    "running": True,
+                    "orchestrator": orchestrator,
+                    "result": None,
+                    "task": run_task,
+                    "error": None,
+                    "bus": bus,
+                }
+            )
+        if observe_mode:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
+                except asyncio.TimeoutError:
+                    continue
+                await websocket.send_json(event.to_dict())
+        else:
+            while True:
+                if run_task.done() and queue.empty():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
+                except asyncio.TimeoutError:
+                    continue
+                await websocket.send_json(event.to_dict())
+            if run_task is None:  # pragma: no cover - defensive
+                return
+            # The run is over: clear the flag right away instead of waiting for the
+            # done-callback to be processed.
+            _clear_running_flag(run_task)
+            if run_task.cancelled():
+                return
+            exc = run_task.exception()
+            if exc is not None:
+                logger.error("Furrow run failed: %s", exc)
+                await _send_error(websocket, f"run failed: {exc}")
+                return
+            result = run_task.result()
+            await websocket.send_json(
+                {
+                    "type": "done",
+                    "message": result.summary,
+                    "data": result.model_dump(mode="json"),
+                }
+            )
     except asyncio.CancelledError:
         # The client went away (or the server is shutting down): stop the run
         # and make sure the server does not stay stuck in the "running" state.
@@ -774,7 +792,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if run_task is not None and not run_task.done():
             _cancel_run(run_task)
     finally:
-        bus.unsubscribe(queue)
+        if bus is not None and queue is not None:
+            bus.unsubscribe(queue)
 
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
