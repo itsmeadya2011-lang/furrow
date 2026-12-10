@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,232 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def _make_edit_agent(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    return WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+
+def _edit_call(arguments):
+    return ToolCall(id="t1", name="edit_file", arguments=arguments)
+
+
+def test_edit_file_tool_schema():
+    tool = next(t for t in WORKER_TOOLS if t["name"] == "edit_file")
+    params = tool["parameters"]
+    assert params["type"] == "object"
+    assert params["required"] == ["path", "old_string", "new_string"]
+    assert params["properties"]["path"] == {"type": "string"}
+    assert params["properties"]["old_string"] == {"type": "string"}
+    assert params["properties"]["new_string"] == {"type": "string"}
+    assert params["properties"]["replace_all"] == {"type": "boolean"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_unique_replacement(tmp_path):
+    target = tmp_path / "a.txt"
+    target.write_text("hello world\nhello furrow\n")
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "a.txt", "old_string": "world", "new_string": "there"})
+    )
+    assert out.startswith("edited a.txt")
+    assert "1 replacement" in out
+    assert f"({len(target.read_text().encode('utf-8'))} bytes" in out
+    # Only the matched text changed; everything else is untouched.
+    assert target.read_text() == "hello there\nhello furrow\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_not_found_leaves_file_unchanged(tmp_path):
+    target = tmp_path / "a.txt"
+    original = "hello world\n"
+    target.write_text(original)
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "a.txt", "old_string": "absent", "new_string": "x"})
+    )
+    assert out.startswith("error:")
+    assert "not found" in out
+    assert target.read_text() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_ambiguous_without_replace_all_leaves_file_unchanged(tmp_path):
+    target = tmp_path / "a.txt"
+    original = "x and x and x\n"
+    target.write_text(original)
+    agent = _make_edit_agent(tmp_path)
+    for arguments in (
+        {"path": "a.txt", "old_string": "x", "new_string": "y"},
+        {"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": False},
+    ):
+        out = await agent._execute_tool(_edit_call(arguments))
+        assert out.startswith("error:")
+        assert "3 times" in out
+        assert target.read_text() == original
+        assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replace_all_replaces_all_occurrences(tmp_path):
+    target = tmp_path / "a.txt"
+    target.write_text("x and x and x\n")
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call(
+            {"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": True}
+        )
+    )
+    assert out.startswith("edited a.txt")
+    assert "3 replacements" in out
+    assert target.read_text() == "y and y and y\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_old_string_rejected(tmp_path):
+    target = tmp_path / "a.txt"
+    original = "hello\n"
+    target.write_text(original)
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "a.txt", "old_string": "", "new_string": "x"})
+    )
+    assert out == "error: old_string must not be empty"
+    assert target.read_text() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_identical_old_and_new_rejected(tmp_path):
+    target = tmp_path / "a.txt"
+    original = "hello\n"
+    target.write_text(original)
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "a.txt", "old_string": "hello", "new_string": "hello"})
+    )
+    assert out.startswith("error:")
+    assert "identical" in out
+    assert target.read_text() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_file_rejected(tmp_path):
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "missing.txt", "old_string": "a", "new_string": "b"})
+    )
+    assert out == "error: file not found"
+    assert not (tmp_path / "missing.txt").exists()
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escapes_workspace(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside.txt"
+    original = "secret old\n"
+    outside.write_text(original)
+    agent = _make_edit_agent(ws)
+    out = await agent._execute_tool(
+        _edit_call({"path": "../outside.txt", "old_string": "old", "new_string": "new"})
+    )
+    assert out == "error: path escapes workspace"
+    assert outside.read_text() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_directory_rejected(tmp_path):
+    (tmp_path / "subdir").mkdir()
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "subdir", "old_string": "a", "new_string": "b"})
+    )
+    assert out == "error: path is a directory"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_non_bool_replace_all_rejected(tmp_path):
+    target = tmp_path / "a.txt"
+    original = "x x\n"
+    target.write_text(original)
+    agent = _make_edit_agent(tmp_path)
+    for replace_all in ("true", 1, ["yes"]):
+        out = await agent._execute_tool(
+            _edit_call(
+                {
+                    "path": "a.txt",
+                    "old_string": "x",
+                    "new_string": "y",
+                    "replace_all": replace_all,
+                }
+            )
+        )
+        assert out == "error: invalid replace_all (expected a boolean)"
+        assert target.read_text() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_binary_file_rejected_and_unchanged(tmp_path):
+    target = tmp_path / "bin.dat"
+    original = b"\xff\xfe hello \x00\n"
+    target.write_bytes(original)
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "bin.dat", "old_string": "hello", "new_string": "bye"})
+    )
+    assert out.startswith("error:")
+    assert target.read_bytes() == original
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_new_string_deletes_text(tmp_path):
+    target = tmp_path / "a.txt"
+    target.write_text("hello world\n")
+    agent = _make_edit_agent(tmp_path)
+    out = await agent._execute_tool(
+        _edit_call({"path": "a.txt", "old_string": " world", "new_string": ""})
+    )
+    assert out.startswith("edited a.txt")
+    assert target.read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_via_run_loop(tmp_path):
+    from furrow.config import TaskModel
+
+    target = tmp_path / "a.txt"
+    target.write_text("hello world\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                _edit_call({"path": "a.txt", "old_string": "world", "new_string": "furrow"})
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert result.files_changed == ["a.txt"]
+    assert target.read_text() == "hello furrow\n"

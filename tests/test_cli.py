@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -763,3 +763,173 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def _log_entry(cycle: int, *, tests_passed: bool | None = True) -> HistoryEntry:
+    """Build a history entry whose fields carry unique, greppable markers."""
+    return HistoryEntry(
+        cycle=cycle,
+        goal=f"goal-{cycle}",
+        plan_rationale=f"rationale-{cycle}",
+        task_summaries=[f"t{cycle}: task-{cycle} (completed)"],
+        tests_passed=tests_passed,
+        test_summary=f"summary-{cycle}",
+        timestamp=f"2026-01-01T00:00:0{cycle}+00:00",
+    )
+
+
+def _write_history_state(workspace: Path, entries: list[HistoryEntry]) -> Path:
+    """Persist a run state carrying *entries* as its history; return the path."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=len(entries),
+        history=entries,
+    )
+    state_path = workspace / ".furrow" / "state.json"
+    StateStore(state_path).save(state)
+    return state_path
+
+
+def test_log_prints_history_entries_oldest_first(runner: CliRunner, tmp_path: Path) -> None:
+    """Entries print oldest-to-newest, one per line, and the file is untouched."""
+    state_path = _write_history_state(
+        tmp_path,
+        [_log_entry(1), _log_entry(2, tests_passed=False), _log_entry(3)],
+    )
+    before = state_path.read_bytes()
+
+    result = runner.invoke(main, ["log", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    lines = [line for line in result.output.splitlines() if line.strip()]
+    assert len(lines) == 3
+    first = result.output.index("task-1")
+    second = result.output.index("task-2")
+    third = result.output.index("task-3")
+    assert first < second < third
+    # Timestamp, cycle, task (with its status) and test fields are shown.
+    assert "2026-01-01T00:00:01+00:00" in result.output
+    assert "cycle 1" in result.output
+    assert "t1: task-1 (completed)" in result.output
+    assert "goal-1" in result.output
+    assert "rationale-1" in result.output
+    assert "tests: PASSED - summary-1" in result.output
+    assert "tests: FAILED - summary-2" in result.output
+    # Strictly read-only: the persisted state is byte-for-byte unchanged.
+    assert state_path.read_bytes() == before
+
+
+def test_log_limit_shows_only_most_recent_entries(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """--limit keeps the newest entries (still oldest-to-newest among them)."""
+    _write_history_state(tmp_path, [_log_entry(1), _log_entry(2), _log_entry(3)])
+
+    result = runner.invoke(
+        main, ["log", "--workspace", str(tmp_path), "--limit", "2"]
+    )
+
+    assert result.exit_code == 0
+    assert "task-1" not in result.output
+    assert result.output.index("task-2") < result.output.index("task-3")
+
+
+def test_log_limit_larger_than_history_shows_everything(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    _write_history_state(tmp_path, [_log_entry(1), _log_entry(2)])
+
+    result = runner.invoke(
+        main, ["log", "--workspace", str(tmp_path), "--limit=99"]
+    )
+
+    assert result.exit_code == 0
+    assert "task-1" in result.output
+    assert "task-2" in result.output
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "not-a-number"])
+def test_log_limit_must_be_a_positive_integer(
+    runner: CliRunner, tmp_path: Path, limit: str
+) -> None:
+    """Invalid limits are rejected by Click, like --max-cycles=-1 on start/resume."""
+    _write_history_state(tmp_path, [_log_entry(1)])
+
+    result = runner.invoke(
+        main, ["log", "--workspace", str(tmp_path), f"--limit={limit}"]
+    )
+
+    assert result.exit_code == 2
+    assert "--limit" in result.output
+
+
+def test_log_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    """Missing state is handled exactly like status: friendly message, exit 0."""
+    result = runner.invoke(main, ["log", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    assert "No furrow run state found" in result.output
+
+
+def test_log_with_empty_history(runner: CliRunner, tmp_path: Path) -> None:
+    """A saved state with no recorded cycles prints a clear message, exit 0."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["log", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No history" in result.output
+    assert "recorded" in result.output
+
+
+def test_log_with_corrupt_state(runner: CliRunner, tmp_path: Path) -> None:
+    """Corrupt state degrades like status (load() -> None), never a traceback."""
+    state_dir = tmp_path / ".furrow"
+    state_dir.mkdir(parents=True)
+    (state_dir / "state.json").write_text("not json {{{", encoding="utf-8")
+
+    result = runner.invoke(main, ["log", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    assert "No furrow run state found" in result.output
+
+
+def test_log_tolerates_entries_with_missing_optional_fields(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """Empty/None optional fields are omitted instead of crashing the listing."""
+    _write_history_state(
+        tmp_path,
+        [
+            HistoryEntry(
+                cycle=2,
+                goal="",
+                plan_rationale="",
+                task_summaries=[],
+                tests_passed=None,
+                test_summary="",
+                timestamp="2026-01-02T03:04:05+00:00",
+            )
+        ],
+    )
+
+    result = runner.invoke(main, ["log", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    assert "2026-01-02T03:04:05+00:00" in result.output
+    assert "cycle 2" in result.output
+    assert "PASSED" not in result.output
+    assert "FAILED" not in result.output
+
+
+def test_log_help_lists_limit_and_workspace(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["log", "--help"])
+
+    assert result.exit_code == 0
+    assert "--limit" in result.output
+    assert "--workspace" in result.output

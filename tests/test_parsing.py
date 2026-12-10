@@ -193,3 +193,37 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_test_result_garbage_fail_safe():
+    r = parsing.parse_test_result("garbage nonsense")
+    assert r.passed is False
+
+
+def test_parse_test_result_passed_string_yes_is_false():
+    r = parsing.parse_test_result('{"passed": "yes", "summary": "x"}')
+    assert r.passed is False
+
+
+def test_parse_test_result_passed_int_one_is_false():
+    r = parsing.parse_test_result('{"passed": 1, "summary": "x"}')
+    assert r.passed is False
+
+
+def test_parse_test_result_passed_string_true_is_false():
+    r = parsing.parse_test_result('{"passed": "true", "summary": "x"}')
+    assert r.passed is False
+
+
+def test_parse_test_result_non_dict_json_safe():
+    for text in ("[1, 2, 3]", "42", '"hello"'):
+        r = parsing.parse_test_result(text)
+        assert isinstance(r, TestResult)
+        assert r.passed is False
+
+
+def test_parse_test_result_non_string_summary_coerced():
+    r = parsing.parse_test_result('{"passed": true, "summary": ["a", "b"], "failures": 5}')
+    assert r.passed is True
+    assert isinstance(r.summary, str)
+    assert r.failures == []

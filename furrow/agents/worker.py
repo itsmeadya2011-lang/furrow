@@ -737,6 +737,23 @@ class WorkerAgent:
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
             return await self._write_file(str(args.get("path", "")), content)
+        if name == "edit_file":
+            if "old_string" not in args:
+                return "error: missing old_string"
+            if "new_string" not in args:
+                return "error: missing new_string"
+            old_string = args["old_string"]
+            new_string = args["new_string"]
+            if not isinstance(old_string, str):
+                return "error: invalid old_string (expected a string)"
+            if not isinstance(new_string, str):
+                return "error: invalid new_string (expected a string)"
+            replace_all = args.get("replace_all", False)
+            if not isinstance(replace_all, bool):
+                return "error: invalid replace_all (expected a boolean)"
+            return await self._edit_file(
+                str(args.get("path", "")), old_string, new_string, replace_all
+            )
         if name == "list_files":
             return await self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
@@ -798,6 +815,58 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
+
+    async def _edit_file(
+        self, path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> str:
+        if not isinstance(old_string, str) or not old_string:
+            return "error: old_string must not be empty"
+        if not isinstance(new_string, str):
+            return "error: invalid new_string (expected a string)"
+        if not isinstance(replace_all, bool):
+            return "error: invalid replace_all (expected a boolean)"
+        if old_string == new_string:
+            return "error: old_string and new_string are identical"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            # Read the full text, exactly as _read_file does before its
+            # output truncation: truncating here would silently corrupt the
+            # file by matching (or missing) text past the cap.
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        occurrences = content.count(old_string)
+        if occurrences == 0:
+            return f"error: old_string not found in {path}"
+        if occurrences > 1 and not replace_all:
+            return (
+                f"error: old_string occurs {occurrences} times in {path} "
+                "(multiple occurrences); refusing ambiguous edit - include "
+                "more context in old_string or set replace_all to true"
+            )
+        if replace_all:
+            new_content = content.replace(old_string, new_string)
+            replacements = occurrences
+        else:
+            new_content = content.replace(old_string, new_string, 1)
+            replacements = 1
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        noun = "replacement" if replacements == 1 else "replacements"
+        return (
+            f"edited {path} ({len(new_content.encode('utf-8'))} bytes, "
+            f"{replacements} {noun})"
+        )
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)

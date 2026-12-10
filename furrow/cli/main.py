@@ -3,6 +3,7 @@
 Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
+    furrow log             show the recorded history of the last run (read-only)
     furrow resume          continue the persisted run
     furrow web             serve the web UI
 """
@@ -121,6 +122,68 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
+def _history_field(entry: Any, name: str) -> Any:
+    """Return field *name* from a history entry object or mapping, if present."""
+    if isinstance(entry, dict):
+        return entry.get(name)
+    return getattr(entry, name, None)
+
+
+def _collapsed(value: Any) -> str:
+    """Collapse a value to a single-line string (empty for ``None``)."""
+    if value is None:
+        return ""
+    return " ".join(str(value).split())
+
+
+def _history_entry_line(entry: Any) -> str:
+    """Format one persisted history entry as a single log line.
+
+    The persisted record is a per-cycle ``HistoryEntry`` (events from the
+    in-memory event bus are never saved): its timestamp, cycle, goal, task
+    summaries (each already carrying the task status), test verdict/summary
+    and plan rationale are shown when present. Missing or ``None`` fields are
+    simply omitted, so a sparse or legacy entry cannot crash the listing.
+    """
+    parts: list[str] = []
+    timestamp = _collapsed(_history_field(entry, "timestamp"))
+    if timestamp:
+        parts.append(timestamp)
+    cycle = _history_field(entry, "cycle")
+    if cycle is not None:
+        parts.append(f"cycle {cycle}")
+    goal = _collapsed(_history_field(entry, "goal"))
+    if goal:
+        parts.append(f"goal: {goal}")
+    raw_summaries = _history_field(entry, "task_summaries")
+    if isinstance(raw_summaries, str):
+        summary_items: list[Any] = [raw_summaries]
+    elif raw_summaries:
+        try:
+            summary_items = list(raw_summaries)
+        except TypeError:
+            summary_items = []
+    else:
+        summary_items = []
+    summaries = [text for text in (_collapsed(item) for item in summary_items) if text]
+    if summaries:
+        parts.append(f"tasks: {'; '.join(summaries)}")
+    tests_passed = _history_field(entry, "tests_passed")
+    test_summary = _collapsed(_history_field(entry, "test_summary"))
+    if tests_passed is not None:
+        verdict = "PASSED" if tests_passed else "FAILED"
+        label = f"tests: {verdict}"
+        if test_summary:
+            label += f" - {test_summary}"
+        parts.append(label)
+    elif test_summary:
+        parts.append(f"tests: {test_summary}")
+    plan_rationale = _collapsed(_history_field(entry, "plan_rationale"))
+    if plan_rationale:
+        parts.append(f"rationale: {plan_rationale}")
+    return "  ".join(parts) if parts else "(no details recorded)"
+
+
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -209,6 +272,36 @@ def status(workspace: Path | None) -> None:
         click.echo("No furrow run state found.")
         return
     _print_state(state)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Show only the most recent N history entries.",
+)
+def log(workspace: Path | None, limit: int | None) -> None:
+    """Show the recorded history of the persisted Furrow run (read-only)."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    history = getattr(state, "history", None) or []
+    if not history:
+        click.echo("No history/events recorded for this run.")
+        return
+    entries = history[-limit:] if limit is not None else history
+    for entry in entries:
+        click.echo(_history_entry_line(entry))
 
 
 @main.command()

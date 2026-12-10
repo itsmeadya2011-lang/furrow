@@ -181,6 +181,8 @@ def parse_plan(text: str) -> Plan:
         rationale = data.get("rationale", "")
         if rationale is None:
             rationale = ""
+        elif not isinstance(rationale, str):
+            rationale = str(rationale)
         tasks_data = data.get("tasks", [])
         if tasks_data is None:
             tasks_data = []
@@ -205,7 +207,24 @@ def parse_test_result(text: str) -> TestResult:
         try:
             data = parse_json(text)
             if isinstance(data, dict):
-                return TestResult(**data)
+                passed = data.get("passed", False) is True
+                summary = data.get("summary", "")
+                if summary is None:
+                    summary = ""
+                elif not isinstance(summary, str):
+                    summary = str(summary)
+                failures = data.get("failures", [])
+                if not isinstance(failures, list):
+                    failures = []
+                else:
+                    failures = [
+                        (f if isinstance(f, str) else str(f)) for f in failures
+                        if f is not None
+                    ]
+                skipped = data.get("skipped", False) is True
+                return TestResult(
+                    passed=passed, summary=summary, failures=failures, skipped=skipped
+                )
         except (ValueError, TypeError):
             pass
 
