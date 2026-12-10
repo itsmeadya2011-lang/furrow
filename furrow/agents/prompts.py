@@ -111,4 +111,13 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "get_file_info",
+        "description": "get file metadata (size, modified time, is directory).",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
 ]

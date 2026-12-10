@@ -763,3 +763,109 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_init_creates_config_files(runner: CliRunner, tmp_path: Path) -> None:
+    """The init command creates .env.example and .gitignore with Furrow entries."""
+    result = runner.invoke(main, ["init", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Initialized Furrow in" in result.output
+
+    env_example = tmp_path / ".env.example"
+    assert env_example.exists()
+    content = env_example.read_text()
+    assert "FURROW_PROVIDER" in content
+    assert "FURROW_MODEL" in content
+    assert "FURROW_MAX_CYCLES" in content
+
+    gitignore = tmp_path / ".gitignore"
+    assert gitignore.exists()
+    assert ".furrow/" in gitignore.read_text()
+
+
+def test_init_is_idempotent(runner: CliRunner, tmp_path: Path) -> None:
+    """Running init twice doesn't duplicate entries."""
+    runner.invoke(main, ["init", "--workspace", str(tmp_path)])
+    result = runner.invoke(main, ["init", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    gitignore = tmp_path / ".gitignore"
+    content = gitignore.read_text()
+    # Should only have one .furrow/ entry
+    assert content.count(".furrow/") == 1
+
+
+def test_models_command(runner: CliRunner) -> None:
+    """The models command prints available models and pricing."""
+    result = runner.invoke(main, ["models"])
+
+    assert result.exit_code == 0
+    assert "Model pricing" in result.output
+    assert "claude-3-5-haiku" in result.output
+    assert "gpt-4o-mini" in result.output
+    assert "Input:" in result.output
+    assert "Output:" in result.output
+
+
+def test_start_with_max_parallel_option(runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path) -> None:
+    """The --max-parallel option is passed to the orchestrator settings."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-parallel", "3", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_parallel_tasks == 3
+
+
+def test_start_with_per_agent_model_overrides(runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path) -> None:
+    """Per-agent model overrides are passed to the orchestrator settings."""
+    result = runner.invoke(
+        main,
+        [
+            "start", "build a thing",
+            "--planner-model", "custom-planner",
+            "--worker-model", "custom-worker",
+            "--tester-model", "custom-tester",
+            "--workspace", str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.planner_model == "custom-planner"
+    assert run_settings.worker_model == "custom-worker"
+    assert run_settings.tester_model == "custom-tester"
+
+
+def test_start_with_test_command_override(runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path) -> None:
+    """The --test-command override is applied to the run settings."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--test-command", "pytest -x", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -x"
+
+
+def test_resume_with_overrides(runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path) -> None:
+    """Resume accepts model and parallelism overrides."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        [
+            "resume", "--workspace", str(tmp_path),
+            "--model", "override-model",
+            "--max-parallel", "2",
+        ],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "override-model"
+    assert run_settings.max_parallel_tasks == 2

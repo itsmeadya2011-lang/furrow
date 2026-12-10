@@ -777,6 +777,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         bus.unsubscribe(queue)
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
+def run(host: str = "127.0.0.1", port: int = 8000, reload: bool = False) -> None:
     """Start the Furrow web server."""
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, reload=reload)

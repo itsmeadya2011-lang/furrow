@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "get_file_info",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,123 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_get_file_info(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "test.txt").write_text("hello")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="info")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._get_file_info("test.txt")
+    assert "test.txt" in out
+    assert "size: 5" in out
+    assert "modified:" in out
+    assert "is_dir: False" in out
+
+
+@pytest.mark.asyncio
+async def test_get_file_info_directory(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "subdir").mkdir()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="info")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._get_file_info("subdir")
+    assert "subdir" in out
+    assert "is_dir: True" in out
+
+
+@pytest.mark.asyncio
+async def test_get_file_info_missing(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="info")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._get_file_info("nonexistent.txt")
+    assert "error:" in out.lower()
+
+
+@pytest.mark.asyncio
+async def test_path_length_validation(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="path")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    long_path = "a" * 5000
+    tc = ToolCall(id="t1", name="read_file", arguments={"path": long_path})
+    out = await agent._execute_tool(tc)
+    assert "exceeds maximum length" in out
+
+
+@pytest.mark.asyncio
+async def test_write_content_size_validation(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="write")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    large_content = "x" * (11 * 1024 * 1024)  # 11 MB
+    tc = ToolCall(id="t1", name="write_file", arguments={"path": "big.txt", "content": large_content})
+    out = await agent._execute_tool(tc)
+    assert "exceeds maximum size" in out
+
+
+@pytest.mark.asyncio
+async def test_search_pattern_validation(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # Empty pattern
+    tc = ToolCall(id="t1", name="search", arguments={"pattern": ""})
+    out = await agent._execute_tool(tc)
+    assert "missing search pattern" in out
+
+    # Too long pattern
+    long_pattern = "x" * 600
+    tc = ToolCall(id="t2", name="search", arguments={"pattern": long_pattern})
+    out = await agent._execute_tool(tc)
+    assert "too long" in out
+
+
+@pytest.mark.asyncio
+async def test_get_file_info_tool_in_worker_loop(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "info.txt").write_text("content")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id="t1", name="get_file_info", arguments={"path": "info.txt"})],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="info")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "info.txt" in b["content"]
+                    assert "size:" in b["content"]
+                    found = True
+    assert found

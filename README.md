@@ -43,10 +43,15 @@ furrow start "Add JWT auth to the API"
 ```
 
 Options:
-- `--model` — override the LLM model
+- `--model` — override the default LLM model for all agents
+- `--planner-model` — override the planner model
+- `--worker-model` — override the worker model
+- `--tester-model` — override the tester model
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
+- `--max-parallel N` — maximum concurrent worker tasks per wave (default: 5)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
+- `--test-command CMD` — override the test command (e.g., `pytest -x`)
 
 If `goal` is omitted, Furrow will prompt for it.
 
@@ -71,12 +76,21 @@ furrow reset --workspace /path/to/project
 ```
 
 ### `furrow resume`
-Continue the persisted run.
+Continue the persisted run with optional overrides.
 
 ```bash
 furrow resume
 furrow resume --workspace /path/to/project --max-cycles 5
+furrow resume --model gpt-4o-mini --max-parallel 3
 ```
+
+Options:
+- `--model` — override the default LLM model
+- `--planner-model` — override the planner model
+- `--worker-model` — override the worker model
+- `--tester-model` — override the tester model
+- `--max-cycles N` — maximum number of cycles (0 = unlimited)
+- `--max-parallel N` — maximum concurrent worker tasks per wave
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
 
@@ -86,9 +100,37 @@ Serve the web UI and stream orchestrator events.
 ```bash
 furrow web
 furrow web --host 127.0.0.1 --port 8000
+furrow web --host 0.0.0.0 --port 8000 --reload
 ```
 
 The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000). If the server cannot start, the command reports a friendly error and exits with status 1. This covers a `SystemExit` raised by uvicorn's bind-failure path as well as ordinary exceptions, so the documented `Furrow failed: ...` message is printed instead of a traceback. The status header (goal, cycle, state, stopped reason, usage) is bound correctly and is refreshed by status fetches triggered by websocket events (task started, task finished, done) plus a single fetch on page load; the client does not poll on a timer. The run summary is appended to the event log only when it changes.
+
+Options:
+- `--host` — host to bind (default: 127.0.0.1)
+- `--port` — port to bind (default: 8000)
+- `--reload` — enable auto-reload for development
+
+### `furrow init`
+Initialize a project with Furrow configuration files.
+
+```bash
+furrow init
+furrow init --workspace /path/to/project
+```
+
+This creates:
+- `.env.example` — template with all Furrow configuration options
+- `.gitignore` — with `.furrow/` entry added
+- `.furrow/` — directory for persisted run state
+
+### `furrow models`
+Show available LLM models and their pricing.
+
+```bash
+furrow models
+```
+
+Output includes the pricing snapshot date and per-model input/output costs per 1M tokens.
 
 A task status comes from the LLM-planned task, so it is untrusted input: the UI maps it through a fixed set of known statuses (`pending`, `running`, `completed`, `failed`, `blocked`, `skipped`) with an `unknown` fallback before it is used in a CSS class name, and the status text itself is still written with `textContent`.
 

@@ -64,6 +64,12 @@ MAX_SEARCH_LINE_CHARS = 300
 # Files larger than this are skipped by the ``search`` tool.
 MAX_SEARCH_FILE_BYTES = 2_000_000
 
+# Maximum length of a file path.
+MAX_PATH_LENGTH = 4096
+
+# Maximum content size for write_file (10 MB).
+MAX_WRITE_CONTENT_BYTES = 10_000_000
+
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment.
 _SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
@@ -728,6 +734,14 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
+
+        # Validate path length for all file operations
+        path = args.get("path")
+        if path is not None:
+            path_str = str(path)
+            if len(path_str) > MAX_PATH_LENGTH:
+                return f"error: path exceeds maximum length of {MAX_PATH_LENGTH} characters"
+
         if name == "read_file":
             return await self._read_file(str(args.get("path", "")))
         if name == "write_file":
@@ -736,6 +750,9 @@ class WorkerAgent:
             content = args["content"]
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
+            content_bytes = len(content.encode("utf-8"))
+            if content_bytes > MAX_WRITE_CONTENT_BYTES:
+                return f"error: content exceeds maximum size of {MAX_WRITE_CONTENT_BYTES} bytes ({content_bytes} bytes)"
             return await self._write_file(str(args.get("path", "")), content)
         if name == "list_files":
             return await self._list_files(
@@ -744,12 +761,19 @@ class WorkerAgent:
         if name == "run_command":
             return await self._run_command(str(args.get("command", "")))
         if name == "search":
+            pattern = str(args.get("pattern", ""))
+            if not pattern.strip():
+                return "error: missing search pattern"
+            if len(pattern) > 500:
+                return "error: search pattern too long (max 500 characters)"
             return await self._search(
-                str(args.get("pattern", "")),
+                pattern,
                 str(args.get("path", "")) if args.get("path") is not None else ".",
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "get_file_info":
+            return await self._get_file_info(str(args.get("path", "")))
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -886,6 +910,19 @@ class WorkerAgent:
         if truncated:
             text = f"{text}\n[... more matches not shown; {len(matches)} shown ...]"
         return text
+
+    async def _get_file_info(self, path: str) -> str:
+        """Get file metadata (size, modified time, etc.)."""
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        try:
+            stat = await asyncio.to_thread(resolved.stat)
+        except OSError as exc:
+            return f"error: {exc}"
+        from datetime import datetime
+        mtime = datetime.fromtimestamp(stat.st_mtime).isoformat()
+        return f"path: {path}\nsize: {stat.st_size} bytes\nmodified: {mtime}\nis_dir: {resolved.is_dir()}"
 
     async def _delete_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)

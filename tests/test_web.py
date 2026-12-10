@@ -786,3 +786,37 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_run_accepts_reload_option(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run function accepts a reload parameter."""
+    called = {}
+
+    def fake_run(app, host, port, reload=False):
+        called["host"] = host
+        called["port"] = port
+        called["reload"] = reload
+
+    monkeypatch.setattr("furrow.web.server.uvicorn.run", fake_run)
+
+    from furrow.web.server import run
+    run(host="0.0.0.0", port=9000, reload=True)
+
+    assert called["host"] == "0.0.0.0"
+    assert called["port"] == 9000
+    assert called["reload"] is True
+
+
+def test_run_defaults_reload_to_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run function defaults reload to False."""
+    called = {}
+
+    def fake_run(app, host, port, reload=False):
+        called["reload"] = reload
+
+    monkeypatch.setattr("furrow.web.server.uvicorn.run", fake_run)
+
+    from furrow.web.server import run
+    run(host="0.0.0.0", port=9000)
+
+    assert called["reload"] is False
