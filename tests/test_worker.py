@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 
 from furrow.agents.prompts import WORKER_TOOLS
-from furrow.agents.worker import WorkerAgent, is_command_denied, resolve_in_workspace
+from furrow.agents.worker import WorkerAgent
 from furrow.config import Settings
 from furrow.llm import LLMResponse, ToolCall
+from furrow.security import is_command_denied, resolve_in_workspace
 
 
 class FakeLLMClient:
@@ -379,6 +380,7 @@ async def test_assistant_turn_blocks(tmp_path):
 def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
+        "apply_patch",
         "delete_file",
         "list_files",
         "read_file",
@@ -386,7 +388,7 @@ def test_worker_tools():
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -652,7 +654,7 @@ def test_is_command_denied_checks_process_substitutions(tmp_path):
 
 def test_extract_command_substitutions_includes_process_substitutions():
     """``_extract_command_substitutions`` returns process substitution text."""
-    from furrow.agents.worker import _extract_command_substitutions
+    from furrow.security import _extract_command_substitutions
 
     substitutions = _extract_command_substitutions("diff <(sort a) >(cat)")
     assert "sort a" in substitutions

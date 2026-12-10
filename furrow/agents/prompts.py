@@ -21,7 +21,11 @@ Return JSON only (no markdown, no explanation) with this shape:
 }
 
 If the goal is too large for one cycle, say so in rationale and break it
-into the most critical first slice."""
+into the most critical first slice.
+
+IMPORTANT: When reusing task IDs from previous cycles, the system will skip
+already-completed tasks with unchanged descriptions and files. Use consistent
+IDs for the same logical tasks across cycles."""
 
 TESTER_PROMPT = """You are a tester agent in an autonomous coding system called Furrow.
 
@@ -44,7 +48,11 @@ WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system
 You implement the assigned task by reading, writing, searching, deleting, and
 running code in the workspace using the available tools. Make minimal,
 targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+tool calls.
+
+Prefer `apply_patch` over `write_file` for targeted edits to existing files.
+`apply_patch` takes a unified diff format patch and applies it surgically.
+Use `write_file` only for creating new files or complete rewrites."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -69,6 +77,18 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "apply_patch",
+        "description": "apply a unified diff patch to a file in the workspace. Use this for targeted edits instead of full file rewrites when possible.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "patch": {"type": "string"},
+            },
+            "required": ["path", "patch"],
         },
     },
     {

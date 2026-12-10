@@ -190,24 +190,25 @@ def test_index_contains_ui_hooks(client: TestClient) -> None:
     assert 'id="tasks"' in html
 
 
-def test_index_uses_text_content_for_untrusted_text(client: TestClient) -> None:
+def test_static_js_uses_text_content_for_untrusted_text(client: TestClient) -> None:
     """Task text is assigned via textContent, never innerHTML interpolation."""
-    html = client.get("/").text
+    response = client.get("/static/app.js")
+    script = response.text
 
-    assert "textContent" in html
-    assert "innerHTML" not in html
+    assert "textContent" in script
+    assert "innerHTML" not in script
 
 
-def test_index_script_declares_every_element_reference(client: TestClient) -> None:
-    """Every ``*El`` identifier used in the inline script is declared there.
+def test_static_js_declares_every_element_reference(client: TestClient) -> None:
+    """Every ``*El`` identifier used in the external JS is declared there.
 
     Regression test for the bug where ``renderStatus()`` referenced
     ``goalDisplayEl``, ``cycleEl``, ``stateEl``, ``stoppedReasonEl`` and
     ``usageEl`` without declaring them, so every call threw a ReferenceError
     that ``loadStatus()`` swallowed in its catch.
     """
-    html = client.get("/").text
-    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    response = client.get("/static/app.js")
+    script = response.text
 
     used = set(re.findall(r"\b([A-Za-z_$][A-Za-z0-9_$]*El)\b", script))
     declared = set(re.findall(r"\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=", script))
@@ -216,10 +217,10 @@ def test_index_script_declares_every_element_reference(client: TestClient) -> No
     assert not undeclared, f"used but never declared: {sorted(undeclared)}"
 
 
-def test_index_status_header_elements_bound_in_script(client: TestClient) -> None:
-    """The script binds to every status header element present in the page."""
-    html = client.get("/").text
-    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+def test_static_js_status_header_elements_bound(client: TestClient) -> None:
+    """The external JS binds to every status header element present in the page."""
+    response = client.get("/static/app.js")
+    script = response.text
 
     for element_id in ("goal-display", "cycle", "state", "stopped-reason", "usage"):
         assert f"getElementById('{element_id}')" in script, (
@@ -227,15 +228,15 @@ def test_index_status_header_elements_bound_in_script(client: TestClient) -> Non
         )
 
 
-def test_index_script_resets_summary_when_a_run_starts(client: TestClient) -> None:
+def test_static_js_resets_summary_when_a_run_starts(client: TestClient) -> None:
     """Starting a run resets the summary tracker so every run logs its summary.
 
     Regression test for the bug where ``lastSummary`` was never reset: two
     consecutive runs ending with the same summary (e.g. "stopped: goal
     complete") produced only one summary line in the log.
     """
-    html = client.get("/").text
-    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    response = client.get("/static/app.js")
+    script = response.text
     lines = script.splitlines()
 
     send_indexes = [index for index, line in enumerate(lines) if "socket.send(" in line]
@@ -458,13 +459,13 @@ def test_websocket_disconnect_clears_the_running_flag(
     assert _wait_until(lambda: bool(run_task.cancelled())), "the run was not cancelled"
 
 
-def _inline_script(client: TestClient) -> str:
-    """The inline script of the served page."""
-    html = client.get("/").text
-    return html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+def _external_script(client: TestClient) -> str:
+    """The external script served from /static/app.js."""
+    response = client.get("/static/app.js")
+    return response.text
 
 
-def test_index_script_never_concatenates_a_raw_status_into_a_class_name(
+def test_static_js_never_concatenates_a_raw_status_into_a_class_name(
     client: TestClient,
 ) -> None:
     """The status class is built from a fixed map, never from the raw status.
@@ -472,7 +473,7 @@ def test_index_script_never_concatenates_a_raw_status_into_a_class_name(
     The task status is planned by the LLM, so it is untrusted input: it must
     never end up verbatim in a class name.
     """
-    script = _inline_script(client)
+    script = _external_script(client)
 
     forbidden = (
         r"'status-'\s*\+\s*status\b",
@@ -495,11 +496,11 @@ def test_index_script_never_concatenates_a_raw_status_into_a_class_name(
     )
 
 
-def test_index_script_knows_every_status_and_falls_back_to_unknown(
+def test_static_js_knows_every_status_and_falls_back_to_unknown(
     client: TestClient,
 ) -> None:
     """The safe status map lists the known statuses and falls back to unknown."""
-    script = _inline_script(client)
+    script = _external_script(client)
 
     match = re.search(r"const\s+SAFE_STATUSES\s*=\s*\{(.*?)\};", script, re.DOTALL)
     assert match is not None, "the script has no SAFE_STATUSES map"
@@ -512,9 +513,9 @@ def test_index_script_knows_every_status_and_falls_back_to_unknown(
     assert "return 'unknown';" in script, "statusClass() has no unknown fallback"
 
 
-def test_index_script_surfaces_cost_in_render_status(client: TestClient) -> None:
-    """The inline script's renderStatus() reads usage.cost_usd and formats it with toFixed(6)."""
-    script = _inline_script(client)
+def test_static_js_surfaces_cost_in_render_status(client: TestClient) -> None:
+    """The external script's renderStatus() reads usage.cost_usd and formats it with toFixed(6)."""
+    script = _external_script(client)
 
     # The script should reference usage.cost_usd
     assert "usage.cost_usd" in script, "script does not read usage.cost_usd"
@@ -619,9 +620,9 @@ async def test_run_and_drain_propagates_exception() -> None:
     assert bus.subscriber_count == 0
 
 
-def test_index_contains_status_skipped_css_rule(client: TestClient) -> None:
-    html = client.get("/").text
-    assert ".status-skipped" in html
+def test_static_css_contains_status_skipped_rule(client: TestClient) -> None:
+    response = client.get("/static/style.css")
+    assert ".status-skipped" in response.text
 
 
 def test_start_request_rejects_negative_max_cycles(client: TestClient) -> None:
@@ -781,8 +782,9 @@ def test_index_contains_stop_button(client: TestClient) -> None:
     assert 'id="stop"' in html
 
 
-def test_index_script_renders_cycle_finished(client: TestClient) -> None:
+def test_static_js_renders_cycle_finished(client: TestClient) -> None:
     """The UI handles cycle_finished events instead of dumping raw JSON."""
-    body = client.get("/").text
-    assert "cycle_finished" in body
-    assert "type === 'cycle_finished'" in body
+    response = client.get("/static/app.js")
+    script = response.text
+    assert "cycle_finished" in script
+    assert "type === 'cycle_finished'" in script

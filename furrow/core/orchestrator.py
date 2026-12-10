@@ -11,6 +11,7 @@ from furrow.config import Plan, RunResult, Settings, TaskModel, Usage
 from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
+from furrow.git import async_commit_all, is_git_repo
 from furrow.llm import LLMClient
 
 _UNSET = object()
@@ -175,6 +176,13 @@ class Orchestrator:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
+            # Budget guardrails
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"max cost reached (${self._usage.cost_usd:.6f} >= ${self.settings.max_cost_usd:.6f})"
+                break
+            if self.settings.max_total_tokens and self._usage.total_tokens >= self.settings.max_total_tokens:
+                self._stopped_reason = f"max tokens reached ({self._usage.total_tokens} >= {self.settings.max_total_tokens})"
+                break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
@@ -266,7 +274,13 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            # Signature includes id, description, files, and deps to detect real changes
+            sig_parts = []
+            for t in plan.tasks:
+                files_str = ",".join(sorted(t.files)) if t.files else ""
+                deps_str = ",".join(sorted(t.dependencies)) if t.dependencies else ""
+                sig_parts.append(f"{t.id}:{t.description}|files:{files_str}|deps:{deps_str}")
+            sig = "|".join(sig_parts)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
@@ -305,6 +319,24 @@ class Orchestrator:
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
+
+            # Git checkpoint: commit all changes at the end of each cycle
+            if is_git_repo(self.settings.workspace):
+                try:
+                    commit_msg = f"furrow: cycle {self.cycles} - {self._clip(self.goal, 80)}"
+                    commit_hash = await async_commit_all(self.settings.workspace, commit_msg)
+                    if commit_hash:
+                        self.event_bus.emit(Event(
+                            type=EventType.LOG,
+                            message=f"committed changes: {commit_hash[:8]}",
+                            data={"commit": commit_hash, "cycle": self.cycles}
+                        ))
+                except Exception as e:
+                    self.event_bus.emit(Event(
+                        type=EventType.ERROR,
+                        message=f"git commit failed: {e}"
+                    ))
+
             if guard_tripped:
                 break
 
@@ -340,9 +372,60 @@ class Orchestrator:
         )
 
     def _context(self) -> str:
+        parts = []
+
+        # Recent history summary
+        if self.history:
+            parts.append("=== Recent Cycle History ===")
+            for entry in self.history[-3:]:  # Last 3 cycles
+                parts.append(
+                    f"Cycle {entry.cycle}: {entry.tests_passed and 'PASSED' or 'FAILED'} - "
+                    f"{entry.test_summary[:200]}"
+                )
+                if entry.task_summaries:
+                    parts.append("  Tasks:")
+                    for ts in entry.task_summaries[:5]:
+                        parts.append(f"    {ts}")
+            parts.append("")
+
+        # Current task statuses
+        if self.tasks:
+            parts.append("=== Current Task Status ===")
+            for t in self.tasks:
+                status_info = f"  {t.id}: {t.status} - {t.description}"
+                if t.files:
+                    status_info += f" [files: {', '.join(t.files)}]"
+                if t.dependencies:
+                    status_info += f" [deps: {', '.join(t.dependencies)}]"
+                if t.result:
+                    status_info += f" [result: {t.result[:100]}]"
+                if t.error:
+                    status_info += f" [error: {t.error[:100]}]"
+                parts.append(status_info)
+            parts.append("")
+
+        # Test failure feedback (if any)
         if self._feedback:
-            return self._feedback
-        return ""
+            parts.append("=== Test Failures to Address ===")
+            parts.append(self._feedback)
+            parts.append("")
+
+        # Workspace file listing (top-level)
+        try:
+            entries = self.client.list_files(self.settings.workspace)
+            if entries:
+                parts.append("=== Workspace Structure (top-level) ===")
+                # Group by top-level directory
+                top_level = set()
+                for e in entries[:100]:
+                    top = e.split("/")[0] if "/" in e else e
+                    top_level.add(top)
+                parts.append(", ".join(sorted(top_level)))
+                parts.append("")
+        except Exception:
+            pass
+
+        return "\n".join(parts) if parts else (self._feedback or "")
 
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
@@ -398,11 +481,52 @@ class Orchestrator:
                 for t in remaining:
                     t.status = "blocked"
                 break
-            waves.append(wave)
+            # Split wave by file conflicts to avoid parallel writes to same files
+            waves.extend(self._split_wave_by_file_conflicts(wave))
             for t in wave:
                 done.add(t.id)
             remaining = [t for t in remaining if t not in wave]
         return waves
+
+    def _split_wave_by_file_conflicts(self, wave: list[TaskModel]) -> list[list[TaskModel]]:
+        """Split a wave into sub-waves to avoid file conflicts.
+
+        Tasks that declare overlapping files are placed in separate sub-waves
+        so they run sequentially rather than in parallel.
+        """
+        if len(wave) <= 1:
+            return [wave]
+
+        sub_waves: list[list[TaskModel]] = []
+        remaining = list(wave)
+
+        while remaining:
+            # Pick the first task as the seed for this sub-wave
+            seed = remaining[0]
+            seed_files = set(seed.files)
+            sub_wave = [seed]
+            remaining = remaining[1:]
+
+            # Add non-conflicting tasks to this sub-wave
+            i = 0
+            while i < len(remaining):
+                task = remaining[i]
+                task_files = set(task.files)
+                # Check if this task conflicts with any task already in sub_wave
+                conflict = False
+                for sw_task in sub_wave:
+                    if seed_files & set(sw_task.files):
+                        conflict = True
+                        break
+                if not conflict:
+                    sub_wave.append(task)
+                    remaining.pop(i)
+                else:
+                    i += 1
+
+            sub_waves.append(sub_wave)
+
+        return sub_waves
 
     async def _execute(self, plan: Plan) -> None:
         waves = self._plan_waves(plan.tasks)
