@@ -22,12 +22,23 @@ class PlannerAgent:
         try:
             return parse_plan(response)
         except ValueError as first:
+            excerpt = response[:300] if isinstance(response, str) else str(response)[:300]
             stricter = (
                 prompt
-                + "\n\nYour previous reply could not be parsed. Reply with ONLY a JSON object "
-                + "matching the required shape, no prose, no markdown fences."
+                + "\n\nYour previous reply could not be parsed: "
+                + str(first)
+                + "\n\nExcerpt of your reply (first 300 chars): "
+                + excerpt
+                + "\n\nReply with ONLY a JSON object matching the "
+                "required shape, no prose, no markdown fences."
             )
-            response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model)
+            try:
+                response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model)
+            except Exception as provider_error:
+                raise ValueError(
+                    "Planner provider error on retry. "
+                    f"First parse failure: {first}. Provider error: {provider_error}"
+                ) from provider_error
             try:
                 return parse_plan(response2)
             except ValueError as second:

@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,156 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_is_command_denied_fork_bomb_variants(tmp_path):
+    """Whitespace-spaced and renamed fork bombs are denied; pipelines are not."""
+    denied_commands = [
+        ":(){:|:&};:",
+        ":(){ :|:& };:",
+        "x(){ x|x& };x",
+        "x(){x|x&};x",
+    ]
+    allowed_commands = [
+        "echo hello | cat",
+        "echo x|cat",
+        "ls -la",
+        "grep -r foo .",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_happy_path(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(
+        id="t1",
+        name="edit_file",
+        arguments={"path": "a.txt", "old_string": "world", "new_string": "there"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out.startswith("edited a.txt")
+    assert (tmp_path / "a.txt").read_text() == "hello there\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_old_string_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(
+        id="t1",
+        name="edit_file",
+        arguments={"path": "a.txt", "old_string": "missing", "new_string": "x"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out.startswith("error:")
+    assert "not found" in out
+    assert (tmp_path / "a.txt").read_text() == "hello world\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_old_string_occurs_twice(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("foo and foo\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(
+        id="t1",
+        name="edit_file",
+        arguments={"path": "a.txt", "old_string": "foo", "new_string": "bar"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out.startswith("error:")
+    assert "occurs 2 times" in out
+    assert (tmp_path / "a.txt").read_text() == "foo and foo\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_or_invalid_strings(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    cases = [
+        ({"path": "a.txt", "new_string": "x"}, "error: missing old_string"),
+        ({"path": "a.txt", "old_string": "hello"}, "error: missing new_string"),
+        (
+            {"path": "a.txt", "old_string": 123, "new_string": "x"},
+            "error: invalid old_string (expected a string)",
+        ),
+        (
+            {"path": "a.txt", "old_string": "hello", "new_string": None},
+            "error: invalid new_string (expected a string)",
+        ),
+        ({"path": "a.txt", "old_string": "", "new_string": "x"}, "error: empty old_string"),
+    ]
+    for arguments, expected in cases:
+        tc = ToolCall(id="t1", name="edit_file", arguments=arguments)
+        out = await agent._execute_tool(tc)
+        assert out == expected
+    assert (tmp_path / "a.txt").read_text() == "hello world\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(
+        id="t1",
+        name="edit_file",
+        arguments={"path": "../evil.txt", "old_string": "a", "new_string": "b"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: path escapes workspace"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_run_exception_preserves_files_changed(tmp_path):
+    """An exception in run() after a write keeps files_changed in the result."""
+    from furrow.config import TaskModel
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "hello.py", "content": "print('hi')"},
+                )
+            ],
+        ),
+        RuntimeError("boom"),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="write hello", files=["hello.py"])
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "boom" in (result.error or "")
+    assert result.files_changed == ["hello.py"]

@@ -10,6 +10,26 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Hardening caps for the JSON candidate scanner. Pathological input such as
+# "{" * 100_000 makes every start rescan to EOF, which is quadratic.
+#
+# - Inputs longer than _MAX_JSON_INPUT_CHARS yield no candidates at all, so
+#   callers (parse_json, _first_json_mapping, extract_json) keep raising their
+#   documented ValueErrors instead of hanging or crashing.
+# - During a candidate scan, if brace+bracket depth exceeds _MAX_JSON_DEPTH,
+#   that candidate is aborted and the outer index jumps to the scan position j
+#   (not start + 1), so each input character is scanned a bounded number of
+#   times and total work stays ~O(n).
+#
+# Skipping inner starts beyond depth 100 is safe: json.loads hits Python's
+# recursion limit far before a depth-100 nest could be a useful plan, and
+# planner outputs / test results are shallow. JSON strings and escapes are
+# still honored while scanning, so normal inputs keep their exact candidate
+# semantics.
+_MAX_JSON_INPUT_CHARS = 200_000
+_MAX_JSON_DEPTH = 100
+_MAX_PLAN_TASKS = 50
+
 def strip_code_fences(text: str) -> str:
     """Remove ```json ... ``` / ``` ... ``` fences. If the text contains exactly one
     fenced block, return that block's inner content (fence info string dropped).
@@ -36,9 +56,16 @@ def _iter_json_candidates(text: str) -> Iterator[str]:
     string literals are ignored. Scanning resumes one character after each
     yielded candidate, so a valid object nested inside an invalid outer object
     is still found.
+
+    Inputs longer than _MAX_JSON_INPUT_CHARS yield nothing. A scan that
+    exceeds _MAX_JSON_DEPTH nesting is aborted and the outer index advances to
+    the scan position, keeping total work linear on pathological input.
     """
     if not isinstance(text, str):
         text = str(text)
+
+    if len(text) > _MAX_JSON_INPUT_CHARS:
+        return
 
     n = len(text)
     i = 0
@@ -69,6 +96,11 @@ def _iter_json_candidates(text: str) -> Iterator[str]:
             if c == "{":
                 depth_brace += 1
                 j += 1
+                if depth_brace + depth_bracket > _MAX_JSON_DEPTH:
+                    # Too deep to be a useful plan: abort this candidate and
+                    # skip past everything already scanned so total work stays
+                    # ~O(n) instead of quadratic.
+                    break
                 continue
             if c == "}":
                 depth_brace -= 1
@@ -85,6 +117,8 @@ def _iter_json_candidates(text: str) -> Iterator[str]:
             if c == "[":
                 depth_bracket += 1
                 j += 1
+                if depth_brace + depth_bracket > _MAX_JSON_DEPTH:
+                    break
                 continue
             if c == "]":
                 depth_bracket -= 1
@@ -103,7 +137,11 @@ def _iter_json_candidates(text: str) -> Iterator[str]:
             yield found
             i = start + 1
         else:
-            i += 1
+            # No balanced close for this start: the scan hit the input end
+            # (j == n) or was aborted by the depth cap at j. Advancing i to j
+            # avoids rescanning the already-scanned prefix — the quadratic
+            # behavior on input like "{" * 100_000.
+            i = j
 
 
 def extract_json(text: str) -> str:
@@ -145,27 +183,52 @@ def parse_json(text: str) -> Any:
 
 
 def _first_json_mapping(text: str) -> dict[str, Any]:
-    """Return the first candidate in *text* that parses to a JSON object.
+    """Return the first plan-shaped candidate in *text* that parses to a JSON object.
 
-    Non-object candidates (arrays, scalars) are skipped so a leading array in
-    the prose cannot hide the plan object. Raises :class:`ValueError` when
-    nothing parses, or when the parsed values are not objects.
+    "Plan-shaped" means the object contains a ``"tasks"`` and/or ``"rationale"``
+    key: a bare "{}" or an unrelated object (for example a lone task object left
+    behind by a trailing-comma payload) is not accepted as a plan. Non-object
+    candidates (arrays, scalars) are skipped so a leading array in the prose
+    cannot hide the plan object. Raises :class:`ValueError` when nothing
+    parses, or when parsed objects are none plan-shaped.
     """
     if not isinstance(text, str):
         text = str(text)
 
-    parsed_any = False
+    parsed_object = False
     for candidate in _iter_json_candidates(text):
         try:
             data = json.loads(candidate)
         except (ValueError, RecursionError):
             continue
-        parsed_any = True
         if isinstance(data, dict):
-            return data
-    if parsed_any:
-        raise ValueError("Plan JSON must be a mapping/object")
+            parsed_object = True
+            if "tasks" in data or "rationale" in data:
+                return data
+    if parsed_object:
+        raise ValueError("Plan JSON must contain 'tasks' or 'rationale'")
     raise ValueError("No JSON object or array found in output")
+
+
+def _clean_string_list(values: Any, field_name: str) -> list[str]:
+    """Strip string entries, drop empties, dedupe preserving first occurrence.
+
+    Non-list input is rejected outright; non-string entries are passed through
+    for pydantic to reject."""
+    if not isinstance(values, list):
+        raise ValueError(f"task {field_name} must be a list of strings")
+    result: list[str] = []
+    seen: set[str] = set()
+    for entry in values:
+        if isinstance(entry, str):
+            entry = entry.strip()
+        if not entry:
+            continue
+        if entry in seen:
+            continue
+        seen.add(entry)
+        result.append(entry)
+    return result
 
 
 def parse_plan(text: str) -> Plan:
@@ -186,11 +249,39 @@ def parse_plan(text: str) -> Plan:
             tasks_data = []
         tasks = []
         if isinstance(tasks_data, list):
+            if len(tasks_data) > _MAX_PLAN_TASKS:
+                raise ValueError(
+                    f"plan has {len(tasks_data)} tasks; maximum is {_MAX_PLAN_TASKS}"
+                )
+            seen_ids = set()
             for t in tasks_data:
-                if isinstance(t, dict):
-                    tasks.append(TaskModel(**t))
-                else:
+                if not isinstance(t, dict):
                     raise ValueError("Each task must be an object")
+                cleaned = dict(t)
+                task_id = cleaned.get("id")
+                if isinstance(task_id, str):
+                    task_id = task_id.strip()
+                    if not task_id:
+                        raise ValueError("task id must not be blank")
+                description = cleaned.get("description")
+                if isinstance(description, str):
+                    description = description.strip()
+                    if not description:
+                        raise ValueError("task description must not be blank")
+                cleaned["files"] = _clean_string_list(
+                    cleaned.get("files", []), "files"
+                )
+                cleaned["dependencies"] = _clean_string_list(
+                    cleaned.get("dependencies", []), "dependencies"
+                )
+                if task_id in seen_ids:
+                    raise ValueError(f"duplicate task id: {task_id}")
+                seen_ids.add(task_id)
+                if task_id in cleaned["dependencies"]:
+                    raise ValueError(f"task {task_id} depends on itself")
+                cleaned["id"] = task_id
+                cleaned["description"] = description
+                tasks.append(TaskModel(**cleaned))
         else:
             raise ValueError("tasks must be a list")
         return Plan(tasks=tasks, rationale=rationale)
@@ -231,15 +322,12 @@ def parse_test_result(text: str) -> TestResult:
                 if m_success:
                     passed = True
                 else:
-                    m_fail = re.search(
+                    re.search(
                         r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
                         lower,
                     )
-                    if m_fail:
-                        passed = False
-                    else:
-                        # No recognizable signal either way: fail safe.
-                        passed = False
+                    # No recognizable signal either way: fail safe.
+                    passed = False
 
         summary = s.strip()[:500]
 
@@ -269,6 +357,9 @@ def parse_test_result(text: str) -> TestResult:
         logger.warning("Could not parse tester response; treating as failed: %s", e)
         return TestResult(
             passed=False,
-            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            summary=(
+                "Could not parse tester response; treating as failed. "
+                + s.strip()[:500]
+            ).strip(),
             failures=[f"Could not parse tester response: {e}"],
         )

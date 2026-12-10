@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -50,6 +51,7 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._running = False
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -84,16 +86,40 @@ class Orchestrator:
             else:
                 self._resume_state_missing = True
 
+    @staticmethod
+    def _coerce_usage_field(raw: Any, name: str, caster: Any, default: Any) -> Any:
+        """Safely coerce a usage attribute; garbage values become the default."""
+        try:
+            value = getattr(raw, name, default)
+        except Exception:
+            value = default
+        try:
+            return caster(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+
     def _client_usage(self) -> Usage:
-        """Cumulative usage of the LLM client (zero when the client does not report it)."""
+        """Cumulative usage of the LLM client (zero when the client does not report it).
+
+        A duck-typed client with garbage (or missing) usage attributes must never
+        raise: every field is coerced, negatives are clamped to zero, and cost is
+        required to be finite.
+        """
         raw = getattr(self.client, "total_usage", None)
         if raw is None:
             return Usage()
+
+        input_tokens = self._coerce_usage_field(raw, "input_tokens", int, 0)
+        output_tokens = self._coerce_usage_field(raw, "output_tokens", int, 0)
+        calls = self._coerce_usage_field(raw, "calls", int, 0)
+        cost_usd = self._coerce_usage_field(raw, "cost_usd", float, 0.0)
+        if not math.isfinite(cost_usd):
+            cost_usd = 0.0
         return Usage(
-            input_tokens=int(getattr(raw, "input_tokens", 0) or 0),
-            output_tokens=int(getattr(raw, "output_tokens", 0) or 0),
-            calls=int(getattr(raw, "calls", 0) or 0),
-            cost_usd=float(getattr(raw, "cost_usd", 0.0) or 0.0),
+            input_tokens=max(0, input_tokens),
+            output_tokens=max(0, output_tokens),
+            calls=max(0, calls),
+            cost_usd=max(0.0, cost_usd),
         )
 
     def _accumulate_usage(self) -> Usage:
@@ -162,7 +188,28 @@ class Orchestrator:
             return text.replace("[", "\\[")
         return str(escape(text))
 
+    @staticmethod
+    def _plan_signature(tasks: list[TaskModel]) -> str:
+        """Canonical signature: tasks sorted by id, whitespace-normalized
+        description, sorted files and sorted dependencies per task."""
+        parts = []
+        for t in sorted(tasks, key=lambda task: task.id):
+            desc = " ".join(str(getattr(t, "description", "") or "").split())
+            files = ",".join(sorted(str(f) for f in (getattr(t, "files", None) or [])))
+            deps = ",".join(sorted(str(d) for d in (getattr(t, "dependencies", None) or [])))
+            parts.append(f"{t.id}:{desc}:{files}:{deps}")
+        return "|".join(parts)
+
     async def run(self) -> RunResult:
+        if self._running:
+            raise RuntimeError("orchestrator run already in progress")
+        self._running = True
+        try:
+            return await self._run_loop()
+        finally:
+            self._running = False
+
+    async def _run_loop(self) -> RunResult:
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -194,6 +241,7 @@ class Orchestrator:
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
             if not plan.tasks:
+                self._accumulate_usage()
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
@@ -254,6 +302,9 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            elif test_result.passed:
+                self._feedback = ""
+                self.goal = self.original_goal
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
@@ -266,13 +317,16 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            sig = self._plan_signature(plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if sig == self._prev_sig and self._prev_sig and test_result.passed and not skipped:
+                self._stopped_reason = "goal complete"
+                guard_tripped = True
+            elif no_signal and sig == self._prev_sig:
                 self._no_progress += 1
                 if self._no_progress >= 2:
                     self._stopped_reason = (
@@ -353,22 +407,25 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
-                # Preserve terminal states; only retry-eligible failed tasks may
-                # be reset to pending. Blocked tasks must remain blocked so that
-                # retry budgets and dependency outcomes are not lost across cycles.
+                # Changed work (whitespace-normalized description or files,
+                # order-insensitive) resets terminal states to pending so the
+                # new work actually runs; attempts stay cumulative (never reset).
+                changed = (" ".join(str(old_desc).split())
+                           != " ".join(str(pt.description).split())
+                           or sorted(old_files) != sorted(pt.files or []))
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    if not changed:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
+                    if changed or old.attempts <= max_retries:
                         pt.status = "pending"
                     else:
                         pt.status = "failed"
                 elif old.status == "blocked":
-                    pt.status = "blocked"
+                    pt.status = "pending" if changed else "blocked"
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -389,14 +446,33 @@ class Orchestrator:
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
         ids = {t.id for t in tasks}
+        unknown_deps = sorted({d for t in tasks for d in (t.dependencies or [])
+                               if d not in ids})
+        if unknown_deps:
+            self.event_bus.emit(
+                Event(
+                    type=EventType.LOG,
+                    message=f"unknown dependencies (not in plan): {', '.join(unknown_deps)}",
+                )
+            )
         waves: list[list[TaskModel]] = []
         done: set[str] = set()
         remaining = list(tasks)
         while remaining:
             wave = [t for t in remaining if all(d in done or d not in ids for d in t.dependencies)]
             if not wave:
+                blocked_ids = ", ".join(t.id for t in remaining)
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.ERROR,
+                        message=(f"dependency cycle or unsatisfiable dependencies: "
+                                 f"blocked tasks: {blocked_ids}"),
+                    )
+                )
                 for t in remaining:
                     t.status = "blocked"
+                    if not t.error:
+                        t.error = "blocked: dependency cycle or unsatisfiable dependencies"
                 break
             waves.append(wave)
             for t in wave:
@@ -431,6 +507,8 @@ class Orchestrator:
                 try:
                     result = await worker_for(task).run()
                 except asyncio.CancelledError:
+                    if task.status == "running":
+                        task.status = "pending"
                     raise  # cancellation is not a task failure
                 except Exception as exc:
                     # A raised exception is handled exactly like a worker that
@@ -471,11 +549,14 @@ class Orchestrator:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
                     return
                 try:
+                    # Extract everything from the result BEFORE mutating attempts:
+                    # if any attribute access (e.g. files_changed) raises, the
+                    # except handler must not double-count this execution.
                     success = bool(getattr(result, "success", False))
                     task.result = getattr(result, "summary", None)
                     task.error = getattr(result, "error", None)
-                    task.attempts += 1
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
+                    task.attempts += 1
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     if success:
@@ -508,6 +589,8 @@ class Orchestrator:
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
                 except asyncio.CancelledError:
+                    if task.status == "running":
+                        task.status = "pending"
                     raise
                 except Exception as exc:
                     task.attempts += 1
@@ -557,9 +640,15 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            cancellation: BaseException | None = None
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
-                    raise res
+                    # Remember the first cancellation, but keep iterating so
+                    # every other BaseException task is still marked failed
+                    # instead of being left in a running state.
+                    if cancellation is None:
+                        cancellation = res
+                    continue
                 if isinstance(res, BaseException):
                     task.status = "failed"
                     task.error = f"{type(res).__name__}: {res}"
@@ -578,6 +667,8 @@ class Orchestrator:
                                   "summary": task.error},
                         )
                     )
+            if cancellation is not None:
+                raise cancellation
 
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""
@@ -598,6 +689,9 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
+                if t.id in self._skip_ids:
+                    runnable.append(t)
+                    continue
                 if t.status == "failed":
                     # The retry budget was exhausted in an earlier cycle and the
                     # plan kept the task unchanged: it stays failed and is not

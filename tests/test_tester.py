@@ -3,7 +3,12 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
+from furrow.agents.tester import (
+    DEFAULT_TEST_TIMEOUT,
+    TesterAgent,
+    _looks_like_failure,
+    resolve_test_timeout,
+)
 from furrow.config import Settings, TestResult
 
 
@@ -82,6 +87,22 @@ def test_detect_command_valid_package_json_with_test_script(tmp_path):
     assert cmd == ["npm", "test", "--silent"]
 
 
+def test_detect_command_non_dict_package_json_falls_back(tmp_path):
+    """A package.json parsing to a list must not crash detection."""
+    (tmp_path / "package.json").write_text("[]")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
+def test_detect_command_non_dict_scripts_falls_back(tmp_path):
+    """A package.json with a non-dict ``scripts`` must not crash detection."""
+    (tmp_path / "package.json").write_text('{"scripts": []}')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
 def test_detect_cargo(tmp_path):
     (tmp_path / "Cargo.toml").write_text("[package]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
@@ -112,6 +133,15 @@ def test_detect_command_override_empty_string_falls_through(tmp_path):
     assert cmd is not None and "pytest" in cmd
 
 
+def test_detect_command_unbalanced_quote_override_falls_through(tmp_path):
+    """An override with unbalanced quotes is ignored, not propagated."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command='pytest "')
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
 def test_detect_bare_tests_dir_returns_pytest(tmp_path):
     """A bare tests/ directory with no language markers returns pytest."""
     (tmp_path / "tests").mkdir()
@@ -136,6 +166,22 @@ def test_detect_makefile_without_test_target_falls_through(tmp_path):
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
     assert cmd is None
+
+
+def test_detect_makefile_assignment_is_not_a_test_target(tmp_path):
+    """`test := pytest` is a variable assignment, not a `test:` target."""
+    (tmp_path / "Makefile").write_text("test := pytest\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
+def test_detect_makefile_test_target_with_space(tmp_path):
+    """A Makefile containing a `test :` target returns ['make', 'test'].""" 
+    (tmp_path / "Makefile").write_text("test :\n\tpytest\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["make", "test"]
 
 
 def test_node_project_with_tests_dir_uses_npm_not_pytest(tmp_path):
@@ -430,6 +476,18 @@ def test_test_timeout_defaults_to_a_dedicated_value(tmp_path):
     """Without an explicit `test_timeout` the tester still gets its own timeout."""
     settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)
     assert resolve_test_timeout(settings) == 600.0
+
+
+def test_resolve_test_timeout_rejects_non_finite_and_non_positive():
+    """inf / nan / negative test_timeout values fall back to the default."""
+
+    class StubSettings:
+        def __init__(self, test_timeout):
+            self.test_timeout = test_timeout
+
+    assert resolve_test_timeout(StubSettings(float("inf"))) == DEFAULT_TEST_TIMEOUT
+    assert resolve_test_timeout(StubSettings("nan")) == DEFAULT_TEST_TIMEOUT
+    assert resolve_test_timeout(StubSettings(-5)) == DEFAULT_TEST_TIMEOUT
 
 
 def test_looks_like_failure_ignores_zero_counters():

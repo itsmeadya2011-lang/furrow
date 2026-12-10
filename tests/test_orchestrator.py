@@ -682,7 +682,7 @@ async def test_merge_plan_preserves_blocked_status(tmp_path, monkeypatch):
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
     orch.tasks = [TaskModel(id="t1", description="old", status="blocked")]
     plan = Plan(
-        tasks=[TaskModel(id="t1", description="new", files=[], dependencies=[])],
+        tasks=[TaskModel(id="t1", description="old", files=[], dependencies=[])],
         rationale="r",
     )
     orch._merge_plan(plan)
@@ -1293,3 +1293,303 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_fail_then_pass_clears_feedback_and_restores_goal(tmp_path, monkeypatch):
+    """A failing cycle followed by a passing cycle clears _feedback and
+    restores goal == original_goal."""
+
+    class FW(FakeWorker):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._ran = False
+
+        async def run(self):
+            if not self._ran:
+                self._ran = True
+                return WorkerResult(summary="fail", success=False, files_changed=[],
+                                    error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    class FT(FakeTester):
+        def __init__(self):
+            super().__init__()
+            self._ran = False
+
+        async def run(self, goal, tasks):
+            if not self._ran:
+                self._ran = True
+                return TestResult(passed=False, summary="fail", failures=["x"],
+                                  skipped=False)
+            return TestResult(passed=True, summary="ok", failures=[], skipped=False)
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=4)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FT()
+    result = await orch.run()
+    assert result.passed is True
+    assert orch._feedback == ""
+    assert orch.goal == orch.original_goal == "ORIG"
+
+
+@pytest.mark.asyncio
+async def test_identical_passing_plan_terminates_goal_complete(tmp_path, monkeypatch):
+    """An identical passing plan terminates with "goal complete" within a few
+    cycles even when max_cycles is 0 (uncapped); the planner fake raises
+    after 5 calls as a fail-safe."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+
+    class FP(FakePlanner):
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls > 5:
+                raise RuntimeError("planner called too many times - guard did not trip")
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+
+    orch.planner = FP()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "goal complete"
+    assert result.cycles <= 3
+    assert orch.planner.calls <= 5
+
+
+@pytest.mark.asyncio
+async def test_reordered_plan_with_failing_tests_trips_no_progress(tmp_path, monkeypatch):
+    """Reordering the plan does not change the canonical signature, so failing
+    tests with the same signature trip the "no progress" guard."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=10)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+
+    class RP(FakePlanner):
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            tasks = list(self.tasks)
+            if self.calls % 2 == 0:
+                tasks.reverse()
+            return Plan(
+                tasks=[TaskModel(id=t.id, description=t.description,
+                                 dependencies=list(t.dependencies)) for t in tasks],
+                rationale="r",
+            )
+
+    orch.planner = RP(tasks=[TaskModel(id="t1", description="one"),
+                             TaskModel(id="t2", description="two")])
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
+async def test_failed_exhausted_task_replanned_with_changed_description(tmp_path, monkeypatch):
+    """A failed-exhausted task whose description changes is replanned and
+    executed again."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="fail", success=False, files_changed=[],
+                                error="boom")
+
+    class CP(FakePlanner):
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            desc = "do t1" if self.calls == 1 else "do t1 again"
+            return Plan(tasks=[TaskModel(id="t1", description=desc)], rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = CP()
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    assert calls == ["t1", "t1"]
+    assert orch.tasks[0].attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_completed_dep_stays_completed_when_dependency_is_redefined(tmp_path, monkeypatch):
+    """Completed B (depends on A) stays completed and its worker is not called
+    in the cycle where redefined A fails."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "A" and "cycle2" in self.task.description:
+                return WorkerResult(summary="fail", success=False, files_changed=[],
+                                    error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    class CP(FakePlanner):
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                return Plan(tasks=[
+                    TaskModel(id="A", description="do A cycle1"),
+                    TaskModel(id="B", description="do B", dependencies=["A"]),
+                ], rationale="r")
+            return Plan(tasks=[
+                TaskModel(id="A", description="do A cycle2 (redefined)"),
+                TaskModel(id="B", description="do B", dependencies=["A"]),
+            ], rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=8)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = CP()
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert calls == ["A", "B", "A"]
+    assert by_id["B"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_empty_plan_counts_client_usage(tmp_path, monkeypatch):
+    """Usage from an empty first plan (mutated by the planner fake) is counted
+    in result.usage."""
+    from furrow.config import Usage
+
+    class FakeClient:
+        def __init__(self):
+            self.total_usage = Usage(input_tokens=0, output_tokens=0, calls=0,
+                                     cost_usd=0.0)
+
+    class FP(FakePlanner):
+        def __init__(self, client):
+            super().__init__()
+            self.client = client
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                self.client.total_usage = Usage(input_tokens=7, output_tokens=3,
+                                                calls=2, cost_usd=0.05)
+                return Plan(tasks=[], rationale="empty")
+            raise RuntimeError("planner called after empty plan")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    client = FakeClient()
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = FP(client)
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "goal complete"
+    assert result.usage.input_tokens == 7
+    assert result.usage.output_tokens == 3
+    assert result.usage.calls == 2
+    assert result.usage.cost_usd == 0.05
+
+
+@pytest.mark.asyncio
+async def test_result_files_changed_property_raising_counts_one_attempt(tmp_path, monkeypatch):
+    """A result whose files_changed property raises consumes exactly one
+    attempt (not two) with max_task_retries=0."""
+
+    class BadFilesResult:
+        @property
+        def files_changed(self):
+            raise RuntimeError("files_changed boom")
+
+        @property
+        def success(self):
+            return True
+
+        @property
+        def summary(self):
+            return "s"
+
+        @property
+        def error(self):
+            return None
+
+    class FW(FakeWorker):
+        async def run(self):
+            return BadFilesResult()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    await orch.run()
+    task = orch.tasks[0]
+    assert task.attempts == 1
+    assert task.status == "failed"
+    events = drain(q)
+    assert any(e.type == EventType.ERROR and "files_changed boom" in e.message
+               for e in events)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_run_raises_then_sequential_works(tmp_path, monkeypatch):
+    """Concurrent run() calls raise RuntimeError; sequential runs still work."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+
+    class YieldingPlanner(FakePlanner):
+        async def plan(self, goal, context=""):
+            await asyncio.sleep(0)
+            return await super().plan(goal, context)
+
+    orch.planner = YieldingPlanner()
+    orch.tester = FakeTester(passed=True)
+    with pytest.raises(RuntimeError, match="already in progress"):
+        await asyncio.gather(orch.run(), orch.run())
+
+    orch2 = Orchestrator(goal="g", settings=settings,
+                         state_store=StateStore(tmp_path / "state2.json"))
+    orch2.planner = YieldingPlanner()
+    orch2.tester = FakeTester(passed=True)
+    result = await orch2.run()
+    assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_client_usage_with_garbage_attributes_returns_zeros(tmp_path, monkeypatch):
+    """_client_usage never raises on garbage (string) usage attributes; they
+    coerce to zeros."""
+
+    class FakeClient:
+        def __init__(self):
+            self.total_usage = type("U", (), {
+                "input_tokens": "lots",
+                "output_tokens": "many",
+                "calls": "several",
+                "cost_usd": "expensive",
+            })()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", client=FakeClient(), settings=settings,
+                        state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    usage = orch._client_usage()
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 0
+    assert usage.calls == 0
+    assert usage.cost_usd == 0.0
+    assert result.usage.input_tokens == 0
+    assert result.usage.cost_usd == 0.0

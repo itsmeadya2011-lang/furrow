@@ -41,7 +41,7 @@ You break the user's goal into a small set of parallelizable coding tasks,
 returned as JSON."""
 
 WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system.
-You implement the assigned task by reading, writing, searching, deleting, and
+You implement the assigned task by reading, writing, editing, searching, deleting, and
 running code in the workspace using the available tools. Make minimal,
 targeted changes. When done, respond with a concise summary and no further
 tool calls."""
@@ -69,6 +69,20 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "replace an exact string occurrence in a workspace file; "
+        "old_string must occur exactly once.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"},
+            },
+            "required": ["path", "old_string", "new_string"],
         },
     },
     {

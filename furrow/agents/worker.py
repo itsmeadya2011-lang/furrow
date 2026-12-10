@@ -98,6 +98,12 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
+# A named shell function whose body invokes itself followed by ``|`` or ``&``
+# (e.g. ``x(){x|x&};x``) is a fork bomb under a renamed function. Anchored on
+# the ``name(){`` definition (and a closing ``}`` in the body scan) so ordinary
+# pipelines such as ``echo x|cat`` are not flagged.
+_NAMED_FORK_BOMB_RE = re.compile(r"([a-z_][a-z0-9_]*)\(\)\{[^}]*\1[|&]")
+
 
 def _normalize_command(command: str) -> str:
     """Normalize a command so that it can be matched.
@@ -120,6 +126,20 @@ def _normalize_command(command: str) -> str:
     # Collapse runs of whitespace to single space
     cmd = re.sub(r'\s+', ' ', cmd)
     return cmd
+
+
+def _is_fork_bomb(normalized: str) -> bool:
+    """Report whether a normalized command is a fork bomb.
+
+    Whitespace is removed entirely before matching, so variants with spaces
+    (``:(){ :|:& };:``) that escape the ``DENIED_COMMANDS`` substring check
+    (which only collapses whitespace to single spaces) are still caught, as
+    are renamed variants (``x(){ x|x& };x``).
+    """
+    compact = re.sub(r"\s+", "", normalized)
+    if ":(){:|:&};" in compact:
+        return True
+    return _NAMED_FORK_BOMB_RE.search(compact) is not None
 
 
 def _split_command_segments(command: str) -> list[str]:
@@ -559,6 +579,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     # DENY by PATTERN
     if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
         return True
+    if _is_fork_bomb(normalized):
+        return True
 
     # DENY dangerous rm/chmod (token-aware, not substring-based). Works even
     # behind wrapper programs such as sudo/env and inside substitutions.
@@ -592,6 +614,8 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
     # denied pattern cannot hide in an unusual position (inside quotes, in
     # the middle of a pipeline, ...).
     if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
+        return True
+    if _is_fork_bomb(normalized):
         return True
     # Every segment of the text is checked on its own.
     for segment in _split_command_segments(text):
@@ -652,7 +676,13 @@ class WorkerAgent:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                files_changed=sorted(self.files_changed),
+                error=str(exc),
+                iterations=0,
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -737,6 +767,22 @@ class WorkerAgent:
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
             return await self._write_file(str(args.get("path", "")), content)
+        if name == "edit_file":
+            if "old_string" not in args:
+                return "error: missing old_string"
+            if "new_string" not in args:
+                return "error: missing new_string"
+            old_string = args["old_string"]
+            new_string = args["new_string"]
+            if not isinstance(old_string, str):
+                return "error: invalid old_string (expected a string)"
+            if not isinstance(new_string, str):
+                return "error: invalid new_string (expected a string)"
+            if not old_string:
+                return "error: empty old_string"
+            return await self._edit_file(
+                str(args.get("path", "")), old_string, new_string
+            )
         if name == "list_files":
             return await self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
@@ -798,6 +844,40 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
+
+    async def _edit_file(self, path: str, old_string: str, new_string: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            # Use client.read_file directly (uncapped by MAX_READ_CHARS, unlike
+            # the read_file tool) so large files edit correctly.
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        count = content.count(old_string)
+        if count == 0:
+            return f"error: old_string not found in {path}"
+        if count > 1:
+            return (
+                f"error: old_string occurs {count} times in {path}; "
+                "edit_file requires exactly one occurrence"
+            )
+        new_content = content.replace(old_string, new_string, 1)
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return (
+            f"edited {path} ({len(old_string.encode('utf-8'))} -> "
+            f"{len(new_string.encode('utf-8'))} chars)"
+        )
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
@@ -952,6 +1032,9 @@ class WorkerAgent:
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
+        except asyncio.CancelledError:
+            await asyncio.shield(self._kill_process_tree(proc, new_session))
+            raise
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out

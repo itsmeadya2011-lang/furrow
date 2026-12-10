@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import re
 import shlex
@@ -68,9 +69,9 @@ def resolve_test_timeout(settings: Settings) -> float:
     raw = getattr(settings, "test_timeout", None)
     try:
         timeout = float(raw)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         timeout = DEFAULT_TEST_TIMEOUT
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         timeout = DEFAULT_TEST_TIMEOUT
     return timeout
 
@@ -203,9 +204,13 @@ class TesterAgent:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
-            parts = shlex.split(override)
-            if parts:
-                return parts
+            try:
+                parts = shlex.split(override)
+            except ValueError as exc:
+                logger.warning("Ignoring invalid test_command override %r: %s", override, exc)
+            else:
+                if parts:
+                    return parts
 
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
@@ -235,7 +240,11 @@ class TesterAgent:
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
+                if not isinstance(pkg_data, dict):
+                    pkg_data = {}
                 scripts = pkg_data.get("scripts", {})
+                if not isinstance(scripts, dict):
+                    scripts = {}
                 if "test" in scripts:
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -282,7 +291,7 @@ class TesterAgent:
                 pass
             else:
                 for line in content.splitlines():
-                    if re.match(r"^test\s*:", line):
+                    if re.match(r"^test\s*:(?!=)", line):
                         return ["make", "test"]
 
         return None
@@ -417,6 +426,9 @@ class TesterAgent:
             else:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.CancelledError:
+                    await asyncio.shield(self._kill_process_tree(proc))
+                    raise
                 except asyncio.TimeoutError:
                     await self._kill_process_tree(proc)
                     timed_out = True

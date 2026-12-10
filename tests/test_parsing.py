@@ -193,3 +193,89 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_json_deep_braces_raises_valueerror_under_2s():
+    # "{" * 100_000 should not hang; parser must raise ValueError quickly.
+    import time
+
+    text = "{" * 100_000
+    start = time.monotonic()
+    with pytest.raises(ValueError):
+        parsing.parse_json(text)
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"parse_json took {elapsed:.2f}s on deep braces input"
+
+
+def test_parse_json_deep_brackets_completes_under_2s():
+    # "[" * 20_000 + "]" * 20_000 should parse as a list quickly.
+    import time
+
+    text = "[" * 20_000 + "]" * 20_000
+    start = time.monotonic()
+    result = parsing.parse_json(text)
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"parse_json took {elapsed:.2f}s on deep brackets input"
+    assert isinstance(result, list)
+    # Nested empty lists: depth 20000, innermost is []
+    # Verify structure by checking it's a deeply nested list
+    assert len(result) == 1
+
+
+def test_parse_plan_trailing_comma_task_object_raises():
+    # Trailing comma inside tasks array makes invalid JSON
+    text = '{"tasks":[{"id":"1","description":"x"},]}'
+    with pytest.raises(ValueError):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_skips_empty_object_before_plan():
+    # Empty object {} then valid plan object
+    text = '{} {"tasks":[{"id":"1","description":"x"}],"rationale":"r"}'
+    plan = parsing.parse_plan(text)
+    assert len(plan.tasks) == 1
+    assert plan.tasks[0].id == "1"
+    assert plan.rationale == "r"
+
+
+def test_parse_plan_duplicate_ids_raises():
+    text = (
+        '{"tasks":[{"id":"1","description":"a"},{"id":"1","description":"b"}],"rationale":"r"}'
+    )
+    with pytest.raises(ValueError, match="duplicate task id"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_blank_id_raises():
+    text = '{"tasks":[{"id":" ","description":"x"}],"rationale":"r"}'
+    with pytest.raises(ValueError, match="task id must not be blank"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_blank_description_raises():
+    text = '{"tasks":[{"id":"1","description":" "}],"rationale":"r"}'
+    with pytest.raises(ValueError, match="task description must not be blank"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_self_dependency_raises():
+    text = '{"tasks":[{"id":"1","description":"x","dependencies":["1"]}],"rationale":"r"}'
+    with pytest.raises(ValueError, match="depends on itself"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_max_tasks_exceeded_raises():
+    tasks = [{"id": str(i), "description": f"task {i}"} for i in range(51)]
+    text = '{"tasks":' + str(tasks).replace("'", '"') + ',"rationale":"r"}'
+    with pytest.raises(ValueError, match="maximum is 50"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_duplicate_files_and_deps_deduped_preserving_order():
+    text = (
+        '{"tasks":[{"id":"1","description":"x","files":["a.py","b.py","a.py",""],'
+        '"dependencies":["t2","t3","t2",""]}],"rationale":"r"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].files == ["a.py", "b.py"]
+    assert plan.tasks[0].dependencies == ["t2", "t3"]
