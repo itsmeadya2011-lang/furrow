@@ -38,7 +38,13 @@ def _run_settings(
     """
     updates: dict[str, Any] = {}
     if model is not None:
+        model = model.strip()
+        if not model:
+            raise click.BadParameter("--model must not be blank.", param_hint="--model")
         updates["model"] = model
+        updates["planner_model"] = model
+        updates["worker_model"] = model
+        updates["tester_model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
     if workspace is not None:
@@ -167,7 +173,11 @@ def main() -> None:
 
 @main.command()
 @click.argument("goal", required=False)
-@click.option("--model", default=None, help="Override the LLM model.")
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model for all roles (planner, worker, tester) for this run.",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -237,9 +247,14 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model for all roles (planner, worker, tester) for this run.",
+)
+def resume(workspace: Path | None, max_cycles: int | None, model: str | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

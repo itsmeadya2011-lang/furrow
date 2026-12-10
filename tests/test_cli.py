@@ -303,6 +303,108 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_model_overrides_all_roles(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--model", "my-model"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "my-model"
+    assert run_settings.planner_model == "my-model"
+    assert run_settings.worker_model == "my-model"
+    assert run_settings.tester_model == "my-model"
+    # The global settings must not be mutated by a single run.
+    assert global_settings.model == model_before
+
+
+def test_start_strips_surrounding_whitespace_from_model(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(
+        main, ["start", "build a thing", "--model", "  my-model  "]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "my-model"
+    assert run_settings.planner_model == "my-model"
+    assert run_settings.worker_model == "my-model"
+    assert run_settings.tester_model == "my-model"
+
+
+def test_start_without_model_preserves_role_defaults(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == global_settings.planner_model
+    assert run_settings.worker_model == global_settings.worker_model
+    assert run_settings.tester_model == global_settings.tester_model
+    # Role defaults are distinct from the base model when --model is absent.
+    assert run_settings.model != run_settings.planner_model
+
+
+def test_start_blank_model_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing", "--model", ""])
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_whitespace_model_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing", "--model", "   "])
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_resume_model_overrides_all_roles(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--model", "my-model"],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "my-model"
+    assert run_settings.planner_model == "my-model"
+    assert run_settings.worker_model == "my-model"
+    assert run_settings.tester_model == "my-model"
+
+
+def test_resume_blank_model_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--model", ""]
+    )
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
