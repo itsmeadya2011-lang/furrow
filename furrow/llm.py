@@ -87,11 +87,11 @@ def _is_retryable(exc: BaseException) -> bool:
         return True
     if isinstance(exc, OSError):
         return True
-    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+    if isinstance(exc, httpx.TimeoutException | httpx.NetworkError | httpx.RemoteProtocolError):
         return True
     # Provider SDKs wrap transport failures in their own APIConnectionError
     # (APITimeoutError subclasses it), which carries no status code.
-    if isinstance(exc, (AnthropicAPIConnectionError, OpenAIAPIConnectionError)):
+    if isinstance(exc, AnthropicAPIConnectionError | OpenAIAPIConnectionError):
         return True
     status_code = None
     response = getattr(exc, "response", None)

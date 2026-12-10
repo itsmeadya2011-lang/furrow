@@ -231,15 +231,11 @@ def parse_test_result(text: str) -> TestResult:
                 if m_success:
                     passed = True
                 else:
-                    m_fail = re.search(
+                    re.search(
                         r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
                         lower,
                     )
-                    if m_fail:
-                        passed = False
-                    else:
-                        # No recognizable signal either way: fail safe.
-                        passed = False
+                    passed = False  # No recognizable signal either way: fail safe.
 
         summary = s.strip()[:500]
 
@@ -269,6 +265,8 @@ def parse_test_result(text: str) -> TestResult:
         logger.warning("Could not parse tester response; treating as failed: %s", e)
         return TestResult(
             passed=False,
-            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            summary=(
+                "Could not parse tester response; treating as failed. " + s.strip()[:500]
+            ).strip(),
             failures=[f"Could not parse tester response: {e}"],
         )
