@@ -799,6 +799,66 @@ async def test_completed_task_is_not_executed_again_when_the_plan_is_unchanged(t
 
 
 @pytest.mark.asyncio
+async def test_completed_dependent_stays_completed_when_its_dependency_fails_in_a_later_cycle(tmp_path, monkeypatch):  # noqa: E501
+    """An unchanged completed task stays completed if its dependency later fails."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "d" and "v2" in self.task.description:
+                return WorkerResult(summary="fail", success=False,
+                                    files_changed=[], error="boom")
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    class SequencedPlanner:
+        def __init__(self, plans):
+            self.plans = plans
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            index = min(self.calls, len(self.plans) - 1)
+            self.calls += 1
+            return Plan(
+                tasks=[
+                    TaskModel(
+                        id=t.id,
+                        description=t.description,
+                        dependencies=list(t.dependencies),
+                    )
+                    for t in self.plans[index]
+                ],
+                rationale="r",
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencedPlanner([
+        [TaskModel(id="d", description="do d v1"),
+         TaskModel(id="m", description="do m", dependencies=["d"])],
+        [TaskModel(id="d", description="do d v2"),
+         TaskModel(id="m", description="do m", dependencies=["d"])],
+    ])
+    orch.tester = FakeTester(passed=False)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["d"].status == "failed"
+    assert by_id["m"].status == "completed"
+    assert result.tasks_completed == 1
+    assert result.tasks_blocked == 0
+    assert result.tasks_failed == 1
+    assert calls == ["d", "m", "d"]
+    events = drain(q)
+    assert any(
+        e.type == EventType.LOG and "task m already completed" in e.message
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
 async def test_completed_task_is_executed_again_when_the_description_changed(tmp_path, monkeypatch):
     calls = []
 

@@ -610,6 +610,12 @@ class Orchestrator:
                     )
                     unavailable.add(t.id)
                     continue
+                if t.id in self._skip_ids:
+                    # Already completed and unchanged in this plan: run_one
+                    # will skip it without executing, so a dependency that
+                    # failed in this cycle must not downgrade it to blocked.
+                    runnable.append(t)
+                    continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
                     unavailable.add(t.id)

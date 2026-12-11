@@ -193,3 +193,37 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_test_result_zero_errors_is_pass():
+    r = parsing.parse_test_result("12 passed, 0 errors")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_zero_errors_alone_is_pass():
+    r = parsing.parse_test_result("0 errors")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_zero_error_singular_is_pass():
+    r = parsing.parse_test_result("0 error")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_no_errors_is_pass():
+    r = parsing.parse_test_result("no errors")
+    assert r.passed is True
+
+
+def test_parse_test_result_failed_colon_zero_is_pass():
+    r = parsing.parse_test_result("failed: 0")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_failed_with_zero_errors_is_fail():
+    r = parsing.parse_test_result("1 failed, 12 passed, 0 errors")
+    assert r.passed is False

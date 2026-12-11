@@ -199,6 +199,35 @@ def parse_plan(text: str) -> Plan:
         raise ValueError(f"{e}\nExcerpt: {excerpt}") from e
 
 
+# Zero-count phrases that mention a failure keyword but report *zero*
+# failures, e.g. "0 failed", "no failures", "0 errors", "failed: 0",
+# "errors=0".  This mirrors ``furrow.agents.tester._ZERO_COUNT_RE`` /
+# ``_ALL_ZERO_SUMMARY_RE`` semantics locally (tester imports
+# ``parse_test_result`` from here, so it cannot be imported back): such
+# phrases describe a green run and must not be read as a failure.
+_ZERO_COUNT_RE = re.compile(
+    r"\b(?:0|no|none|zero)\s+(?:fail(?:ed|ure|ures)?|error(?:s)?)\b"
+    r"|\b(?:fail(?:ed|ure|ures)?|error(?:s)?)\b\s*[:=]?\s*(?:0|none|zero)\b"
+    r"(?=\s*[,;)]|\s*$)"
+    r"|\b(?:fail(?:ed|ure|ures)?|error(?:s)?)\b\s*[:=]\s*(?:0|none|zero)\b",
+    re.IGNORECASE,
+)
+
+# A summary whose counter block is entirely zero, e.g. unittest's
+# "FAILED (errors=0)" or "FAILED (failures=0, errors=0)".
+_ALL_ZERO_SUMMARY_RE = re.compile(
+    r"\bfail(?:ed|ure|ures)?\b\s*\(\s*"
+    r"(?:\w+\s*[:=]\s*(?:0|none|zero)\s*[,;]?\s*)*\)",
+    re.IGNORECASE,
+)
+
+
+def _strip_zero_counts(text: str) -> str:
+    """Return *text* with zero-count failure phrases removed."""
+    stripped = _ALL_ZERO_SUMMARY_RE.sub(" ", text)
+    return _ZERO_COUNT_RE.sub(" ", stripped)
+
+
 def parse_test_result(text: str) -> TestResult:
     """Parse a tester response into TestResult. NEVER raise."""
     try:
@@ -224,27 +253,37 @@ def parse_test_result(text: str) -> TestResult:
             elif m_true:
                 passed = True
             else:
-                m_success = re.search(
-                    r"\b(no failures?|0 failed|all tests passed|tests passed|success)\b",
-                    lower,
+                # Check for a genuine failure on the zero-stripped text
+                # *before* the success patterns, so "1 failed, 4 passed"
+                # (or "1 failed, 12 passed, 0 errors") is never read as a
+                # pass, while "12 passed, 0 errors" is.
+                stripped_lower = _strip_zero_counts(s).lower()
+                m_fail = re.search(
+                    r"\b(fail|failure|failures|failed|error|errors|traceback"
+                    r"|assertionerror|exception)\b",
+                    stripped_lower,
                 )
-                if m_success:
-                    passed = True
+                if m_fail:
+                    passed = False
                 else:
-                    m_fail = re.search(
-                        r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
+                    has_zero_count = bool(
+                        _ZERO_COUNT_RE.search(s) or _ALL_ZERO_SUMMARY_RE.search(s)
+                    )
+                    m_success = re.search(
+                        r"\b(no failures?|no errors?|0 failed|0 errors?"
+                        r"|0 failures?|all tests passed|tests passed|success)\b"
+                        r"|\b\d+\s+passed\b"
+                        r"|\b(?:failed|failure|failures|errors?)\s*[:=]\s*0\b",
                         lower,
                     )
-                    if m_fail:
-                        passed = False
-                    else:
-                        # No recognizable signal either way: fail safe.
-                        passed = False
+                    # No recognizable signal either way: fail safe.
+                    passed = bool(m_success or has_zero_count)
 
         summary = s.strip()[:500]
 
         failure_words = re.compile(
-            r"\b(fail|failure|failed|error|traceback|assertionerror|exception)\b",
+            r"\b(fail|failure|failures|failed|error|errors|traceback"
+            r"|assertionerror|exception)\b",
             re.IGNORECASE,
         )
         failures = []
@@ -253,7 +292,9 @@ def parse_test_result(text: str) -> TestResult:
             line_stripped = line.strip()
             if not line_stripped:
                 continue
-            if failure_words.search(line_stripped):
+            # A line whose only failure keywords are zero-count phrases
+            # (e.g. "12 passed, 0 errors") is not a failure entry.
+            if failure_words.search(_strip_zero_counts(line_stripped)):
                 if line_stripped not in seen:
                     seen.add(line_stripped)
                     failures.append(line_stripped)
@@ -269,6 +310,8 @@ def parse_test_result(text: str) -> TestResult:
         logger.warning("Could not parse tester response; treating as failed: %s", e)
         return TestResult(
             passed=False,
-            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            summary=(
+                "Could not parse tester response; treating as failed. " + s.strip()[:500]
+            ).strip(),
             failures=[f"Could not parse tester response: {e}"],
         )

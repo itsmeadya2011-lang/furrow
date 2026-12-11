@@ -148,7 +148,16 @@ def _get_program_basename(segment: str) -> str | None:
     tokens = _shell_tokens(segment.strip())
     if not tokens:
         return None
-    return os.path.basename(tokens[0])
+    # Skip shell grouping/brace/ negation tokens such as ``(``, ``{``, ``!``.
+    i = 0
+    while i < len(tokens) and (
+        tokens[i] in ("(", "{", "!")
+        or (tokens[i] and all(c in "({" for c in tokens[i]))
+    ):
+        i += 1
+    if i >= len(tokens):
+        return None
+    return os.path.basename(tokens[i].lstrip("({"))
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
@@ -170,10 +179,16 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     i = 0
     while i < len(tokens):
         token = tokens[i]
+        # Skip shell grouping/brace/negation tokens such as ``(``, ``{``, ``!``
+        # and tokens made solely of ``(``/``{`` chars, so the real program
+        # behind them is inspected.
+        if token in ("(", "{", "!") or (token and all(c in "({" for c in token)):
+            i += 1
+            continue
         if _ASSIGNMENT_RE.match(token):
             i += 1
             continue
-        base = os.path.basename(token).lower()
+        base = os.path.basename(token.lstrip("({")).lower()
         if base in _WRAPPER_PROGRAMS:
             i += 1
             value_opts = VALUE_OPTS.get(base, set())
@@ -205,7 +220,7 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         break
     if i >= len(tokens):
         return None
-    return os.path.basename(tokens[i]).lower(), tokens[i + 1 :]
+    return os.path.basename(tokens[i].lstrip("({")).lower(), tokens[i + 1 :]
 
 
 def _is_short_flag_cluster(token: str) -> bool:

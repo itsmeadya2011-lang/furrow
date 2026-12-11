@@ -803,6 +803,38 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_subshell_and_brace_group_bypasses(tmp_path):
+    """Subshells and brace groups must not hide the real program.
+
+    ``(rm -rf /)`` and ``{ rm -rf /; }`` run the same program as a bare
+    ``rm -rf /``, so leading grouping tokens are skipped when identifying
+    the program (and its targets) in each segment.
+    """
+    denied_commands = [
+        "(rm -rf /)",
+        "((rm -rf /))",
+        "(fdisk /dev/sda)",
+        "{ fdisk /dev/sda; }",
+        "{ rm -rf /; }",
+        "(cd / && echo x > etc/passwd)",
+        "echo hi | (tee /etc/passwd)",
+        "(git push --force)",
+        "(chmod -R 777 /)",
+        "(sudo rm -rf /)",
+    ]
+    allowed_commands = [
+        "(echo hi)",
+        "(rm -rf build)",
+        "(cd sub && ls)",
+        "{ echo hi; }",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 @pytest.mark.asyncio
 async def test_shell_and_chaining(tmp_path):
     from furrow.config import TaskModel
