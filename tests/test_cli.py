@@ -763,3 +763,36 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_start_model_option_passed_to_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The --model option overrides the model in run settings."""
+    result = runner.invoke(main, ["start", "build a thing", "--model", "custom-model"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "custom-model"
+
+
+def test_start_resume_flag_passed_to_orchestrator(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The --resume flag sets resume=True on the orchestrator."""
+    result = runner.invoke(main, ["start", "build a thing", "--resume"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
+def test_start_exits_0_on_not_run(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A run that ends NOT RUN (no tests executed) exits with status 0."""
+    fake_orchestrator.result = _make_result(passed=False, skipped=False, tests_run=0)
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    assert "NOT RUN" in result.output

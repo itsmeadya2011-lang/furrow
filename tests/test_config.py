@@ -307,3 +307,12 @@ def test_settings_test_command_empty_becomes_none():
 def test_settings_test_command_non_blank_preserved_verbatim():
     assert Settings(test_command="pytest -q").test_command == "pytest -q"
 
+
+def test_settings_reads_env_file_from_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Settings reads .env from the current working directory by default."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("FURROW_MAX_CYCLES=2\n")
+    monkeypatch.chdir(tmp_path)
+    s = Settings()
+    assert s.max_cycles == 2
+

@@ -650,6 +650,14 @@ def test_is_command_denied_checks_process_substitutions(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_destructive_program_names(tmp_path):
+    """System-control programs are denied by name; benign commands pass."""
+    denied_commands = ["reboot", "poweroff", "halt", "init"]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    assert is_command_denied("echo hi", tmp_path) is False, "'echo hi' should be allowed"
+
+
 def test_extract_command_substitutions_includes_process_substitutions():
     """``_extract_command_substitutions`` returns process substitution text."""
     from furrow.agents.worker import _extract_command_substitutions
@@ -705,11 +713,18 @@ def test_is_command_denied_allows_special_write_targets(tmp_path):
     """Redirections and tee to /dev/null and friends are allowed."""
     allowed_commands = [
         "echo hi > /dev/null",
+        "echo hi > /dev/stdout",
+        "echo hi > /dev/stderr",
         "ls 2>/dev/null",
         "echo hi | tee /dev/null",
     ]
+    denied_commands = [
+        "echo hi > /dev/sda",
+    ]
     for cmd in allowed_commands:
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
 
 
 def test_is_command_denied_wrapper_bypass(tmp_path):
@@ -1067,6 +1082,19 @@ async def test_run_command_exit_status_zero_no_marker(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_output_truncation(tmp_path):
+    """Combined stdout beyond 20000 chars is truncated, keeping the tail."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command("python3 -c \"print('a' * 25000 + 'ENDMARKER')\"")
+    assert "[... output truncated ...]" in out
+    assert out.endswith("ENDMARKER\n")
+
+
+@pytest.mark.asyncio
 async def test_truncated_response_is_failure(tmp_path):
     from furrow.config import TaskModel
 
@@ -1413,6 +1441,23 @@ async def test_search_finds_matches(tmp_path):
     assert "hello world" in out
     assert "a.py" in out
     assert "nothing here" not in out
+
+
+@pytest.mark.asyncio
+async def test_search_match_format_is_path_line_text(tmp_path):
+    """Search matches are rendered as ``<file>:<line>: <text>``."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.py").write_text("hello world\nfoo bar\n")
+    (tmp_path / "b.py").write_text("nothing here\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("hello", ".")
+    assert "a.py:1: hello world" in out
+    assert "b.py" not in out
 
 
 @pytest.mark.asyncio

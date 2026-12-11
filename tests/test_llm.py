@@ -1177,3 +1177,114 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+async def test_anthropic_non_string_text_block_is_stringified():
+    """A text block with non-string ``text`` is stringified, not crashed."""
+
+    class _Block:
+        type = "text"
+        text = 123  # malformed: providers should send str
+
+    class _Resp:
+        usage = None
+        stop_reason = "end_turn"
+
+        def __init__(self) -> None:
+            self.content = [_Block()]
+
+    class _Msgs:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        messages = _Msgs()
+
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _Client()
+
+    result = await client.complete("hi")
+
+    assert result == "123"
+
+
+async def test_anthropic_tool_use_non_object_input_becomes_empty():
+    """A tool_use block with non-object ``input`` yields {} arguments."""
+
+    class _ToolUseStringInput:
+        type = "tool_use"
+        id = "t1"
+        name = "read_file"
+        input = "not-an-object"  # malformed: should be an object
+
+    class _ToolUseListInput:
+        type = "tool_use"
+        id = "t2"
+        name = "write_file"
+
+        def __init__(self) -> None:
+            self.input = [1, 2]  # malformed: should be an object
+
+    class _Resp:
+        usage = None
+        stop_reason = "tool_use"
+
+        def __init__(self) -> None:
+            self.content = [_ToolUseStringInput(), _ToolUseListInput()]
+
+    class _Msgs:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        messages = _Msgs()
+
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _Client()
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert len(result.tool_calls) == 2
+    assert result.tool_calls[0].id == "t1"
+    assert result.tool_calls[0].name == "read_file"
+    assert result.tool_calls[0].arguments == {}
+    assert result.tool_calls[1].id == "t2"
+    assert result.tool_calls[1].name == "write_file"
+    assert result.tool_calls[1].arguments == {}
+
+
+async def test_openai_non_string_message_content_is_stringified():
+    """An OpenAI-compatible message with non-string ``content`` is stringified."""
+
+    class _Message:
+        content = 123  # malformed: providers should send str
+        tool_calls = None
+
+    class _Choice:
+        finish_reason = "stop"
+
+        def __init__(self) -> None:
+            self.message = _Message()
+
+    class _Resp:
+        usage = None
+
+        def __init__(self) -> None:
+            self.choices = [_Choice()]
+
+    class _Completions:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    client = LLMClient(settings=Settings(provider=Provider.OPENAI))
+    client._openai = _Client()
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert result.text == "123"
+
