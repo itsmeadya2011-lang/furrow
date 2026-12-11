@@ -14,11 +14,16 @@ Return JSON only (no markdown, no explanation) with this shape:
       "id": "1",
       "description": "Implement user authentication with JWT",
       "files": ["src/auth.py", "tests/test_auth.py"],
-      "dependencies": []
+      "dependencies": [],
+      "working_dir": "optional/subdirectory"
     }
   ],
   "rationale": "Brief explanation of the plan"
 }
+
+The `working_dir` field is optional. When specified, the worker will operate in that subdirectory
+relative to the project root. Use this for monorepos or when tasks need to work in different
+subdirectories.
 
 If the goal is too large for one cycle, say so in rationale and break it
 into the most critical first slice."""

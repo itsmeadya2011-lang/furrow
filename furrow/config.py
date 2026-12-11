@@ -37,6 +37,8 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    cost_usd: float = 0.0
+    working_dir: str | None = None  # Optional custom working directory for this task
 
     @field_validator("status", mode="before")
     @classmethod
@@ -63,14 +65,6 @@ class TestResult(BaseModel):
     skipped: bool = False
 
 
-class WorkerResult(BaseModel):
-    summary: str = ""
-    success: bool = True
-    files_changed: list[str] = Field(default_factory=list)
-    error: str | None = None
-    iterations: int = 0
-
-
 class Usage(BaseModel):
     """Token usage accumulated over one or more LLM calls."""
 
@@ -91,6 +85,15 @@ class Usage(BaseModel):
         self.calls += other.calls
         self.cost_usd += other.cost_usd
         return self
+
+
+class WorkerResult(BaseModel):
+    summary: str = ""
+    success: bool = True
+    files_changed: list[str] = Field(default_factory=list)
+    error: str | None = None
+    iterations: int = 0
+    usage: Usage = Field(default_factory=Usage)
 
 
 class RunResult(BaseModel):

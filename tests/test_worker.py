@@ -1001,7 +1001,7 @@ async def test_write_file_missing_content(tmp_path):
     target = tmp_path / "keep.py"
     tc = ToolCall(id="t1", name="write_file", arguments={"path": str(target)})
     out = await agent._execute_tool(tc)
-    assert out == "error: missing content"
+    assert out == "error: missing content argument for write_file"
     assert not target.exists()
 
 

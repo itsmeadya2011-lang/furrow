@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,11 +95,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .header .cost { color: #4c8dff; }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
     background: #171b23;
+    transition: border-color 0.2s;
   }
+  .panel.running { border-color: #4c8dff; }
+  .panel.completed { border-color: #57d38c; }
+  .panel.failed { border-color: #e0685f; }
+  .panel.blocked { border-color: #f0b367; }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
   }
@@ -115,6 +122,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-meta b { color: #d7dae0; }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -125,13 +133,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
-  .status-pending { color: #8a93a5; }
-  .status-running { color: #4c8dff; }
-  .status-completed { color: #57d38c; }
-  .status-failed { color: #e0685f; }
-  .status-blocked { color: #f0b367; }
-  .status-skipped { color: #8a93a5; }
-  .status-unknown { color: #8a93a5; }
+  .status-pending { color: #8a93a5; background: #2b3240; }
+  .status-running { color: #4c8dff; background: #1a3a5c; }
+  .status-completed { color: #57d38c; background: #1a3a2e; }
+  .status-failed { color: #e0685f; background: #3a1a1a; }
+  .status-blocked { color: #f0b367; background: #3a2e1a; }
+  .status-skipped { color: #8a93a5; background: #2b3240; }
+  .status-unknown { color: #8a93a5; background: #2b3240; }
+  .task-cost { color: #4c8dff; font-size: .8rem; }
+  .task-files { font-size: .8rem; color: #8a93a5; margin-top: .3rem; }
+  .task-files code { background: #0b0e13; padding: .1rem .3rem; border-radius: 3px; }
+  .summary-bar {
+    display: flex; gap: 1rem; margin-bottom: 1rem; padding: .75rem 1rem;
+    border: 1px solid #2b3240; border-radius: 8px; background: #171b23;
+    font-size: .9rem;
+  }
+  .summary-bar .item { display: flex; gap: .3rem; align-items: center; }
+  .summary-bar .label { color: #8a93a5; }
+  .summary-bar .value { font-weight: 700; }
+  .summary-bar .passed { color: #57d38c; }
+  .summary-bar .failed { color: #e0685f; }
+  .summary-bar .blocked { color: #f0b367; }
+  .summary-bar .pending { color: #8a93a5; }
+  .summary-bar .running { color: #4c8dff; }
 </style>
 </head>
 <body>
@@ -140,7 +164,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
-  <button id="stop">Stop</button>
+  <button id="stop" disabled>Stop</button>
   <button id="clearlog">Clear</button>
 </div>
 <div class="header" id="header">
@@ -151,6 +175,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
+</div>
+<div class="summary-bar" id="summary-bar" style="display: none;">
+  <div class="item"><span class="label">completed:</span><span class="value passed" id="summary-completed">0</span></div>
+  <div class="item"><span class="label">running:</span><span class="value running" id="summary-running">0</span></div>
+  <div class="item"><span class="label">failed:</span><span class="value failed" id="summary-failed">0</span></div>
+  <div class="item"><span class="label">blocked:</span><span class="value blocked" id="summary-blocked">0</span></div>
+  <div class="item"><span class="label">pending:</span><span class="value pending" id="summary-pending">0</span></div>
+  <div class="item"><span class="label">total cost:</span><span class="value cost" id="summary-cost">$0.000000</span></div>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
@@ -163,6 +195,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const summaryBar = document.getElementById('summary-bar');
+  const summaryCompleted = document.getElementById('summary-completed');
+  const summaryRunning = document.getElementById('summary-running');
+  const summaryFailed = document.getElementById('summary-failed');
+  const summaryBlocked = document.getElementById('summary-blocked');
+  const summaryPending = document.getElementById('summary-pending');
+  const summaryCost = document.getElementById('summary-cost');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -217,6 +256,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    
+    // Update summary bar
+    if (status && status.task_counts) {
+      summaryBar.style.display = 'flex';
+      const counts = status.task_counts;
+      summaryCompleted.textContent = counts.completed || 0;
+      summaryRunning.textContent = counts.running || 0;
+      summaryFailed.textContent = counts.failed || 0;
+      summaryBlocked.textContent = counts.blocked || 0;
+      summaryPending.textContent = counts.pending || 0;
+    }
+    if (result) {
+      summaryBar.style.display = 'flex';
+      summaryCompleted.textContent = result.tasks_completed || 0;
+      summaryRunning.textContent = 0;
+      summaryFailed.textContent = result.tasks_failed || 0;
+      summaryBlocked.textContent = result.tasks_blocked || 0;
+      summaryPending.textContent = 0;
+    }
+    const totalCost = (status && status.usage && status.usage.cost_usd) || 
+                      (result && result.usage && result.usage.cost_usd) || 0;
+    summaryCost.textContent = '$' + Number(totalCost).toFixed(6);
   }
 
   function renderTasks(tasks) {
@@ -235,7 +296,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const status = text(task.status) || 'pending';
 
       const panel = document.createElement('div');
-      panel.className = 'panel';
+      panel.className = 'panel ' + statusClass(status);
       panel.id = 'task-' + text(task.id);
 
       const head = document.createElement('div');
@@ -258,6 +319,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      
+      // Show cost if available
+      const cost = Number(task.cost_usd) || 0;
+      if (cost > 0) {
+        const costEl = document.createElement('span');
+        costEl.className = 'task-cost';
+        costEl.textContent = 'cost: $' + cost.toFixed(6);
+        meta.appendChild(costEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -276,6 +346,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
         errorEl.className = 'panel-error';
         errorEl.textContent = error;
         panel.appendChild(errorEl);
+      }
+      
+      // Show files changed
+      const files = task.files_changed || [];
+      if (files.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'task-files';
+        const label = document.createElement('span');
+        label.textContent = 'files: ';
+        filesEl.appendChild(label);
+        files.forEach(function (f, i) {
+          if (i > 0) {
+            filesEl.appendChild(document.createTextNode(', '));
+          }
+          const code = document.createElement('code');
+          code.textContent = text(f);
+          filesEl.appendChild(code);
+        });
+        panel.appendChild(filesEl);
       }
 
       tasksEl.appendChild(panel);
@@ -308,6 +397,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           lastSummary = summary;
         }
       }
+      // Enable/disable stop button
+      document.getElementById('stop').disabled = !running;
     } catch (err) {
       append('! could not load status');
     }
@@ -359,6 +450,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
         line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') +
           truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+        // Show task cost if available
+        if (data.usage && data.usage.cost_usd > 0) {
+          line += ' [cost: $' + Number(data.usage.cost_usd).toFixed(6) + ']';
+        }
       } else if (type === 'test_started') {
         line = 'running tests...';
       } else if (type === 'test_finished') {

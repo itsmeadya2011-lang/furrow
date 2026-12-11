@@ -110,13 +110,22 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        active_tasks = [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+        task_status_counts: dict[str, int] = {}
+        for t in active_tasks:
+            task_status_counts[t.status] = task_status_counts.get(t.status, 0) + 1
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
             "cycles": self.cycles,
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
+            "task_counts": task_status_counts,
+            "active_task_ids": list(self._active_ids),
             "usage": self._usage.model_dump(),
+            "no_progress": self._no_progress,
+            "tests_run": self._tests_run,
+            "last_test_passed": self._last_test_passed,
         }
 
     def _console(self) -> Any:
@@ -415,7 +424,7 @@ class Orchestrator:
             worker = workers.get(task.id)
             if worker is None:
                 worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                                     goal=self.original_goal)
                 workers[task.id] = worker
             return worker
 
@@ -478,6 +487,10 @@ class Orchestrator:
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
                     task.finished_at = datetime.now(timezone.utc).isoformat()
+                    # Track per-task usage
+                    task_usage = getattr(result, "usage", None)
+                    if task_usage:
+                        task.cost_usd = float(getattr(task, "cost_usd", 0.0)) + task_usage.cost_usd
                     if success:
                         task.status = "completed"
                     elif task.attempts <= max_retries:
@@ -491,6 +504,7 @@ class Orchestrator:
                                 "task": task.id,
                                 "success": task.status == "completed",
                                 "summary": str(task.result or ""),
+                                "usage": task_usage.model_dump() if task_usage else None,
                             },
                         )
                     )

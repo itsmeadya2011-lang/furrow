@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
-from furrow.config import Settings, TaskModel, WorkerResult
+from furrow.config import Settings, TaskModel, WorkerResult, Usage
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
@@ -643,10 +643,17 @@ class WorkerAgent:
     ) -> None:
         self.task = task
         self.settings = settings if settings is not None else global_settings
-        self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
+        # Use task-specific working_dir if provided, otherwise fall back to global workspace
+        if task.working_dir:
+            self.workspace = Path(task.working_dir).resolve()
+        elif workspace is not None:
+            self.workspace = Path(workspace)
+        else:
+            self.workspace = Path(self.settings.workspace)
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._usage_seen: Usage = Usage()
 
     async def run(self) -> WorkerResult:
         try:
@@ -677,12 +684,14 @@ class WorkerAgent:
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
                         error=f"worker response truncated (stop_reason={response.stop_reason})",
+                        usage=self._get_worker_usage(),
                     )
                 return WorkerResult(
                     summary=summary,
                     success=True,
                     files_changed=sorted(self.files_changed),
                     iterations=iterations,
+                    usage=self._get_worker_usage(),
                 )
             # append assistant turn
             blocks: list[dict[str, Any]] = []
@@ -712,7 +721,29 @@ class WorkerAgent:
             files_changed=sorted(self.files_changed),
             iterations=max_iters,
             error="worker iteration budget exhausted",
+            usage=self._get_worker_usage(),
         )
+
+    def _get_worker_usage(self) -> Usage:
+        """Get the LLM usage for this worker's run."""
+        raw = getattr(self.client, "total_usage", None)
+        if raw is None:
+            return Usage()
+        cumulative = Usage(
+            input_tokens=int(getattr(raw, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(raw, "output_tokens", 0) or 0),
+            calls=int(getattr(raw, "calls", 0) or 0),
+            cost_usd=float(getattr(raw, "cost_usd", 0.0) or 0.0),
+        )
+        # Return delta since worker started
+        usage = Usage(
+            input_tokens=max(0, cumulative.input_tokens - self._usage_seen.input_tokens),
+            output_tokens=max(0, cumulative.output_tokens - self._usage_seen.output_tokens),
+            calls=max(0, cumulative.calls - self._usage_seen.calls),
+            cost_usd=max(0.0, cumulative.cost_usd - self._usage_seen.cost_usd),
+        )
+        self._usage_seen = cumulative
+        return usage
 
     def _initial_text(self) -> str:
         parts = []
@@ -729,28 +760,54 @@ class WorkerAgent:
         if args is None:
             return "error: invalid tool arguments"
         if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
+            path = str(args.get("path", ""))
+            if not path:
+                return "error: missing path argument for read_file"
+            self._log_tool_call(name, {"path": path})
+            return await self._read_file(path)
         if name == "write_file":
             if "content" not in args:
-                return "error: missing content"
+                return "error: missing content argument for write_file"
+            path = str(args.get("path", ""))
+            if not path:
+                return "error: missing path argument for write_file"
             content = args["content"]
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
+            self._log_tool_call(name, {"path": path, "bytes": len(content.encode('utf-8'))})
+            return await self._write_file(path, content)
         if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
+            path = str(args.get("path", "")) if args.get("path") is not None else "."
+            self._log_tool_call(name, {"path": path})
+            return await self._list_files(path)
         if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
+            command = str(args.get("command", ""))
+            if not command.strip():
+                return "error: missing command argument for run_command"
+            self._log_tool_call(name, {"command": command})
+            return await self._run_command(command)
         if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
+            pattern = str(args.get("pattern", ""))
+            if not pattern.strip():
+                return "error: missing pattern argument for search"
+            path = str(args.get("path", "")) if args.get("path") is not None else "."
+            self._log_tool_call(name, {"pattern": pattern, "path": path})
+            return await self._search(pattern, path)
         if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
+            path = str(args.get("path", ""))
+            if not path:
+                return "error: missing path argument for delete_file"
+            self._log_tool_call(name, {"path": path})
+            return await self._delete_file(path)
         return f"unknown tool: {name}"
+
+    def _log_tool_call(self, name: str, args: dict[str, Any]) -> None:
+        """Log tool execution for debugging and observability."""
+        import logging
+        logger = logging.getLogger(__name__)
+        # Only log safe, non-sensitive arguments
+        safe_args = {k: v for k, v in args.items() if k not in ("content",)}
+        logger.debug("tool_call task=%s tool=%s args=%s", self.task.id, name, safe_args)
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
