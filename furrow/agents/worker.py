@@ -729,7 +729,14 @@ class WorkerAgent:
         if args is None:
             return "error: invalid tool arguments"
         if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
+            offset = args.get("offset", 0)
+            # bool is a subclass of int, so reject it explicitly.
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                return (
+                    "error: invalid offset (expected a non-negative integer, "
+                    f"got {offset!r})"
+                )
+            return await self._read_file(str(args.get("path", "")), offset=offset)
         if name == "write_file":
             if "content" not in args:
                 return "error: missing content"
@@ -771,7 +778,13 @@ class WorkerAgent:
             return None
         return None
 
-    async def _read_file(self, path: str) -> str:
+    async def _read_file(self, path: str, offset: int = 0) -> str:
+        # Defensive validation for direct callers; _execute_tool also checks.
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            return (
+                "error: invalid offset (expected a non-negative integer, "
+                f"got {offset!r})"
+            )
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
@@ -779,12 +792,19 @@ class WorkerAgent:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        if len(content) > MAX_READ_CHARS:
-            content = (
-                content[:MAX_READ_CHARS]
-                + f"\n[... output truncated ...] ({len(content)} chars total)"
+        total = len(content)
+        # offset == total is at EOF: an error for a non-empty file, since
+        # there is nothing to read there. The one exception is offset 0 on
+        # an empty file, which legitimately returns "".
+        if offset >= total and not (total == 0 and offset == 0):
+            return f"error: offset {offset} beyond end of file ({total} chars total)"
+        chunk = content[offset : offset + MAX_READ_CHARS]
+        if total - offset > MAX_READ_CHARS:
+            chunk += (
+                f"\n[... output truncated ...] ({total} chars total) "
+                f"use a larger offset (offset={offset + MAX_READ_CHARS}) to continue"
             )
-        return content
+        return chunk
 
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
@@ -803,6 +823,8 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if not resolved.exists():
+            return f"error: path not found: {path}"
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -814,8 +836,16 @@ class WorkerAgent:
         rels = []
         base = self.workspace.resolve()
         for e in entries[:MAX_LIST_ENTRIES]:
+            # The client's list_files returns paths relative to the listed
+            # directory, so rebase relative entries onto that directory
+            # before making them workspace-relative (absolute entries are
+            # already rooted, so relativise them directly).
             try:
-                rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
+                entry = Path(e)
+                if entry.is_absolute():
+                    rels.append(str(entry.relative_to(base)))
+                else:
+                    rels.append(str((resolved / entry).relative_to(base)))
             except ValueError:
                 rels.append(str(e))
         text = "\n".join(rels)
@@ -831,6 +861,8 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if not resolved.exists():
+            return f"error: path not found: {path}"
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:

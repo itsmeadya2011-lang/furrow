@@ -55,7 +55,10 @@ WORKER_TOOLS: list[dict] = [
         "description": "read a UTF-8 text file from the workspace.",
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string"}},
+            "properties": {
+                "path": {"type": "string"},
+                "offset": {"type": "integer"},
+            },
             "required": ["path"],
         },
     },

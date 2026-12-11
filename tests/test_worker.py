@@ -35,7 +35,11 @@ class FakeLLMClient:
         Path(path).write_text(content)
 
     def list_files(self, directory):
-        return [str(p) for p in Path(directory).rglob("*") if p.is_file()]
+        # Honour the real LLMClient contract: paths relative to *directory*.
+        base = Path(directory)
+        return sorted(
+            str(p.relative_to(base)) for p in base.rglob("*") if p.is_file()
+        )
 
 
 class LoopingLLMClient(FakeLLMClient):
@@ -1396,6 +1400,125 @@ async def test_read_file_reports_total_size(tmp_path):
 
     assert "[... output truncated ...]" in out
     assert "25000 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_read_file_offset_reads_tail(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "big.txt").write_text("a" * 10000 + "b" * 10000 + "c" * 10000)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    default = await agent._read_file("big.txt")
+    assert "[... output truncated ...]" in default
+    assert "30000 chars total" in default
+    assert "offset" in default
+
+    tc = ToolCall(
+        id="t1",
+        name="read_file",
+        arguments={"path": "big.txt", "offset": 20000},
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "c" * 10000
+    assert "[... output truncated ...]" not in out
+    assert await agent._read_file("big.txt", offset=20000) == "c" * 10000
+
+
+@pytest.mark.asyncio
+async def test_read_file_invalid_offset_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "big.txt").write_text("hello")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    for bad in (-1, "10", True):
+        tc = ToolCall(
+            id="t1",
+            name="read_file",
+            arguments={"path": "big.txt", "offset": bad},
+        )
+        out = await agent._execute_tool(tc)
+        assert out.startswith("error:")
+        assert "invalid offset" in out
+
+
+def test_read_file_schema_has_optional_offset():
+    tool = next(t for t in WORKER_TOOLS if t["name"] == "read_file")
+    assert tool["parameters"]["properties"]["offset"] == {"type": "integer"}
+    assert tool["parameters"]["required"] == ["path"]
+
+
+@pytest.mark.asyncio
+async def test_read_file_offset_beyond_end_is_error(tmp_path):
+    """offset == len(content) is beyond end for a non-empty file; offset 0
+    on an empty file returns ""."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("abc")
+    (tmp_path / "empty.txt").write_text("")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("a.txt", offset=3)
+    assert out.startswith("error:")
+    assert "3 chars total" in out
+
+    out = await agent._read_file("a.txt", offset=100)
+    assert out.startswith("error:")
+    assert "3 chars total" in out
+
+    assert await agent._read_file("empty.txt", offset=0) == ""
+    out = await agent._read_file("empty.txt", offset=1)
+    assert out.startswith("error:")
+    assert "0 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_list_files_subdirectory_returns_workspace_relative_paths(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x")
+    (tmp_path / "a.py").write_text("y")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("src")
+    assert out == "src/a.py"
+    assert out.splitlines() == ["src/a.py"]
+
+
+@pytest.mark.asyncio
+async def test_list_files_missing_path_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("nope")
+    assert out.startswith("error:")
+    assert "path not found" in out
+
+
+@pytest.mark.asyncio
+async def test_search_missing_path_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._search("x", "nope")
+    assert out.startswith("error:")
+    assert "path not found" in out
 
 
 @pytest.mark.asyncio

@@ -368,6 +368,22 @@ async def test_console_reports_failed_task(tmp_path, monkeypatch):
     assert "Tests failed: s" in printed
 
 
+@pytest.mark.asyncio
+async def test_console_reports_skipped_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    console = RecordingConsole()
+    monkeypatch.setattr(orch, "_console", lambda: console)
+    await orch.run()
+    printed = "\n".join(console.messages)
+    assert "Tests skipped: s" in printed
+    assert "Tests passed" not in printed
+
+
 def drain(queue):
     """Return every event queued in *queue*."""
     events = []
