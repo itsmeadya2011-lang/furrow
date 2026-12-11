@@ -614,6 +614,47 @@ def test_new_command_guard_bypasses(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_redirect_ampersand_forms(tmp_path):
+    """``&>``/``&>>`` and ``>&``-to-file redirections escaping the workspace.
+
+    The ``&`` in ``&>``/``&>>``/``>&`` is part of the redirection, not a
+    background separator, so the target must be checked like ``>``. An
+    ``>&`` to digits/``-`` duplicates or closes an fd (``2>&1``, ``>&2``)
+    and writes no file, so it stays allowed.
+    """
+    denied_commands = [
+        "echo hi >& /etc/passwd",
+        "echo hi >&/etc/passwd",
+        "echo hi 1>&/etc/passwd",
+        "echo hi 2>&/etc/passwd",
+        "echo hi &> /etc/passwd",
+        "echo hi &>/etc/passwd",
+        "echo hi &>> /etc/passwd",
+        "echo hi >& ../outside.txt",
+        "echo hi &> ../outside.txt",
+        "echo hi >& $HOME/evil",
+        "bash -c 'echo hi >& /etc/passwd'",
+        "echo hi & fdisk /dev/sda",
+    ]
+    allowed_commands = [
+        "echo hi &> out.txt",
+        "echo hi &>> out.txt",
+        "echo hi >& out.txt",
+        "echo hi 2>&1",
+        "echo err >&2",
+        "echo hi 1>&2",
+        "echo hi 2>&-",
+        "echo hi &> /dev/null",
+        "echo hi > out.txt 2>&1",
+        "echo hi &",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_checks_command_substitutions(tmp_path):
     """The text of a command substitution is checked with the same rules.
 

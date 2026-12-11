@@ -65,8 +65,12 @@ MAX_SEARCH_LINE_CHARS = 300
 MAX_SEARCH_FILE_BYTES = 2_000_000
 
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
-# so the command on each side is checked as its own segment.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
+# so the command on each side is checked as its own segment -- except the
+# ``&`` of ``&>``/``&>>`` (both streams to a file) and ``>&`` (one stream to
+# a file, or an fd duplication), which is part of a redirection, not a
+# separator: ``(?<!>)&(?!>)`` splits only on a lone background ``&`` (the
+# look-behind must precede the ``&`` to test the character before it).
+_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|(?<!>)&(?!>)|(?<!>)\||\n|\r)+")
 
 # Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
 # friends untouched.
@@ -76,9 +80,11 @@ _HOME_VAR_RE = re.compile(
     re.IGNORECASE,
 )
 
-# The target of a redirection: ">> file", ">| file" (clobber override) or
-# "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
+# The target of a redirection. Group 1 is the operator, group 2 the target:
+# ``&>> file``/``&> file`` (both streams to a file), ``>& file`` (one stream
+# to a file; ``>&2``/``2>&1`` instead duplicate an fd and write no file),
+# ``>> file``, ``>| file`` (clobber override) or ``> file``.
+_REDIRECT_RE = re.compile(r"(&>>|&>|>&|>>|>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
@@ -442,8 +448,13 @@ def _target_inside_workspace(target: str, workspace: Path) -> bool:
 def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment redirects output outside of the workspace."""
     for match in _REDIRECT_RE.finditer(segment):
-        target = match.group(1).strip().strip("\"'")
+        operator = match.group(1)
+        target = match.group(2).strip().strip("\"'")
         if not target:
+            continue
+        # An ``>&`` whose target is all digits or ``-`` duplicates or closes
+        # an fd (``2>&1``, ``>&2``, ``2>&-``) rather than writing a file.
+        if operator == ">&" and (target == "-" or (target.isascii() and target.isdigit())):
             continue
         # /dev/null, /dev/stdout and /dev/stderr discard output rather than
         # write a real file, so they are never a policy violation.
