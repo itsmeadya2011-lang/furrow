@@ -8,12 +8,39 @@ import re
 import shlex
 import signal
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import TaskContext, get_logger
+
+T = TypeVar("T")
+
+async def _retry_transient(
+    func: Callable[[], Any],
+    max_attempts: int = 3,
+    base_delay: float = 0.1,
+    logger: Any = None,
+    operation: str = "operation",
+) -> Any:
+    """Retry a function on transient errors (OSError, IOError)."""
+    last_exc: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            return await func()
+        except (OSError, IOError, RuntimeError) as exc:
+            last_exc = exc
+            if attempt + 1 >= max_attempts:
+                break
+            delay = base_delay * (2 ** attempt)
+            if logger:
+                logger.warning("transient_error_retry", operation=operation, attempt=attempt + 1, max_attempts=max_attempts, error=str(exc), delay=delay)
+            await asyncio.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"{operation} failed unexpectedly")
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -647,12 +674,13 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._logger = get_logger("furrow.worker")
 
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0, usage=Usage())
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -663,13 +691,25 @@ class WorkerAgent:
             }
         ]
         iterations = 0
-        for i in range(max_iters):
-            iterations = i + 1
-            response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
-            )
+        # Track usage for this task by capturing client usage before and after
+        usage_before = self._client_usage()
+        with TaskContext(task_id=self.task.id):
+            self._logger.info("worker_started", task_id=self.task.id, description=self.task.description)
+            for i in range(max_iters):
+                iterations = i + 1
+                self._logger.debug("worker_iteration", task_id=self.task.id, iteration=iterations)
+                response: LLMResponse = await self.client.chat(
+                    messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
+                )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
+                usage_after = self._client_usage()
+                task_usage = Usage(
+                    input_tokens=max(0, usage_after.input_tokens - usage_before.input_tokens),
+                    output_tokens=max(0, usage_after.output_tokens - usage_before.output_tokens),
+                    calls=max(0, usage_after.calls - usage_before.calls),
+                    cost_usd=max(0.0, usage_after.cost_usd - usage_before.cost_usd),
+                )
                 if response.stop_reason in TRUNCATED_STOP_REASONS:
                     return WorkerResult(
                         summary=summary,
@@ -677,12 +717,14 @@ class WorkerAgent:
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
                         error=f"worker response truncated (stop_reason={response.stop_reason})",
+                        usage=task_usage,
                     )
                 return WorkerResult(
                     summary=summary,
                     success=True,
                     files_changed=sorted(self.files_changed),
                     iterations=iterations,
+                    usage=task_usage,
                 )
             # append assistant turn
             blocks: list[dict[str, Any]] = []
@@ -706,12 +748,32 @@ class WorkerAgent:
         # budget exhausted: the worker was truncated, so this is NOT a success.
         # Reporting success here would make the orchestrator mark the task as
         # completed instead of retrying it.
+        usage_after = self._client_usage()
+        task_usage = Usage(
+            input_tokens=max(0, usage_after.input_tokens - usage_before.input_tokens),
+            output_tokens=max(0, usage_after.output_tokens - usage_before.output_tokens),
+            calls=max(0, usage_after.calls - usage_before.calls),
+            cost_usd=max(0.0, usage_after.cost_usd - usage_before.cost_usd),
+        )
         return WorkerResult(
             summary="worker iteration budget exhausted",
             success=False,
             files_changed=sorted(self.files_changed),
             iterations=max_iters,
             error="worker iteration budget exhausted",
+            usage=task_usage,
+        )
+
+    def _client_usage(self) -> Usage:
+        """Get current usage from the LLM client."""
+        raw = getattr(self.client, "total_usage", None)
+        if raw is None:
+            return Usage()
+        return Usage(
+            input_tokens=int(getattr(raw, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(raw, "output_tokens", 0) or 0),
+            calls=int(getattr(raw, "calls", 0) or 0),
+            cost_usd=float(getattr(raw, "cost_usd", 0.0) or 0.0),
         )
 
     def _initial_text(self) -> str:
@@ -727,7 +789,9 @@ class WorkerAgent:
         name = tc.name
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
+            self._logger.warning("tool_invalid_args", tool=name, tool_call_id=tc.id)
             return "error: invalid tool arguments"
+        self._logger.debug("tool_call", tool=name, tool_call_id=tc.id, args=args)
         if name == "read_file":
             return await self._read_file(str(args.get("path", "")))
         if name == "write_file":
@@ -750,6 +814,7 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        self._logger.warning("tool_unknown", tool=name, tool_call_id=tc.id)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -774,38 +839,64 @@ class WorkerAgent:
     async def _read_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            self._logger.warning("read_file_denied", path=path)
             return "error: path escapes workspace"
         try:
-            content = await self.client.read_file(resolved)
+            content = await _retry_transient(
+                lambda: self.client.read_file(resolved),
+                max_attempts=3,
+                logger=self._logger,
+                operation="read_file",
+            )
         except (OSError, ValueError, RuntimeError) as exc:
+            self._logger.error("read_file_error", path=path, error=str(exc))
             return f"error: {exc}"
         if len(content) > MAX_READ_CHARS:
             content = (
                 content[:MAX_READ_CHARS]
                 + f"\n[... output truncated ...] ({len(content)} chars total)"
             )
+        self._logger.debug("read_file_success", path=path, chars=len(content))
         return content
 
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            self._logger.warning("write_file_denied", path=path)
             return "error: path escapes workspace"
         try:
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-            await self.client.write_file(resolved, content)
+            await _retry_transient(
+                lambda: self._write_file_impl(resolved, content),
+                max_attempts=3,
+                logger=self._logger,
+                operation="write_file",
+            )
         except (OSError, ValueError, RuntimeError) as exc:
+            self._logger.error("write_file_error", path=path, error=str(exc))
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        self._logger.info("write_file_success", path=path, bytes=len(content.encode('utf-8')))
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
+
+    async def _write_file_impl(self, resolved: Path, content: str) -> None:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        await self.client.write_file(resolved, content)
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            self._logger.warning("list_files_denied", path=path)
             return "error: path escapes workspace"
         try:
-            entries = await asyncio.to_thread(self.client.list_files, resolved)
+            entries = await _retry_transient(
+                lambda: asyncio.to_thread(self.client.list_files, resolved),
+                max_attempts=3,
+                logger=self._logger,
+                operation="list_files",
+            )
         except (OSError, ValueError, RuntimeError) as exc:
+            self._logger.error("list_files_error", path=path, error=str(exc))
             return f"error: {exc}"
         # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
         # context, and tell the model when entries were left out so it knows
@@ -823,6 +914,7 @@ class WorkerAgent:
         if omitted > 0:
             note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
+        self._logger.debug("list_files_success", path=path, entries=total, shown=len(rels))
         return text
 
     async def _search(self, pattern: str, path: str) -> str:
@@ -890,31 +982,44 @@ class WorkerAgent:
     async def _delete_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
+            self._logger.warning("delete_file_denied", path=path)
             return "error: path escapes workspace"
         if not resolved.exists():
+            self._logger.warning("delete_file_not_found", path=path)
             return "error: file not found"
         if resolved.is_dir():
+            self._logger.warning("delete_file_is_dir", path=path)
             return "error: path is a directory"
         try:
-            await asyncio.to_thread(resolved.unlink)
+            await _retry_transient(
+                lambda: asyncio.to_thread(resolved.unlink),
+                max_attempts=3,
+                logger=self._logger,
+                operation="delete_file",
+            )
         except OSError as exc:
+            self._logger.error("delete_file_error", path=path, error=str(exc))
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
+        self._logger.info("delete_file_success", path=path)
         return f"deleted {path}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
+            self._logger.warning("run_command_empty", command=command)
             return "error: empty command"
         # The hardened check subsumes the legacy pattern list: it normalizes
         # the command, checks every segment against DENIED_COMMANDS and
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            self._logger.warning("run_command_denied", command=command)
             return "error: command denied"
         try:
             shlex.split(command)
         except ValueError:
+            self._logger.warning("run_command_parse_error", command=command)
             return "error: could not parse command"
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
         # On POSIX the command runs in its own session/process group so that a
@@ -946,10 +1051,12 @@ class WorkerAgent:
                     **spawn_kwargs,
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            self._logger.error("run_command_spawn_error", command=command, error=str(exc))
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
+            self._logger.warning("run_command_timeout", command=command, timeout=timeout)
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
@@ -960,6 +1067,7 @@ class WorkerAgent:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
+        self._logger.debug("run_command_success", command=command, returncode=proc.returncode, output_chars=len(combined))
         return combined
 
     @staticmethod

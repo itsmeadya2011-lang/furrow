@@ -132,6 +132,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .progress-bar {
+    height: 4px; background: #2b3240; border-radius: 2px; overflow: hidden; margin: .4rem 0;
+  }
+  .progress-fill {
+    height: 100%; transition: width .3s ease; border-radius: 2px;
+  }
+  .progress-pending { background: #4c8dff; }
+  .progress-running { background: #4c8dff; animation: pulse 1.5s infinite; }
+  .progress-completed { background: #57d38c; }
+  .progress-failed { background: #e0685f; }
+  .progress-blocked { background: #f0b367; }
+  .progress-skipped { background: #8a93a5; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+  .task-files { font-size: .8rem; color: #8a93a5; margin-top: .3rem; word-break: break-all; }
+  .cycle-badge {
+    display: inline-block; padding: .1rem .4rem; border-radius: 3px;
+    background: #2b3240; color: #8a93a5; font-size: .75rem; margin-left: .5rem;
+  }
 </style>
 </head>
 <body>
@@ -249,6 +267,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       head.appendChild(idEl);
       head.appendChild(statusEl);
 
+      // Cycle badge if available
+      if (task.cycle !== undefined) {
+        const cycleEl = document.createElement('span');
+        cycleEl.className = 'cycle-badge';
+        cycleEl.textContent = 'cycle ' + task.cycle;
+        head.appendChild(cycleEl);
+      }
+
       const desc = document.createElement('div');
       desc.className = 'panel-desc';
       desc.textContent = text(task.description);
@@ -258,10 +284,39 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const usage = task.usage || {};
+      const taskCalls = Number(usage.calls) || 0;
+      const taskTokens = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+      const taskCost = Number(usage.cost_usd) || 0;
+      if (taskCalls > 0) {
+        const costEl = document.createElement('span');
+        costEl.textContent = 'cost: $' + taskCost.toFixed(6) + ' (' + taskCalls + ' calls, ' + taskTokens + ' tokens)';
+        meta.appendChild(costEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      // Progress bar
+      const progressBar = document.createElement('div');
+      progressBar.className = 'progress-bar';
+      const progressFill = document.createElement('div');
+      progressFill.className = 'progress-fill progress-' + statusClass(status);
+      // Set width based on status
+      const progressMap = { pending: 0, running: 50, completed: 100, failed: 100, blocked: 25, skipped: 100 };
+      progressFill.style.width = (progressMap[statusClass(status)] || 0) + '%';
+      progressBar.appendChild(progressFill);
+      panel.appendChild(progressBar);
+
+      // Files changed
+      const filesChanged = task.files_changed || [];
+      if (filesChanged.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'task-files';
+        filesEl.textContent = 'files: ' + filesChanged.join(', ');
+        panel.appendChild(filesEl);
+      }
 
       const result = text(task.result);
       const error = text(task.error);

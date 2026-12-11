@@ -207,6 +207,11 @@ class TesterAgent:
             if parts:
                 return parts
 
+        # 2. Custom test runner config file (.furrow/test-runner.json)
+        custom = await self._load_custom_test_runner()
+        if custom:
+            return custom
+
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
         has_tests_dir = (self.workspace / "tests").is_dir()
@@ -285,6 +290,29 @@ class TesterAgent:
                     if re.match(r"^test\s*:", line):
                         return ["make", "test"]
 
+        return None
+
+    async def _load_custom_test_runner(self) -> list[str] | None:
+        """Load custom test runner configuration from .furrow/test-runner.json."""
+        config_path = self.workspace / ".furrow" / "test-runner.json"
+        if not config_path.is_file():
+            return None
+        try:
+            content = await asyncio.to_thread(config_path.read_text, encoding="utf-8")
+            config = json.loads(content)
+            # Support both direct command array and object with "command" key
+            if isinstance(config, list):
+                return config
+            if isinstance(config, dict):
+                cmd = config.get("command")
+                if isinstance(cmd, list):
+                    return cmd
+                if isinstance(cmd, str):
+                    parts = shlex.split(cmd)
+                    if parts:
+                        return parts
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.warning("Could not load custom test runner config: %s", exc)
         return None
 
     def _finalize(

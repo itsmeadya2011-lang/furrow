@@ -132,9 +132,16 @@ class StateStore:
             logger.warning("Could not read state file %s: %s", self.path, exc)
             return None
         try:
-            state = RunState.model_validate_json(raw)
-        except (ValidationError, ValueError, RecursionError) as exc:
+            data = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
+            return None
+        # Migrate if needed
+        data = self._migrate_state(data)
+        try:
+            state = RunState.model_validate(data)
+        except (ValidationError, ValueError) as exc:
+            logger.warning("Ignoring invalid state file %s: %s", self.path, exc)
             return None
         if state.version != STATE_VERSION:
             logger.warning(
@@ -145,6 +152,23 @@ class StateStore:
             )
             return None
         return state
+
+    def _migrate_state(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Migrate state data from older versions to current version."""
+        version = data.get("version", 1)
+        if version == STATE_VERSION:
+            return data
+        logger.info("Migrating state from version %s to %s", version, STATE_VERSION)
+        # Version 1 is the current version; add migrations here when version changes
+        # Example migration pattern:
+        # if version < 2:
+        #     data = self._migrate_v1_to_v2(data)
+        #     version = 2
+        # if version < 3:
+        #     data = self._migrate_v2_to_v3(data)
+        #     version = 3
+        data["version"] = STATE_VERSION
+        return data
 
     def save(self, state: RunState) -> None:
         """Serialize state to JSON and write it ATOMICALLY.
@@ -192,3 +216,28 @@ class StateStore:
             pass
         except OSError as exc:  # pragma: no cover - best effort cleanup
             logger.warning("Could not remove state file %s: %s", self.path, exc)
+
+    def migrate(self) -> bool:
+        """Migrate the state file to the current version if needed.
+
+        Returns True if migration was performed, False if already current or no file.
+        """
+        if not self.path.is_file():
+            return False
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, UnicodeError, ValueError, RecursionError) as exc:
+            logger.warning("Could not read state file for migration %s: %s", self.path, exc)
+            return False
+        version = data.get("version", 1)
+        if version == STATE_VERSION:
+            return False
+        migrated = self._migrate_state(data)
+        if migrated.get("version") == STATE_VERSION:
+            # Save the migrated state
+            state = RunState.model_validate(migrated)
+            self.save(state)
+            logger.info("Successfully migrated state file %s to version %s", self.path, STATE_VERSION)
+            return True
+        return False

@@ -236,6 +236,26 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def migrate(workspace: Path | None) -> None:
+    """Migrate the persisted Furrow run state to the current version."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    if not store.exists():
+        click.echo("No furrow run state found.")
+        return
+    if store.migrate():
+        click.echo(f"Successfully migrated furrow run state: {store.path}")
+    else:
+        click.echo("State file is already at the current version or could not be migrated.")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""

@@ -350,17 +350,39 @@ class LLMClient:
         provider = self.settings.provider
 
         async def call() -> str:
-            if provider == Provider.ANTHROPIC:
-                response = await self._complete_anthropic(prompt, system, model)
-            elif provider == Provider.OPENAI:
-                response = await self._complete_openai(self.openai, prompt, system, model)
-            elif provider == Provider.OLLAMA:
-                response = await self._complete_openai(self.ollama, prompt, system, model)
-            else:
-                raise ValueError(f"Unsupported provider: {provider}")
-            return response.text
+            return await self._complete_with_fallback(prompt, system, model, provider)
 
         return await self._retry(call)
+
+    async def _complete_with_fallback(
+        self, prompt: str, system: str, model: str, primary_provider: Provider
+    ) -> LLMResponse:
+        """Try primary provider, then fall back to others if available."""
+        providers = [primary_provider]
+        # Add fallback providers that have credentials configured
+        if primary_provider != Provider.ANTHROPIC and (self.settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")):
+            providers.append(Provider.ANTHROPIC)
+        if primary_provider != Provider.OPENAI and (self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")):
+            providers.append(Provider.OPENAI)
+        if primary_provider != Provider.OLLAMA:
+            providers.append(Provider.OLLAMA)
+
+        last_exc: Exception | None = None
+        for provider in providers:
+            try:
+                if provider == Provider.ANTHROPIC:
+                    return await self._complete_anthropic(prompt, system, model)
+                elif provider == Provider.OPENAI:
+                    return await self._complete_openai(self.openai, prompt, system, model)
+                elif provider == Provider.OLLAMA:
+                    return await self._complete_openai(self.ollama, prompt, system, model)
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Provider %s failed, trying next: %s", provider.value, exc)
+                continue
+        if last_exc is not None:
+            raise last_exc
+        raise ValueError(f"All providers failed for model {model}")
 
     async def chat(
         self,
@@ -373,19 +395,48 @@ class LLMClient:
         provider = self.settings.provider
 
         async def call() -> LLMResponse:
-            if provider == Provider.ANTHROPIC:
-                return await self._chat_anthropic(messages, tools, system, model)
-            elif provider == Provider.OPENAI:
-                return await self._chat_openai_compatible(
-                    self.openai, messages, tools, system, model
-                )
-            elif provider == Provider.OLLAMA:
-                return await self._chat_openai_compatible(
-                    self.ollama, messages, tools, system, model
-                )
-            raise ValueError(f"Unsupported provider: {provider}")
+            return await self._chat_with_fallback(messages, tools, system, model, provider)
 
         return await self._retry(call)
+
+    async def _chat_with_fallback(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        system: str,
+        model: str,
+        primary_provider: Provider,
+    ) -> LLMResponse:
+        """Try primary provider, then fall back to others if available."""
+        providers = [primary_provider]
+        # Add fallback providers that have credentials configured
+        if primary_provider != Provider.ANTHROPIC and (self.settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")):
+            providers.append(Provider.ANTHROPIC)
+        if primary_provider != Provider.OPENAI and (self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")):
+            providers.append(Provider.OPENAI)
+        if primary_provider != Provider.OLLAMA:
+            providers.append(Provider.OLLAMA)
+
+        last_exc: Exception | None = None
+        for provider in providers:
+            try:
+                if provider == Provider.ANTHROPIC:
+                    return await self._chat_anthropic(messages, tools, system, model)
+                elif provider == Provider.OPENAI:
+                    return await self._chat_openai_compatible(
+                        self.openai, messages, tools, system, model
+                    )
+                elif provider == Provider.OLLAMA:
+                    return await self._chat_openai_compatible(
+                        self.ollama, messages, tools, system, model
+                    )
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Provider %s failed, trying next: %s", provider.value, exc)
+                continue
+        if last_exc is not None:
+            raise last_exc
+        raise ValueError(f"All providers failed for model {model}")
 
     async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
         response = await self.anthropic.messages.create(

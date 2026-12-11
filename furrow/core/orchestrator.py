@@ -12,6 +12,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import TaskContext, get_logger
 
 _UNSET = object()
 
@@ -50,6 +51,7 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._logger = get_logger("furrow.orchestrator")
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -169,6 +171,7 @@ class Orchestrator:
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
 
+        self._logger.info("starting_run", original_goal=self.original_goal, resume=self._resume)
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
@@ -176,13 +179,16 @@ class Orchestrator:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            self._logger.info("cycle_started", cycle=self.cycles)
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
-                plan = await self.planner.plan(self.goal, context=self._context())
+                with TaskContext(cycle=self.cycles):
+                    plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self._logger.error("planner_failed", cycle=self.cycles, error=str(e))
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
@@ -421,15 +427,18 @@ class Orchestrator:
 
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
+                self._logger.info("task_skipped", task_id=task.id, cycle=self.cycles)
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
                 return
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
-                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
+                self._logger.info("task_started", task_id=task.id, cycle=self.cycles, description=task.description)
+                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id, "cycle": self.cycles}))
                 try:
-                    result = await worker_for(task).run()
+                    with TaskContext(task_id=task.id, cycle=self.cycles):
+                        result = await worker_for(task).run()
                 except asyncio.CancelledError:
                     raise  # cancellation is not a task failure
                 except Exception as exc:
@@ -455,6 +464,7 @@ class Orchestrator:
                                 "task": task.id,
                                 "success": False,
                                 "summary": str(task.error or ""),
+                                "cycle": self.cycles,
                             },
                         )
                     )
@@ -477,6 +487,10 @@ class Orchestrator:
                     task.attempts += 1
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
+                    # Capture per-task usage from worker result
+                    task_usage = getattr(result, "usage", None)
+                    if task_usage is not None:
+                        task.usage = task_usage
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     if success:
                         task.status = "completed"
@@ -491,6 +505,7 @@ class Orchestrator:
                                 "task": task.id,
                                 "success": task.status == "completed",
                                 "summary": str(task.result or ""),
+                                "cycle": self.cycles,
                             },
                         )
                     )
@@ -529,6 +544,7 @@ class Orchestrator:
                                 "task": task.id,
                                 "success": False,
                                 "summary": str(task.error or ""),
+                                "cycle": self.cycles,
                             },
                         )
                     )
@@ -575,7 +591,7 @@ class Orchestrator:
                         Event(
                             type=EventType.TASK_FINISHED,
                             data={"task": task.id, "success": False,
-                                  "summary": task.error},
+                                  "summary": task.error, "cycle": self.cycles},
                         )
                     )
 

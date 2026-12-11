@@ -37,6 +37,7 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    usage: Usage = Field(default_factory=Usage)
 
     @field_validator("status", mode="before")
     @classmethod
@@ -69,6 +70,7 @@ class WorkerResult(BaseModel):
     files_changed: list[str] = Field(default_factory=list)
     error: str | None = None
     iterations: int = 0
+    usage: Usage = Field(default_factory=Usage)
 
 
 class Usage(BaseModel):
