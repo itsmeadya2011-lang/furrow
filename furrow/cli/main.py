@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -200,15 +201,39 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
-    """Show the state of the persisted Furrow run."""
+@click.option(
+    "--watch",
+    is_flag=True,
+    help="Keep refreshing the status display until interrupted (Ctrl-C).",
+)
+def status(workspace: Path | None, watch: bool = False) -> None:
+    """Show the state of the persisted Furrow run.
+
+    With --watch, the display is re-printed every two seconds until the
+    process is interrupted (Ctrl-C). Useful for watching a run progress.
+    """
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
-    if state is None:
-        click.echo("No furrow run state found.")
-        return
-    _print_state(state)
+
+    def print_once() -> None:
+        state = store.load()
+        if state is None:
+            click.echo("No furrow run state found.")
+            return
+        _print_state(state)
+
+    if watch:
+        try:
+            while True:
+                click.clear()
+                click.echo("Furrow status (watch mode, Ctrl-C to stop)")
+                click.echo("")
+                print_once()
+                time.sleep(2)
+        except KeyboardInterrupt:
+            click.echo("\nWatch stopped.")
+            return
+    print_once()
 
 
 @main.command()
