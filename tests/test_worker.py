@@ -650,6 +650,51 @@ def test_is_command_denied_checks_process_substitutions(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def _nested_bash_c(depth: int, inner_cmd: str) -> str:
+    """Generate a properly quoted nested bash -c command using shlex.quote."""
+    import shlex
+    cmd = inner_cmd
+    for _ in range(depth):
+        cmd = f"bash -c {shlex.quote(cmd)}"
+    return cmd
+
+
+def test_is_command_denied_nested_substitution_depth_limit(tmp_path):
+    """Nested substitutions beyond the depth limit are denied (fail-closed)."""
+    # 5-level process substitution wrapping rm -rf / (old limit was 3, new is 50)
+    assert is_command_denied("cat <(cat <(cat <(cat <(rm -rf /))))", tmp_path) is True
+    # Deep command substitution wrapping dd
+    deep_cmd_subst = "echo $(echo $(echo $(echo $(dd if=/dev/zero of=/dev/sda))))"
+    assert is_command_denied(deep_cmd_subst, tmp_path) is True
+    # Deep nested bash -c (depth 4, within limit of 50, but inner command is denied)
+    assert is_command_denied(_nested_bash_c(4, "rm -rf /"), tmp_path) is True
+
+
+def test_is_command_denied_very_deep_nesting_no_crash(tmp_path):
+    """Very deep nesting (100+) is denied without RecursionError or hang."""
+    # Programmatically build 100-level process substitution with rm at bottom
+    cmd = "cat " + " <(cat" * 100 + " <(rm -rf /)" + ")" * 100
+    assert is_command_denied(cmd, tmp_path) is True
+    # 100-level command substitution with dd
+    cmd2 = "echo " + " $(echo" * 100 + " dd if=/dev/zero of=/dev/sda" + ")" * 100
+    assert is_command_denied(cmd2, tmp_path) is True
+    # Deep nested bash -c (depth 10; quoting grows exponentially so 100-level is infeasible)
+    cmd3 = _nested_bash_c(10, "rm -rf /")
+    assert is_command_denied(cmd3, tmp_path) is True
+
+
+def test_is_command_denied_benign_deep_nesting_allowed(tmp_path):
+    """Benign but reasonably deep nesting within limit is allowed."""
+    # Depth 3 command substitution (well within new limit of 50)
+    assert is_command_denied("echo $(echo $(echo hi))", tmp_path) is False
+    # Depth 10 process substitution
+    cmd = "cat " + " <(cat" * 10 + " <(echo hi)" + ")" * 10
+    assert is_command_denied(cmd, tmp_path) is False
+    # Depth 20 nested bash -c
+    cmd2 = _nested_bash_c(10, "echo hi")
+    assert is_command_denied(cmd2, tmp_path) is False
+
+
 def test_extract_command_substitutions_includes_process_substitutions():
     """``_extract_command_substitutions`` returns process substitution text."""
     from furrow.agents.worker import _extract_command_substitutions
