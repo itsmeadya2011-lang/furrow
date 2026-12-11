@@ -4,12 +4,15 @@ Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
+    furrow pricing         show model pricing used for cost estimates
     furrow web             serve the web UI
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,7 @@ import click
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
+from furrow.costs import DEFAULT_PRICING, ModelPricing, price_for_model
 from furrow.llm import release_client
 from furrow.logging import configure_logging
 
@@ -119,6 +123,52 @@ def _print_state(state: RunState) -> None:
             click.echo(line)
     else:
         click.echo("Tasks:  (none)")
+
+
+def _pricing_overrides() -> dict[str, ModelPricing]:
+    """Return the pricing overrides in effect for this command.
+
+    The global settings are the authoritative source (their
+    ``pricing_overrides()`` is what a run uses), but a
+    ``FURROW_MODEL_PRICING`` value set in the environment after those
+    settings were built -- as ``CliRunner``'s ``env`` does in tests -- is
+    honoured too, with the global settings winning any clash.
+    """
+    overrides: dict[str, ModelPricing] = {}
+    raw = os.environ.get("FURROW_MODEL_PRICING")
+    if raw:
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            for name, entry in data.items():
+                try:
+                    overrides[str(name)] = ModelPricing.model_validate(entry)
+                except Exception:
+                    continue
+    overrides.update(settings.pricing_overrides())
+    return overrides
+
+
+def _pricing_table() -> tuple[dict[str, ModelPricing], set[str]]:
+    """Return (merged pricing table, names supplied via overrides).
+
+    Overrides win over :data:`DEFAULT_PRICING` on a name clash.
+    """
+    merged: dict[str, ModelPricing] = dict(DEFAULT_PRICING)
+    override_names: set[str] = set()
+    for name, entry in _pricing_overrides().items():
+        if isinstance(entry, ModelPricing):
+            pricing = entry
+        else:
+            try:
+                pricing = ModelPricing.model_validate(entry)
+            except Exception:
+                continue
+        merged[str(name)] = pricing
+        override_names.add(str(name))
+    return merged, override_names
 
 
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
@@ -247,6 +297,37 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True)
+
+
+@main.command()
+@click.option("--model", default=None, help="Show pricing for a single model.")
+def pricing(model: str | None) -> None:
+    """Show the model pricing used for cost estimates.
+
+    Prices are USD per 1,000,000 tokens. Entries supplied via
+    FURROW_MODEL_PRICING (or settings overrides) win over the built-in
+    table and are marked "(override)".
+    """
+    if model is not None:
+        price = price_for_model(model, _pricing_overrides())
+        if price is None:
+            click.echo(f"No pricing for model {model} (cost estimates will be 0).")
+            return
+        click.echo(
+            f"{model}: input ${price.input_per_million:.2f} per 1,000,000 tokens, "
+            f"output ${price.output_per_million:.2f} per 1,000,000 tokens"
+        )
+        return
+    merged, override_names = _pricing_table()
+    click.echo("Model pricing (USD per 1,000,000 tokens):")
+    width = max((len(name) for name in merged), default=0)
+    for name in sorted(merged):
+        entry = merged[name]
+        marker = " (override)" if name in override_names else ""
+        click.echo(
+            f"  {name:<{width}}  input: ${entry.input_per_million:.2f}  "
+            f"output: ${entry.output_per_million:.2f}{marker}"
+        )
 
 
 @main.command()

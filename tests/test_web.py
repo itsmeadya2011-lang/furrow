@@ -458,6 +458,33 @@ def test_websocket_disconnect_clears_the_running_flag(
     assert _wait_until(lambda: bool(run_task.cancelled())), "the run was not cancelled"
 
 
+def test_api_stop_cancels_websocket_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run started over the websocket registers its task, so /api/stop can
+    # cancel it while the client is still connected.
+    monkeypatch.setattr("furrow.web.server.Orchestrator", HangingOrchestrator)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x"})
+        assert _wait_until(lambda: server._CURRENT.get("running") is True), (
+            "the websocket run never started"
+        )
+        run_task = server._CURRENT.get("task")
+        assert run_task is not None, "the WS run must register its task"
+        assert not run_task.done(), "the WS run must still be in flight"
+
+        response = client.post("/api/stop")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["stopped"] is True
+
+    # The client is gone: the run must be cancelled.
+    assert _wait_until(lambda: bool(run_task.cancelled())), (
+        "the websocket run was not cancelled"
+    )
+
+
 def _inline_script(client: TestClient) -> str:
     """The inline script of the served page."""
     html = client.get("/").text
@@ -705,6 +732,69 @@ def test_api_start_resume_without_state_returns_400(
     assert body["started"] is False
     assert body["error"] == "no goal to resume"
     assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_failed_start_rolls_back_the_claim(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    # A rejected start must not leave the run slot claimed.
+    response = client.post("/api/start", json={"goal": "", "resume": False})
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert body["error"] == "goal is required"
+    assert server._CURRENT.get("running") is False
+    assert server._CURRENT.get("orchestrator") is None
+    assert server._CURRENT.get("task") is None
+
+    # A subsequent valid start must succeed: no stuck claim.
+    response = client.post("/api/start", json={"goal": "build it"})
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    assert fake_orchestrator.instances, "the orchestrator must be built"
+
+
+def test_api_start_build_validation_error_rolls_back_the_claim(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A build failure (ValidationError) must roll the claim back, but only
+    # once: the second, valid start must succeed.
+    original_build = server._build_orchestrator
+    state = {"failing": True}
+
+    def failing_build(
+        goal: str, resume: bool, max_cycles: int | None, bus: Any
+    ) -> Any:
+        if state["failing"]:
+            state["failing"] = False
+            raise ValidationError.from_exception_data(
+                "build failed",
+                [
+                    {
+                        "type": "missing",
+                        "loc": ("max_cycles",),
+                        "input": None,
+                    }
+                ],
+            )
+        return original_build(goal, resume, max_cycles, bus)
+
+    monkeypatch.setattr(server, "_build_orchestrator", failing_build)
+
+    response = client.post("/api/start", json={"goal": "build it"})
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert "max_cycles" in body["error"]
+    assert server._CURRENT.get("running") is False
+    assert server._CURRENT.get("orchestrator") is None
+    assert server._CURRENT.get("task") is None
+
+    # A subsequent valid start must succeed: no stuck claim.
+    response = client.post("/api/start", json={"goal": "build it"})
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    assert fake_orchestrator.instances, "the orchestrator must be built"
 
 
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:

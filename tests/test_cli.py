@@ -15,8 +15,9 @@ import pytest
 from click.testing import CliRunner
 
 from furrow.cli.main import main
-from furrow.config import RunResult, TaskModel, Usage
+from furrow.config import RunResult, Settings, TaskModel, Usage
 from furrow.core.state import RunState, StateStore
+from furrow.costs import ModelPricing
 
 
 class FakeOrchestrator:
@@ -763,3 +764,65 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_pricing_table_contains_a_known_model(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["pricing"])
+
+    assert result.exit_code == 0
+    assert "gpt-4o-mini" in result.output
+    assert "claude-sonnet-4" in result.output
+    # Sorted by model: claude entries come before gpt entries.
+    assert result.output.index("claude-sonnet-4") < result.output.index("gpt-4o-mini")
+
+
+def test_pricing_model_known_shows_prices(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["pricing", "--model", "gpt-4o-mini"])
+
+    assert result.exit_code == 0
+    assert "gpt-4o-mini" in result.output
+    assert "$0.15" in result.output
+    assert "$0.60" in result.output
+    assert "per 1,000,000 tokens" in result.output
+
+
+def test_pricing_model_unknown_shows_message(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["pricing", "--model", "totally-unknown-model-xyz"])
+
+    assert result.exit_code == 0
+    assert "No pricing for model totally-unknown-model-xyz" in result.output
+    assert "(cost estimates will be 0)" in result.output
+
+
+def test_pricing_table_marks_overrides_and_overrides_win(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_settings = Settings(
+        _env_file=None,
+        model_pricing={
+            "gpt-4o-mini": ModelPricing(input_per_million=9.0, output_per_million=99.0),
+            "my-pricing-model": ModelPricing(input_per_million=1.0, output_per_million=2.0),
+        },
+    )
+    monkeypatch.setattr("furrow.cli.main.settings", fake_settings)
+
+    result = runner.invoke(main, ["pricing"])
+
+    assert result.exit_code == 0
+    gpt_line = next(
+        line for line in result.output.splitlines() if "gpt-4o-mini" in line
+    )
+    assert "$9.00" in gpt_line
+    assert "$99.00" in gpt_line
+    assert "(override)" in gpt_line
+    my_line = next(
+        line for line in result.output.splitlines() if "my-pricing-model" in line
+    )
+    assert "(override)" in my_line
+    assert "$1.00" in my_line
+    assert "$2.00" in my_line
+
+    single = runner.invoke(main, ["pricing", "--model", "gpt-4o-mini"])
+    assert single.exit_code == 0
+    assert "$9.00" in single.output
+    assert "$99.00" in single.output

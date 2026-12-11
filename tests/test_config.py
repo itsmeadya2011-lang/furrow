@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -152,6 +153,33 @@ def test_null_status_becomes_pending():
 def test_non_string_status_becomes_pending():
     t = TaskModel(id="1", description="d", status=123)
     assert t.status == "pending"
+
+
+def test_unknown_status_logs_a_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="furrow.config"):
+        t = TaskModel(id="1", description="d", status="UNKNOWN")
+    assert t.status == "pending"
+    warnings = [r for r in caplog.records if r.name == "furrow.config"]
+    assert warnings
+    assert all(r.levelno == logging.WARNING for r in warnings)
+    assert "UNKNOWN" in caplog.text
+
+
+def test_non_string_status_logs_a_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="furrow.config"):
+        t = TaskModel(id="1", description="d", status=123)
+    assert t.status == "pending"
+    warnings = [r for r in caplog.records if r.name == "furrow.config"]
+    assert warnings
+    assert all(r.levelno == logging.WARNING for r in warnings)
+    assert "123" in caplog.text
+
+
+def test_known_status_does_not_log_a_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="furrow.config"):
+        t = TaskModel(id="1", description="d", status=" Completed ")
+    assert t.status == "completed"
+    assert not [r for r in caplog.records if r.name == "furrow.config"]
 
 
 def test_null_status_in_plan_becomes_pending():

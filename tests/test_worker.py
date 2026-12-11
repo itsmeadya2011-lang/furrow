@@ -325,7 +325,7 @@ async def test_list_files_caps_at_500_entries(tmp_path):
     lines = out.splitlines()
     # 500 file lines plus one note telling the model 20 entries were omitted.
     assert len(lines) == 501
-    assert "20 more entries not shown" in lines[-1]
+    assert "20 of 520 entries not shown" in lines[-1]
 
 
 @pytest.mark.asyncio
@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -788,6 +789,12 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         "cd -",
         "eval 'rm -rf /'",
         "source /tmp/evil.sh",
+        # Plain eval/source are denied by program name, even with a
+        # harmless payload: they run arbitrary text in the current shell.
+        "eval 'echo hi'",
+        "eval echo hi",
+        "source evil.sh",
+        "source ./evil.sh",
     ]
     allowed_commands = [
         "bash -c 'echo hi'",
@@ -1082,6 +1089,39 @@ async def test_truncated_response_is_failure(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_truncated_response_with_tool_calls_does_not_execute(tmp_path):
+    """A truncated response must fail before any of its (partial) tool calls run."""
+    from furrow.config import TaskModel
+
+    target = tmp_path / "should_not_exist.py"
+    responses = [
+        LLMResponse(
+            text="partial write",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "should_not_exist.py", "content": "print('hi')"},
+                )
+            ],
+            stop_reason="max_tokens",
+        )
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "truncated" in (result.error or "")
+    assert "max_tokens" in (result.error or "")
+    assert result.summary == "partial write"
+    assert result.files_changed == []
+    assert result.iterations == 1
+    assert not target.exists()
+
+
+@pytest.mark.asyncio
 async def test_end_turn_response_still_success(tmp_path):
     from furrow.config import TaskModel
 
@@ -1360,7 +1400,7 @@ async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
 
     lines = out.splitlines()
     assert len(lines) == 4  # 3 file lines + 1 note
-    assert "2 more entries not shown" in lines[-1]
+    assert "2 of 5 entries not shown" in lines[-1]
 
 
 @pytest.mark.asyncio
@@ -1534,3 +1574,162 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+# --- edit_file tests ---
+
+@pytest.mark.asyncio
+async def test_edit_file_success(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.py").write_text("def foo():\n    return 1\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.py", "return 1", "return 2")
+    assert out == "edited edit_me.py (8 -> 8 chars)"
+    assert (tmp_path / "edit_me.py").read_text() == "def foo():\n    return 2\n"
+    assert "edit_me.py" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_edit_file_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("missing.py", "old", "new")
+    assert out == "error: file not found: missing.py"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_old_text_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.py").write_text("def foo():\n    return 1\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.py", "return 999", "return 2")
+    assert out == "error: old_text not found in edit_me.py"
+    # file unchanged
+    assert (tmp_path / "edit_me.py").read_text() == "def foo():\n    return 1\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_multiple_occurrences(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.py").write_text("return 1\nreturn 1\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.py", "return 1", "return 2")
+    expected = (
+        "error: old_text occurs 2 times in edit_me.py; "
+        "add surrounding context to disambiguate"
+    )
+    assert out == expected
+    # file unchanged
+    assert (tmp_path / "edit_me.py").read_text() == "return 1\nreturn 1\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("../evil.py", "old", "new")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_execute_tool_missing_args(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # missing old_text
+    tc = ToolCall(id="t1", name="edit_file", arguments={"path": "x.py", "new_text": "new"})
+    out = await agent._execute_tool(tc)
+    assert out == "error: missing old_text or new_text"
+
+    # missing new_text
+    tc = ToolCall(id="t1", name="edit_file", arguments={"path": "x.py", "old_text": "old"})
+    out = await agent._execute_tool(tc)
+    assert out == "error: missing old_text or new_text"
+
+    # non-string old_text
+    tc = ToolCall(
+        id="t1", name="edit_file", arguments={"path": "x.py", "old_text": 123, "new_text": "new"}
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: old_text and new_text must be strings"
+
+    # non-string new_text
+    tc = ToolCall(
+        id="t1", name="edit_file", arguments={"path": "x.py", "old_text": "old", "new_text": 123}
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: old_text and new_text must be strings"
+
+    # empty old_text
+    tc = ToolCall(
+        id="t1", name="edit_file", arguments={"path": "x.py", "old_text": "", "new_text": "new"}
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: old_text must not be empty; use write_file to create or rewrite files"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_integration(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.py").write_text("def foo():\n    return 1\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="edit_file",
+                    arguments={
+                        "path": "edit_me.py",
+                        "old_text": "return 1",
+                        "new_text": "return 42",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert result.files_changed == ["edit_me.py"]
+    assert (tmp_path / "edit_me.py").read_text() == "def foo():\n    return 42\n"
+
+
+# --- POSIX dot-source security fix tests ---
+
+def test_is_command_denied_dot_source(tmp_path):
+    """`. ./evil.sh` (POSIX dot-source) is denied."""
+    assert is_command_denied(". ./evil.sh", tmp_path) is True
+
+
+def test_is_command_denied_dot_source_venv_python_allowed(tmp_path):
+    """`.venv/bin/python -m pytest` is NOT denied for the dot-source rule."""
+    assert is_command_denied(".venv/bin/python -m pytest -q", tmp_path) is False

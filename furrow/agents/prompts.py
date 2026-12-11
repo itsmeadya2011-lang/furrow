@@ -111,4 +111,22 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "edit_file",
+        "description": (
+            "replace a single exact occurrence of old_text with new_text in a file. "
+            "old_text must match exactly once; include surrounding context to "
+            "disambiguate. Prefer for small changes instead of rewriting the whole "
+            "file."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+            },
+            "required": ["path", "old_text", "new_text"],
+        },
+    },
 ]

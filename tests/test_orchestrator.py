@@ -674,6 +674,92 @@ async def test_merge_plan_does_not_reset_failed_exhausted_task(tmp_path, monkeyp
     assert plan.tasks[0].status == "failed"
 
 
+def test_merge_plan_resets_failed_exhausted_task_when_description_changes(tmp_path):
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [
+        TaskModel(
+            id="t1",
+            description="old description",
+            files=["a.py"],
+            status="failed",
+            attempts=3,
+            result="stale result",
+            error="stale error",
+        )
+    ]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="new description", files=["a.py"])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    task = orch.tasks[0]
+    # Changed re-plan is new work: fresh budget, no stale outcome.
+    assert task.status == "pending"
+    assert plan.tasks[0].status == "pending"
+    assert task.attempts == 0
+    assert task.result is None
+    assert task.error is None
+    assert task.description == "new description"
+    assert task.files == ["a.py"]
+
+
+def test_merge_plan_resets_failed_exhausted_task_when_files_change(tmp_path):
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [
+        TaskModel(
+            id="t1",
+            description="same description",
+            files=["a.py"],
+            status="failed",
+            attempts=3,
+            result="stale result",
+            error="stale error",
+        )
+    ]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="same description", files=["b.py"])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    task = orch.tasks[0]
+    assert task.status == "pending"
+    assert task.attempts == 0
+    assert task.result is None
+    assert task.error is None
+    assert task.files == ["b.py"]
+
+
+def test_merge_plan_keeps_failed_exhausted_task_when_unchanged(tmp_path):
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [
+        TaskModel(
+            id="t1",
+            description="same description",
+            files=["a.py"],
+            status="failed",
+            attempts=3,
+            result="stale result",
+            error="stale error",
+        )
+    ]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="same description", files=["a.py"])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    assert task.attempts == 3
+    assert task.result == "stale result"
+    assert task.error == "stale error"
+
+
 @pytest.mark.asyncio
 async def test_merge_plan_preserves_blocked_status(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from furrow.config import Usage
 from furrow.costs import (
     DEFAULT_PRICING,
@@ -145,6 +147,16 @@ def test_estimate_cost_uses_the_overrides() -> None:
 def test_estimate_cost_unknown_model_is_zero() -> None:
     usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
     assert estimate_cost("totally-unknown-model", usage) == 0.0
+
+
+def test_estimate_cost_unknown_model_logs_at_debug(caplog) -> None:
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    with caplog.at_level(logging.DEBUG, logger="furrow.costs"):
+        assert estimate_cost("totally-unknown-model", usage) == 0.0
+    debug_records = [r for r in caplog.records if r.name == "furrow.costs"]
+    assert debug_records
+    assert all(r.levelno == logging.DEBUG for r in debug_records)
+    assert "totally-unknown-model" in caplog.text
 
 
 def test_estimate_cost_zero_tokens_is_zero() -> None:

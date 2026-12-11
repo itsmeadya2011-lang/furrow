@@ -630,43 +630,57 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=409,
             content={"started": False, "error": "a run is already in progress"},
         )
-    goal = request.goal.strip()
-    if not goal and not request.resume:
-        return JSONResponse(
-            status_code=400,
-            content={"started": False, "error": "goal is required"},
-        )
-    if not goal:
-        state = _state_store().load()
-        goal = state.original_goal if state is not None else ""
-        if not goal:
+    # Claim the run slot before any fallible work. The check and the claim are
+    # synchronous (no await between them), so two concurrent starts cannot both
+    # pass. Every early return after this rolls the claim back unless the run
+    # was handed off to the registry (a real task registered).
+    _CURRENT["running"] = True
+    try:
+        goal = request.goal.strip()
+        if not goal and not request.resume:
             return JSONResponse(
                 status_code=400,
-                content={"started": False, "error": "no goal to resume"},
+                content={"started": False, "error": "goal is required"},
             )
-    bus = EventBus()
-    try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
-    except ValidationError as validation_error:
-        # Defence in depth: the request model already bounds ``max_cycles``,
-        # but an invalid run must never start.
-        return JSONResponse(
-            status_code=400,
-            content={"started": False, "error": _describe_validation_error(validation_error)},
+        if not goal:
+            state = _state_store().load()
+            goal = state.original_goal if state is not None else ""
+            if not goal:
+                return JSONResponse(
+                    status_code=400,
+                    content={"started": False, "error": "no goal to resume"},
+                )
+        bus = EventBus()
+        try:
+            orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        except ValidationError as validation_error:
+            # Defence in depth: the request model already bounds ``max_cycles``,
+            # but an invalid run must never start.
+            return JSONResponse(
+                status_code=400,
+                content={"started": False, "error": _describe_validation_error(validation_error)},
+            )
+        run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
+        _TASKS.add(run_task)
+        run_task.add_done_callback(_on_run_done)
+        _CURRENT.update(
+            {
+                "running": True,
+                "orchestrator": orchestrator,
+                "result": None,
+                "task": run_task,
+                "error": None,
+            }
         )
-    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
-    _TASKS.add(run_task)
-    run_task.add_done_callback(_on_run_done)
-    _CURRENT.update(
-        {
-            "running": True,
-            "orchestrator": orchestrator,
-            "result": None,
-            "task": run_task,
-            "error": None,
-        }
-    )
-    return JSONResponse(status_code=200, content={"started": True, "goal": goal})
+        return JSONResponse(status_code=200, content={"started": True, "goal": goal})
+    finally:
+        # Release the claim unless this run was handed off to the registry
+        # (a real task is registered). Never clears another run's registration.
+        if _CURRENT.get("task") is None and _CURRENT.get("orchestrator") is None:
+            _CURRENT["running"] = False
+            _CURRENT["orchestrator"] = None
+            _CURRENT["task"] = None
+            _CURRENT["error"] = None
 
 
 @app.post("/api/stop")
@@ -717,25 +731,39 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
             return
+        # Claim the run slot before any fallible work. The check and the claim
+        # are synchronous (no await between them), so two connections cannot
+        # both pass. Every early return after this rolls the claim back unless
+        # the run was handed off to the registry (a real task registered).
+        _CURRENT["running"] = True
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
-        except ValidationError as validation_error:
-            # Defence in depth: the run settings are validated, so an invalid
-            # override can never reach the orchestrator.
-            await _send_error(websocket, _describe_validation_error(validation_error))
-            return
-        run_task = asyncio.create_task(_run_orchestrator(orchestrator))
-        _TASKS.add(run_task)
-        run_task.add_done_callback(_on_run_done)
-        _CURRENT.update(
-            {
-                "running": True,
-                "orchestrator": orchestrator,
-                "result": None,
-                "task": run_task,
-                "error": None,
-            }
-        )
+            try:
+                orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            except ValidationError as validation_error:
+                # Defence in depth: the run settings are validated, so an invalid
+                # override can never reach the orchestrator.
+                await _send_error(websocket, _describe_validation_error(validation_error))
+                return
+            run_task = asyncio.create_task(_run_orchestrator(orchestrator))
+            _TASKS.add(run_task)
+            run_task.add_done_callback(_on_run_done)
+            _CURRENT.update(
+                {
+                    "running": True,
+                    "orchestrator": orchestrator,
+                    "result": None,
+                    "task": run_task,
+                    "error": None,
+                }
+            )
+        finally:
+            # Release the claim unless this run was handed off to the registry
+            # (a real task is registered). Never clears another run's registration.
+            if run_task is None and _CURRENT.get("task") is None:
+                _CURRENT["running"] = False
+                _CURRENT["orchestrator"] = None
+                _CURRENT["task"] = None
+                _CURRENT["error"] = None
         while True:
             if run_task.done() and queue.empty():
                 break

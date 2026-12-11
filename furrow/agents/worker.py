@@ -30,6 +30,7 @@ DENIED_COMMANDS = (
 # segment. ``mkfs`` variants (``mkfs.ext4`` and friends) are denied as well.
 DENIED_PROGRAMS = frozenset(
     {
+        ".",
         "dd",
         "eval",
         "fdisk",
@@ -668,16 +669,16 @@ class WorkerAgent:
             response: LLMResponse = await self.client.chat(
                 messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
+            if response.stop_reason in TRUNCATED_STOP_REASONS:
+                return WorkerResult(
+                    summary=response.text.strip() or "Task completed.",
+                    success=False,
+                    files_changed=sorted(self.files_changed),
+                    iterations=iterations,
+                    error=f"worker response truncated (stop_reason={response.stop_reason})",
+                )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
-                if response.stop_reason in TRUNCATED_STOP_REASONS:
-                    return WorkerResult(
-                        summary=summary,
-                        success=False,
-                        files_changed=sorted(self.files_changed),
-                        iterations=iterations,
-                        error=f"worker response truncated (stop_reason={response.stop_reason})",
-                    )
                 return WorkerResult(
                     summary=summary,
                     success=True,
@@ -750,6 +751,19 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            if "old_text" not in args or "new_text" not in args:
+                return "error: missing old_text or new_text"
+            old_text = args["old_text"]
+            new_text = args["new_text"]
+            if not isinstance(old_text, str) or not isinstance(new_text, str):
+                return "error: old_text and new_text must be strings"
+            if old_text == "":
+                return (
+                    "error: old_text must not be empty; "
+                    "use write_file to create or rewrite files"
+                )
+            return await self._edit_file(str(args.get("path", "")), old_text, new_text)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -821,7 +835,7 @@ class WorkerAgent:
         text = "\n".join(rels)
         omitted = total - len(rels)
         if omitted > 0:
-            note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
+            note = f"[... {omitted} of {total} entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
         return text
 
@@ -902,6 +916,33 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, old_text: str, new_text: str) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.is_file():
+            return f"error: file not found: {path}"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        count = content.count(old_text)
+        if count == 0:
+            return f"error: old_text not found in {path}"
+        if count > 1:
+            return (
+                f"error: old_text occurs {count} times in {path}; "
+                "add surrounding context to disambiguate"
+            )
+        new_content = content.replace(old_text, new_text, 1)
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path} ({len(old_text)} -> {len(new_text)} chars)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

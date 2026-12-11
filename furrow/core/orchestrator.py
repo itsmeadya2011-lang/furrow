@@ -353,17 +353,26 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
+                changed = old_desc != pt.description or old_files != pt.files
+                failed_replanned = False
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
+                # A failed task the planner re-plans with a different
+                # description or files is new work, like a changed completed
+                # task: it gets a fresh retry budget even when the old one was
+                # exhausted. Unchanged, it stays failed.
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    if not changed:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
+                    if changed:
+                        pt.status = "pending"
+                        failed_replanned = True
+                    elif old.attempts <= max_retries:
                         pt.status = "pending"
                     else:
                         pt.status = "failed"
@@ -375,6 +384,15 @@ class Orchestrator:
                 old.files = pt.files
                 old.dependencies = pt.dependencies
                 old.status = pt.status
+                if failed_replanned:
+                    # New work: drop the exhausted budget and the stale
+                    # result/error of the old work. Execution overwrites
+                    # result/error when the task runs again (as it does for a
+                    # changed completed task), but a task that does not run
+                    # in this cycle must not keep reporting the old outcome.
+                    old.attempts = 0
+                    old.result = None
+                    old.error = None
                 # A freshly planned task carries result=None and error=None,
                 # so never let that wipe a result or error already recorded by
                 # a previous cycle. Only adopt non-None values from the plan.
@@ -557,7 +575,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

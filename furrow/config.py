@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,8 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
+
+logger = logging.getLogger(__name__)
 
 
 class Provider(str, Enum):
@@ -42,11 +45,13 @@ class TaskModel(BaseModel):
     @classmethod
     def _normalize_status(cls, v: Any) -> str:
         if not isinstance(v, str):
+            logger.warning("Unknown task status %r; treating as 'pending'", v)
             return "pending"
         known = {"pending", "running", "completed", "failed", "blocked", "skipped"}
         s = v.strip().lower()
         if s in known:
             return s
+        logger.warning("Unknown task status %r; treating as 'pending'", v)
         return "pending"
 
 
