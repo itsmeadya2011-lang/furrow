@@ -750,6 +750,12 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            return await self._edit_file(
+                str(args.get("path", "")),
+                str(args.get("old_text", "")),
+                str(args.get("new_text", "")),
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +908,33 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, old_text: str, new_text: str) -> str:
+        if not old_text:
+            return "error: old_text cannot be empty"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        if old_text not in content:
+            return f"error: old_text not found in file (length: {len(content)} chars)"
+        new_content = content.replace(old_text, new_text)
+        if new_content == content:
+            return "error: no changes made (old_text not found or identical to new_text)"
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path} ({len(old_text)} chars replaced)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,87 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replaces_text(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.py").write_text("old content\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("edit.py", "old content", "new content")
+    assert (tmp_path / "edit.py").read_text() == "new content\n"
+    assert out.startswith("edited")
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_old_text_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.py").write_text("content\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("edit.py", "not present", "new")
+    assert out.startswith("error: old_text not found")
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_file_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("missing.py", "old", "new")
+    assert out == "error: file not found"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("../x", "old", "new")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_old_text_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.py").write_text("content\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("edit.py", "", "new")
+    assert out == "error: old_text cannot be empty"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_no_change_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.py").write_text("content\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    # old_text == new_text should error
+    out = await agent._edit_file("edit.py", "content", "content")
+    assert out == "error: no changes made (old_text not found or identical to new_text)"
