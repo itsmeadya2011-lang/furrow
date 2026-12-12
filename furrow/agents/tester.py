@@ -67,7 +67,7 @@ def resolve_test_timeout(settings: Settings) -> float:
     """
     raw = getattr(settings, "test_timeout", None)
     try:
-        timeout = float(raw)  # type: ignore[arg-type]
+        timeout = float(raw)
     except (TypeError, ValueError):
         timeout = DEFAULT_TEST_TIMEOUT
     if timeout <= 0:

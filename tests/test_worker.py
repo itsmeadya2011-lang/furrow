@@ -1382,7 +1382,7 @@ async def test_list_files_no_note_when_under_cap(tmp_path):
 
 @pytest.mark.asyncio
 async def test_read_file_reports_total_size(tmp_path):
-    """A truncated read reports the file's total size, not just the marker."""
+    """A truncated read reports the file's total character count, not just the marker."""
     from furrow.config import TaskModel
 
     big = "a" * 25000

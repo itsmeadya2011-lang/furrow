@@ -333,6 +333,7 @@ class LLMClient:
             except Exception as exc:
                 logger.warning("Failed to close client %s: %s", attr, exc)
             setattr(self, attr, None)
+
     async def _retry(self, call: Callable[[], Awaitable[T]]) -> T:
         """Run ``call`` and retry it while the error looks transient.
 
