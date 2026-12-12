@@ -47,10 +47,23 @@ Options:
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
+- `--plan-only` / `--dry-run` — preview the planner task breakdown without executing tasks or writing state
 
 If `goal` is omitted, Furrow will prompt for it.
 
 The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed).
+
+### `furrow start --plan-only` (dry run)
+
+Preview the planner's task breakdown without executing any work.
+
+```bash
+furrow start "Add JWT auth to the API" --plan-only
+# or
+furrow start "Add JWT auth to the API" --dry-run
+```
+
+Outputs the planner's `Plan` with goal, rationale, and tasks (each with `id`, `description`, `files`, and `depends on`). Exits with status `0` on success, `1` if the planner call fails. Makes planner LLM call(s) but runs no worker/tester and writes no `.furrow/state.json`. Cannot be combined with `--resume`.
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.

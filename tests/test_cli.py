@@ -15,7 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from furrow.cli.main import main
-from furrow.config import RunResult, TaskModel, Usage
+from furrow.config import Plan, RunResult, TaskModel, Usage
 from furrow.core.state import RunState, StateStore
 
 
@@ -671,6 +671,55 @@ class RecordingClient:
         self.closed = True
 
 
+class FakePlannerAgent:
+    """Stand-in for the real planner agent: records its calls, returns a fixed plan or error."""
+
+    stub_plan: ClassVar[Plan | None] = None
+    error: ClassVar[BaseException | None] = None
+    calls: ClassVar[list[dict[str, Any]]] = []
+    instances: ClassVar[list[FakePlannerAgent]] = []
+
+    def __init__(
+        self,
+        client: Any = None,
+        settings: Any = None,
+    ) -> None:
+        FakePlannerAgent.instances.append(self)
+        self.settings = settings
+        self.client = RecordingClient()
+
+    async def plan(self, goal: str, context: str = "") -> Plan:
+        FakePlannerAgent.calls.append({"goal": goal, "context": context})
+        if FakePlannerAgent.error is not None:
+            raise FakePlannerAgent.error
+        if FakePlannerAgent.stub_plan is not None:
+            return FakePlannerAgent.stub_plan
+        # Default plan with 2 tasks
+        return Plan(
+            tasks=[
+                TaskModel(
+                    id="1",
+                    description="do thing",
+                    files=["furrow/cli/main.py"],
+                    dependencies=[],
+                ),
+                TaskModel(id="2", description="test it", files=[], dependencies=["1"]),
+            ],
+            rationale="Test rationale",
+        )
+
+
+@pytest.fixture
+def fake_planner_agent(monkeypatch: pytest.MonkeyPatch) -> type[FakePlannerAgent]:
+    """Replace the planner agent in the CLI with the fake one."""
+    FakePlannerAgent.stub_plan = None
+    FakePlannerAgent.error = None
+    FakePlannerAgent.calls = []
+    FakePlannerAgent.instances = []
+    monkeypatch.setattr("furrow.cli.main.PlannerAgent", FakePlannerAgent)
+    return FakePlannerAgent
+
+
 class ClientReleasingOrchestrator:
     """Fake orchestrator that owns a client recording its own closing."""
 
@@ -763,3 +812,192 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_start_plan_only_prints_plan_and_exits_zero(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """--plan-only prints the plan and exits 0, no orchestrator, no state file."""
+    result = runner.invoke(
+        main, ["start", "build a thing", "--plan-only", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert (
+        "Plan only (dry run) - no tasks will be executed and no state will be written."
+        in result.output
+    )
+    assert "Goal: build a thing" in result.output
+    assert "Rationale: Test rationale" in result.output
+    assert "Tasks (2):" in result.output
+    assert "1  do thing" in result.output
+    assert "files: furrow/cli/main.py" in result.output
+    assert "depends on: (none)" in result.output
+    assert "2  test it" in result.output
+    assert "files: (none)" in result.output
+    assert "depends on: 1" in result.output
+    assert "Run summary" not in result.output
+    # Orchestrator never instantiated
+    assert fake_orchestrator.init_kwargs == {}
+    # Planner called once with goal and empty context
+    assert len(fake_planner_agent.calls) == 1
+    assert fake_planner_agent.calls[0]["goal"] == "build a thing"
+    assert fake_planner_agent.calls[0]["context"] == ""
+    # Settings honoured and client released
+    assert len(fake_planner_agent.instances) == 1
+    assert fake_planner_agent.instances[0].settings is not None
+    assert fake_planner_agent.instances[0].client.closed is True
+    assert not (tmp_path / ".furrow" / "state.json").exists()
+
+
+def test_start_dry_run_alias_same_as_plan_only(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """--dry-run is an alias for --plan-only with identical behaviour."""
+    result = runner.invoke(
+        main, ["start", "build a thing", "--dry-run", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert (
+        "Plan only (dry run) - no tasks will be executed and no state will be written."
+        in result.output
+    )
+    assert "Goal: build a thing" in result.output
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_plan_only_planner_error_exits_one_releases_client(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """Planner RuntimeError -> exit 1, 'Furrow failed: boom', client closed."""
+    fake_planner_agent.error = RuntimeError("boom")
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--plan-only", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1
+    assert "Furrow failed: boom" in result.output
+    assert fake_orchestrator.init_kwargs == {}
+    assert len(fake_planner_agent.instances) == 1
+    assert fake_planner_agent.instances[0].client.closed is True
+    assert not (tmp_path / ".furrow" / "state.json").exists()
+
+
+def test_start_plan_only_with_resume_rejected_before_planner(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """--resume + --plan-only -> exit 1 'cannot be combined', planner unused."""
+    # Write a state file so resume would otherwise work
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--plan-only", "--resume", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1
+    assert "cannot be combined with --resume" in result.output
+    # Planner never instantiated (no calls recorded)
+    assert fake_planner_agent.calls == []
+    assert fake_planner_agent.instances == []
+    assert fake_orchestrator.init_kwargs == {}
+    # Pre-existing state (written above via _write_state) is untouched
+    assert (tmp_path / ".furrow" / "state.json").exists()
+
+
+def test_start_plan_only_empty_tasks_prints_none_exits_zero(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """Empty tasks Plan -> exit 0, 'Tasks (0)' and '(none)', no state."""
+    fake_planner_agent.stub_plan = Plan(tasks=[], rationale="")
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--plan-only", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert "Tasks (0):" in result.output
+    assert "  (none)" in result.output
+    assert (
+        "Plan only (dry run) - no tasks will be executed and no state will be written."
+        in result.output
+    )
+    assert fake_orchestrator.init_kwargs == {}
+    assert not (tmp_path / ".furrow" / "state.json").exists()
+
+
+def test_start_plan_only_prompts_for_goal_when_omitted(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+) -> None:
+    """Omitted goal prompts; blank goal exits 1 'Goal cannot be empty.' planner not called."""
+    # Test with input provided
+    result = runner.invoke(main, ["start", "--plan-only"], input="build a thing\n")
+
+    assert result.exit_code == 0
+    assert "Enter your goal for Furrow" in result.output
+    assert len(fake_planner_agent.calls) == 1
+    assert fake_planner_agent.calls[0]["goal"] == "build a thing"
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_plan_only_blank_goal_exits_one(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+) -> None:
+    """Blank goal exits 1 'Goal cannot be empty.' planner not called."""
+    result = runner.invoke(main, ["start", "   ", "--plan-only"])
+
+    assert result.exit_code == 1
+    assert "Goal cannot be empty." in result.output
+    assert fake_planner_agent.calls == []
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_plan_only_keyboard_interrupt_exits_zero(
+    runner: CliRunner,
+    fake_planner_agent: type[FakePlannerAgent],
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """KeyboardInterrupt -> exit 0 'Furrow stopped by user.' client closed."""
+    fake_planner_agent.error = KeyboardInterrupt()
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--plan-only", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert "Furrow stopped by user." in result.output
+    assert fake_orchestrator.init_kwargs == {}
+    assert len(fake_planner_agent.instances) == 1
+    assert fake_planner_agent.instances[0].client.closed is True
+    assert not (tmp_path / ".furrow" / "state.json").exists()
+
+
+def test_help_lists_plan_only_and_dry_run(runner: CliRunner) -> None:
+    """--help lists --plan-only and --dry-run flags."""
+    result = runner.invoke(main, ["start", "--help"])
+
+    assert result.exit_code == 0
+    assert "--plan-only" in result.output
+    assert "--dry-run" in result.output
+    assert "Preview the planner task breakdown" in result.output

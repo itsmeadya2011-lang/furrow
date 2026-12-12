@@ -16,7 +16,8 @@ from typing import Any
 
 import click
 
-from furrow.config import RunResult, Settings, settings
+from furrow.agents.planner import PlannerAgent
+from furrow.config import Plan, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -24,6 +25,7 @@ from furrow.logging import configure_logging
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
+PLAN_ONLY_HELP = "Preview the planner task breakdown without executing tasks or writing state."
 
 
 def _run_settings(
@@ -133,6 +135,50 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
+async def _plan_and_release(planner: PlannerAgent, goal: str) -> Plan:
+    """Run the planner and release its LLM client afterwards.
+
+    The client is closed in a ``finally`` block, so its HTTP connections are
+    released even when the plan call raises.
+    """
+    try:
+        return await planner.plan(goal, context="")
+    finally:
+        await release_client(getattr(planner, "client", None))
+
+
+def _print_plan(goal: str, plan: Plan) -> None:
+    """Print a human-readable plan for dry-run output."""
+    click.echo("Plan only (dry run) - no tasks will be executed and no state will be written.")
+    click.echo(f"Goal: {goal}")
+    rationale = plan.rationale if plan.rationale else "(none)"
+    click.echo(f"Rationale: {rationale}")
+    click.echo(f"Tasks ({len(plan.tasks)}):")
+    if not plan.tasks:
+        click.echo("  (none)")
+        return
+    for task in plan.tasks:
+        click.echo(f"  {task.id}  {task.description}")
+        files = ", ".join(task.files) if task.files else "(none)"
+        click.echo(f"    files: {files}")
+        deps = ", ".join(task.dependencies) if task.dependencies else "(none)"
+        click.echo(f"    depends on: {deps}")
+
+
+def _execute_plan_only(goal: str, run_settings: Settings) -> None:
+    """Run the planner only and print the plan, without executing tasks or writing state."""
+    planner = PlannerAgent(settings=run_settings)
+    try:
+        plan = asyncio.run(_plan_and_release(planner, goal))
+    except KeyboardInterrupt:
+        click.echo("Furrow stopped by user.")
+        sys.exit(0)
+    except Exception as exc:
+        click.secho(f"Furrow failed: {exc}", fg="red")
+        sys.exit(1)
+    _print_plan(goal, plan)
+
+
 def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
@@ -176,12 +222,14 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option("--plan-only", "--dry-run", "plan_only", is_flag=True, help=PLAN_ONLY_HELP)
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    plan_only: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -189,7 +237,13 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
+    if plan_only and resume:
+        click.secho("--plan-only/--dry-run cannot be combined with --resume.", fg="red")
+        sys.exit(1)
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    if plan_only:
+        _execute_plan_only(goal=goal, run_settings=run_settings)
+        return
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
