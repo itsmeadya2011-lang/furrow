@@ -13,7 +13,10 @@ from furrow.config import Provider, Settings
 from furrow.llm import (
     LLMClient,
     ToolCall,
+    _extract_anthropic_usage,
+    _extract_openai_usage,
     _is_retryable,
+    _usage_count,
     parse_tool_arguments,
     to_anthropic_messages,
     to_anthropic_tools,
@@ -1134,6 +1137,215 @@ async def test_chat_openai_choice_without_finish_reason_yields_none():
 
     assert result.text == "ok"
     assert result.stop_reason is None
+
+
+# Malformed provider usage counts follow costs._token_count semantics
+# (float conversion, clamped at 0, int truncation; True -> 1), except that
+# non-finite/overflow values become 0 so int() can never raise.
+_MALFORMED_USAGE_CASES = [
+    ("abc", 0),
+    ([1], 0),
+    (2.9, 2),
+    (-5, 0),
+    (None, 0),
+    (float("inf"), 0),
+    (float("nan"), 0),
+    ("12", 12),
+    (7, 7),
+    (True, 1),
+    (False, 0),
+]
+
+
+@pytest.mark.parametrize("raw,expected", _MALFORMED_USAGE_CASES)
+def test_usage_count_malformed_values(raw, expected):
+    assert _usage_count(raw) == expected
+
+
+@pytest.mark.parametrize("raw,expected", _MALFORMED_USAGE_CASES)
+def test_extract_anthropic_usage_malformed_values(raw, expected):
+    usage = _FakeAnthropicUsage(input_tokens=raw, output_tokens=raw)
+    response = _FakeAnthropicResponse("hi", usage=usage)
+
+    result = _extract_anthropic_usage(response)
+
+    assert result.input_tokens == expected
+    assert result.output_tokens == expected
+    assert result.calls == 1
+
+
+@pytest.mark.parametrize("raw,expected", _MALFORMED_USAGE_CASES)
+def test_extract_openai_usage_malformed_values(raw, expected):
+    usage = _FakeOpenAIUsage(prompt_tokens=raw, completion_tokens=raw)
+    response = _FakeResponse("hi", usage)
+
+    result = _extract_openai_usage(response)
+
+    assert result.input_tokens == expected
+    assert result.output_tokens == expected
+    assert result.calls == 1
+
+
+async def test_complete_anthropic_malformed_usage_still_returns_text():
+    usage = _FakeAnthropicUsage(input_tokens="abc", output_tokens=2.9)
+    response = _FakeAnthropicResponse("hello there", usage=usage)
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _FakeAnthropicClient(response)
+
+    result = await client.complete("hi")
+
+    assert result == "hello there"
+    assert client.total_usage.input_tokens == 0
+    assert client.total_usage.output_tokens == 2
+    assert client.total_usage.calls == 1
+
+
+async def test_complete_openai_malformed_usage_still_returns_text():
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions.usage = _FakeOpenAIUsage(
+        prompt_tokens="abc", completion_tokens="12"
+    )
+    client = LLMClient(settings=Settings(provider=Provider.OPENAI))
+    client._openai = fake
+
+    result = await client.complete("hi")
+
+    assert result == "ok"
+    assert client.total_usage.input_tokens == 0
+    assert client.total_usage.output_tokens == 12
+    assert client.total_usage.calls == 1
+
+
+def test_parse_tool_arguments_recursion_error_returns_empty(monkeypatch):
+    """Deeply nested JSON raises RecursionError in json.loads; _fail -> {}."""
+
+    def _raise(_text):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("furrow.llm.json.loads", _raise)
+    assert parse_tool_arguments("[[[1]]]") == {}
+
+
+async def test_chat_openai_skips_tool_calls_missing_id_or_name():
+    """Only tool calls with non-empty string id and name are kept."""
+
+    class _Fn:
+        def __init__(self, name="read_file", arguments='{"a": 1}') -> None:
+            self.name = name
+            self.arguments = arguments
+
+    class _FnNoName:
+        arguments = '{"a": 1}'
+
+    class _TC:
+        def __init__(self, tid, fn) -> None:
+            self.id = tid
+            self.function = fn
+
+    class _TCNoId:
+        def __init__(self, fn) -> None:
+            self.function = fn
+
+    class _Message:
+        def __init__(self) -> None:
+            self.content = "ok"
+            self.tool_calls = [
+                _TC("t1", _Fn()),
+                _TCNoId(_Fn()),
+                _TC("", _Fn()),
+                _TC(123, _Fn()),
+                _TC(None, _Fn()),
+                _TC("t2", _Fn(name="")),
+                _TC("t3", _Fn(name=None)),
+                _TC("t4", _Fn(name=123)),
+                _TC("t5", _FnNoName()),
+                _TC("t6", _Fn(name="write_file", arguments='{"path": "y"}')),
+            ]
+
+    class _Choice:
+        def __init__(self) -> None:
+            self.message = _Message()
+            self.finish_reason = "tool_calls"
+
+    class _Resp:
+        def __init__(self) -> None:
+            self.choices = [_Choice()]
+            self.usage = None
+
+    class _Completions:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    client = LLMClient(settings=Settings(provider=Provider.OPENAI))
+    client._openai = _Client()
+
+    result = await client.chat(
+        [{"role": "user", "content": "hi"}],
+        tools=[{"name": "dummy", "description": "", "parameters": {}}],
+    )
+
+    assert result.text == "ok"
+    assert result.tool_calls == [
+        ToolCall(id="t1", name="read_file", arguments={"a": 1}),
+        ToolCall(id="t6", name="write_file", arguments={"path": "y"}),
+    ]
+
+
+async def test_chat_anthropic_without_stop_reason_yields_none():
+    """An Anthropic response lacking ``stop_reason`` yields None, not a raise."""
+
+    class _Resp:
+        usage = None
+
+        def __init__(self) -> None:
+            self.content = [_FakeAnthropicTextBlock("hi")]
+            # no stop_reason attribute
+
+    class _Msgs:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        messages = _Msgs()
+
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _Client()
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert result.text == "hi"
+    assert result.stop_reason is None
+
+
+async def test_chat_anthropic_without_content_attribute_yields_empty():
+    """An Anthropic response lacking ``content`` is treated as empty."""
+
+    class _Resp:
+        usage = None
+        stop_reason = "end_turn"
+        # no content attribute
+
+    class _Msgs:
+        async def create(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        messages = _Msgs()
+
+    client = LLMClient(settings=Settings(provider=Provider.ANTHROPIC))
+    client._anthropic = _Client()
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert result.text == ""
+    assert result.tool_calls == []
+    assert result.stop_reason == "end_turn"
 
 
 def test_list_files_skips_generated_directories(tmp_path):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -102,13 +103,31 @@ def _is_retryable(exc: BaseException) -> bool:
     return status_code in RETRYABLE_STATUS_CODES
 
 
+def _usage_count(value: Any) -> int:
+    """Coerce a provider token count to a non-negative ``int`` (0 on failure).
+
+    Mirrors :func:`furrow.costs._token_count`: ``float()`` conversion (so
+    ``True`` becomes 1, as in costs), with type/value/overflow errors and
+    non-finite values yielding 0, values clamped at 0, and ``int()``
+    truncating any fractional part (so ``2.9`` becomes 2). A malformed count
+    must never fail an otherwise usable response.
+    """
+    try:
+        count = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(count) or count <= 0:
+        return 0
+    return int(count)
+
+
 def _extract_anthropic_usage(response: Any) -> Usage:
     """Pull token usage out of an Anthropic messages response (graceful if absent)."""
     usage = getattr(response, "usage", None)
     if usage is None:
         return Usage(calls=1)
-    input_tokens = getattr(usage, "input_tokens", 0) or 0
-    output_tokens = getattr(usage, "output_tokens", 0) or 0
+    input_tokens = _usage_count(getattr(usage, "input_tokens", 0))
+    output_tokens = _usage_count(getattr(usage, "output_tokens", 0))
     return Usage(input_tokens=input_tokens, output_tokens=output_tokens, calls=1)
 
 
@@ -117,8 +136,8 @@ def _extract_openai_usage(response: Any) -> Usage:
     usage = getattr(response, "usage", None)
     if usage is None:
         return Usage(calls=1)
-    prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
-    completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+    prompt_tokens = _usage_count(getattr(usage, "prompt_tokens", 0))
+    completion_tokens = _usage_count(getattr(usage, "completion_tokens", 0))
     return Usage(input_tokens=prompt_tokens, output_tokens=completion_tokens, calls=1)
 
 
@@ -246,7 +265,7 @@ def parse_tool_arguments(raw: Any) -> dict:
     if isinstance(raw, str):
         try:
             parsed = json.loads(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
@@ -395,7 +414,7 @@ class LLMClient:
             messages=[{"role": "user", "content": prompt}],
         )
         text = ""
-        for block in response.content or []:
+        for block in getattr(response, "content", None) or []:
             btype = getattr(block, "type", None)
             if btype == "text":
                 t = getattr(block, "text", "")
@@ -464,7 +483,7 @@ class LLMClient:
         response = await self.anthropic.messages.create(**kwargs)
         text = ""
         tool_calls: list[ToolCall] = []
-        for block in response.content or []:
+        for block in getattr(response, "content", None) or []:
             btype = getattr(block, "type", None)
             if btype == "text":
                 t = getattr(block, "text", "")
@@ -494,7 +513,7 @@ class LLMClient:
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
-            stop_reason=response.stop_reason,
+            stop_reason=getattr(response, "stop_reason", None),
             raw=response,
             usage=usage,
         )
@@ -534,14 +553,20 @@ class LLMClient:
         else:
             text = str(_content)
         tool_calls: list[ToolCall] = []
-        for tc in message.tool_calls or []:
+        for tc in getattr(message, "tool_calls", None) or []:
             fn = getattr(tc, "function", None)
             if fn is None:
                 continue
+            tid = getattr(tc, "id", None)
+            name = getattr(fn, "name", None)
+            if not (isinstance(tid, str) and tid):
+                continue
+            if not (isinstance(name, str) and name):
+                continue
             tool_calls.append(
                 ToolCall(
-                    id=getattr(tc, "id", None) or "",
-                    name=getattr(fn, "name", "") or "",
+                    id=tid,
+                    name=name,
                     arguments=parse_tool_arguments(getattr(fn, "arguments", None)),
                 )
             )
