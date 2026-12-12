@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,11 +95,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .progress-bar {
+    height: 6px; background: #2b3240; border-radius: 3px; margin: .5rem 0;
+    overflow: hidden;
+  }
+  .progress-bar .fill {
+    height: 100%; background: linear-gradient(90deg, #4c8dff, #57d38c);
+    transition: width 0.3s ease;
+  }
+  .cost-breakdown {
+    display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .5rem;
+    font-size: .85rem; color: #8a93a5;
+  }
+  .cost-item { display: flex; flex-direction: column; gap: .1rem; }
+  .cost-item b { color: #d7dae0; font-size: .8rem; }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
-    background: #171b23;
+    background: #171b23; transition: border-color 0.2s;
   }
+  .panel:hover { border-color: #4c8dff; }
+  .panel.completed { border-left: 3px solid #57d38c; }
+  .panel.failed { border-left: 3px solid #e0685f; }
+  .panel.running { border-left: 3px solid #4c8dff; }
+  .panel.blocked { border-left: 3px solid #f0b367; }
+  .panel.pending { border-left: 3px solid #8a93a5; }
   .panel-head {
     display: flex; gap: .5rem; align-items: baseline; margin-bottom: .3rem;
   }
@@ -114,6 +135,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-meta {
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
+  }
+  .panel-files {
+    display: flex; gap: .4rem; flex-wrap: wrap; margin: .3rem 0;
+    font-size: .8rem;
+  }
+  .panel-file {
+    background: #2b3240; padding: .1rem .4rem; border-radius: 3px;
+    color: #4c8dff; font-family: inherit;
+  }
+  .panel-deps {
+    display: flex; gap: .4rem; flex-wrap: wrap; margin: .3rem 0;
+    font-size: .8rem; color: #f0b367;
   }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
@@ -132,6 +165,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .log-toolbar {
+    display: flex; gap: .5rem; margin-bottom: .5rem; flex-wrap: wrap;
+  }
+  .log-toolbar button {
+    padding: .35rem .7rem; font-size: .8rem;
+  }
+  .log-toolbar select {
+    padding: .35rem .5rem; background: #171b23; color: inherit;
+    border: 1px solid #2b3240; border-radius: 4px; font: inherit;
+  }
+  .event-cycle { color: #4c8dff; }
+  .event-plan { color: #f0b367; }
+  .event-task { color: #57d38c; }
+  .event-test { color: #4c8dff; }
+  .event-error { color: #e0685f; }
+  .event-log { color: #8a93a5; }
+  .event-done { color: #57d38c; font-weight: 700; }
+  .event-state { color: #8a93a5; }
+  .hidden { display: none !important; }
+  .sidebar {
+    display: none; /* for future use */
+  }
+  @media (min-width: 900px) {
+    .sidebar { display: block; }
+  }
 </style>
 </head>
 <body>
@@ -140,8 +198,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
-  <button id="stop">Stop</button>
-  <button id="clearlog">Clear</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="clearlog">Clear Log</button>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -151,6 +209,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
+  <div class="progress-bar" id="progress-bar"><div class="fill" style="width: 0%"></div></div>
+  <div class="cost-breakdown" id="cost-breakdown"></div>
+</div>
+<div class="log-toolbar">
+  <button id="filter-all" class="active">All</button>
+  <button id="filter-cycle">Cycles</button>
+  <button id="filter-plan">Plans</button>
+  <button id="filter-task">Tasks</button>
+  <button id="filter-test">Tests</button>
+  <button id="filter-error">Errors</button>
+  <button id="filter-log">Logs</button>
+  <select id="log-level">
+    <option value="">All Levels</option>
+    <option value="info">Info</option>
+    <option value="warning">Warning</option>
+    <option value="error">Error</option>
+  </select>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
@@ -163,6 +238,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const progressBarEl = document.getElementById('progress-bar');
+  const progressFillEl = progressBarEl.querySelector('.fill');
+  const costBreakdownEl = document.getElementById('cost-breakdown');
+  const stopBtn = document.getElementById('stop');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -170,26 +249,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let reconnectTimer = null;
   let statusTimer = null;
   let clientStarted = false;
+  let currentCycle = 0;
+  let maxCycles = 0;
+  let eventFilter = 'all';
+  let logLevelFilter = '';
+  let eventHistory = [];
 
-  function append(line) {
-    logEl.textContent += line + '\n';
+  function append(line, type) {
+    const entry = { line, type, time: Date.now() };
+    eventHistory.push(entry);
+    if (eventHistory.length > 1000) eventHistory.shift();
+    if (shouldShowEvent(entry)) {
+      renderLogEntry(entry);
+    }
+  }
+
+  function shouldShowEvent(entry) {
+    if (eventFilter !== 'all' && entry.type !== eventFilter) return false;
+    if (logLevelFilter && entry.type === 'log') return false; // level filtering simplified
+    return true;
+  }
+
+  function renderLogEntry(entry) {
+    const span = document.createElement('span');
+    span.className = 'event-' + entry.type;
+    span.textContent = entry.line;
+    logEl.appendChild(span);
+    logEl.appendChild(document.createTextNode('\n'));
     logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function rerenderLog() {
+    logEl.textContent = '';
+    eventHistory.forEach(entry => {
+      if (shouldShowEvent(entry)) renderLogEntry(entry);
+    });
   }
 
   function text(value) {
     return value === undefined || value === null ? '' : String(value);
   }
 
-  // The task status is planned by the LLM, so it is untrusted input: it is
-  // mapped to a known token before it is used to build a class name.
   const SAFE_STATUSES = {
-    pending: 'pending',
-    running: 'running',
-    completed: 'completed',
-    failed: 'failed',
-    blocked: 'blocked',
-    skipped: 'skipped',
-    unknown: 'unknown'
+    pending: 'pending', running: 'running', completed: 'completed',
+    failed: 'failed', blocked: 'blocked', skipped: 'skipped', unknown: 'unknown'
   };
 
   function statusClass(status) {
@@ -202,21 +305,55 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function renderStatus(status, result, running) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
-    cycleEl.textContent =
-      text(status && status.cycles !== undefined ? status.cycles : '\u2014');
+    cycleEl.textContent = text(status && status.cycles !== undefined ? status.cycles : '\u2014');
     stateEl.textContent = running ? 'running' : 'stopped';
-    const reason =
-      text(status && status.stopped_reason) ||
-      text(result && result.stopped_reason) || '';
+    stopBtn.disabled = !running;
+    const reason = text(status && status.stopped_reason) || text(result && result.stopped_reason) || '';
     stoppedReasonEl.textContent = reason;
     stoppedReasonEl.style.display = reason ? '' : 'none';
     const usage = (status && status.usage) || (result && result.usage) || {};
     const calls = Number(usage.calls) || 0;
-    const total = (Number(usage.input_tokens) || 0) +
-      (Number(usage.output_tokens) || 0);
+    const total = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
     const cost = Number(usage.cost_usd) || 0;
-    usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
-      (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    usageEl.textContent = calls + ' calls, ' + total + ' tokens' + (cost > 0 ? ', $' + cost.toFixed(6) : '');
+
+    // Progress bar
+    if (status && status.cycles !== undefined) {
+      currentCycle = status.cycles;
+    }
+    if (status && status.max_cycles !== undefined && status.max_cycles > 0) {
+      maxCycles = status.max_cycles;
+    }
+    const progress = maxCycles > 0 ? Math.min(100, (currentCycle / maxCycles) * 100) : 0;
+    progressFillEl.style.width = progress + '%';
+    progressBarEl.style.display = running || progress > 0 ? 'block' : 'none';
+
+    // Cost breakdown - using DOM manipulation instead of direct HTML assignment
+    while (costBreakdownEl.firstChild) {
+      costBreakdownEl.removeChild(costBreakdownEl.firstChild);
+    }
+    if (usage && usage.calls > 0) {
+      const planner = usage.planner_usage || {};
+      const worker = usage.worker_usage || {};
+      const tester = usage.tester_usage || {};
+
+      function makeCostItem(label, data) {
+        const div = document.createElement('div');
+        div.className = 'cost-item';
+        const b = document.createElement('b');
+        b.textContent = label;
+        div.appendChild(b);
+        const span = document.createElement('span');
+        span.textContent = (data.calls || 0) + ' calls, ' + (data.total_tokens || 0) + ' tokens, $' + ((data.cost_usd || 0).toFixed(6));
+        div.appendChild(span);
+        return div;
+      }
+
+      costBreakdownEl.appendChild(makeCostItem('Planner', planner));
+      costBreakdownEl.appendChild(makeCostItem('Worker', worker));
+      costBreakdownEl.appendChild(makeCostItem('Tester', tester));
+      costBreakdownEl.appendChild(makeCostItem('Total', { calls: 0, total_tokens: 0, cost_usd: cost }));
+    }
   }
 
   function renderTasks(tasks) {
@@ -235,7 +372,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const status = text(task.status) || 'pending';
 
       const panel = document.createElement('div');
-      panel.className = 'panel';
+      panel.className = 'panel ' + statusClass(status);
       panel.id = 'task-' + text(task.id);
 
       const head = document.createElement('div');
@@ -258,10 +395,36 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      if (task.files_changed && task.files_changed.length) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + task.files_changed.length;
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      // Files changed
+      if (task.files_changed && task.files_changed.length) {
+        const filesDiv = document.createElement('div');
+        filesDiv.className = 'panel-files';
+        task.files_changed.forEach(f => {
+          const el = document.createElement('span');
+          el.className = 'panel-file';
+          el.textContent = f;
+          filesDiv.appendChild(el);
+        });
+        panel.appendChild(filesDiv);
+      }
+
+      // Dependencies
+      if (task.dependencies && task.dependencies.length) {
+        const depsDiv = document.createElement('div');
+        depsDiv.className = 'panel-deps';
+        depsDiv.textContent = 'depends on: ' + task.dependencies.join(', ');
+        panel.appendChild(depsDiv);
+      }
 
       const result = text(task.result);
       const error = text(task.error);
@@ -288,7 +451,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const body = await res.json();
       if (body.state && body.state.tasks) { renderTasks(body.state.tasks); }
     } catch (err) {
-      append('! could not load state');
+      append('! could not load state', 'log');
     }
   }
 
@@ -304,12 +467,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (body.result) {
         const summary = text(body.result.summary);
         if (summary && summary !== lastSummary) {
-          append('-- ' + summary);
+          append('-- ' + summary, 'done');
           lastSummary = summary;
         }
       }
     } catch (err) {
-      append('! could not load status');
+      append('! could not load status', 'log');
     }
   }
 
@@ -318,13 +481,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (socket) { socket.close(); }
     lastPayload = payload;
     clientStarted = true;
+    eventHistory = [];
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     socket = new WebSocket(scheme + '://' + location.host + '/ws');
     socket.onopen = function () {
-      append('> connected');
+      append('> connected', 'log');
       reconnectAttempts = 0;
-      // A new run starts: forget the previous summary so this run always
-      // contributes its own summary line to the log.
       lastSummary = null;
       socket.send(JSON.stringify(payload));
     };
@@ -346,44 +508,52 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const time = eventTime(msg);
       let line = '';
       let color = '#8a93a5';
+      let logType = 'log';
       if (type === 'cycle_started') {
         line = 'cycle ' + text(data.cycle) + ' started';
+        logType = 'cycle';
       } else if (type === 'cycle_finished') {
         line = 'cycle ' + text(data.cycle) + ' finished';
+        logType = 'cycle';
       } else if (type === 'plan_created') {
         line = 'plan: ' + truncate(data.rationale, 200) + ' (' + text(data.tasks) + ' tasks)';
+        logType = 'plan';
       } else if (type === 'task_started') {
         line = 'task ' + text(data.task) + ' started';
+        logType = 'task';
       } else if (type === 'task_finished') {
         const ok = data.success === true;
-        line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') +
-          truncate(data.summary, 200);
+        line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') + truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+        logType = 'task';
       } else if (type === 'test_started') {
         line = 'running tests...';
+        logType = 'test';
       } else if (type === 'test_finished') {
         const ok = data.passed === true;
         line = (ok ? 'tests passed: ' : 'tests failed: ') + truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+        logType = 'test';
       } else if (type === 'state_saved') {
         line = 'state saved';
+        logType = 'log';
       } else if (type === 'log') {
         line = text(msg.message);
+        logType = 'log';
       } else if (type === 'error') {
         line = 'ERROR: ' + text(msg.message);
         color = '#e0685f';
+        logType = 'error';
       } else if (type === 'done') {
         line = 'finished: ' + text(msg.message);
         color = '#57d38c';
+        logType = 'done';
       } else {
         try { line = JSON.stringify(msg); } catch (e) { line = String(msg); }
+        logType = 'log';
       }
-      const span = document.createElement('span');
-      span.style.color = color;
-      span.textContent = time + ' ' + line;
-      logEl.appendChild(span);
-      logEl.appendChild(document.createTextNode('\n'));
-      logEl.scrollTop = logEl.scrollHeight;
+      const finalLine = time + ' ' + line;
+      append(finalLine, logType);
       return line;
     }
 
@@ -392,7 +562,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       try {
         msg = JSON.parse(ev.data);
       } catch (err) {
-        append(ev.data);
+        append(ev.data, 'log');
         return;
       }
       renderEvent(msg);
@@ -405,21 +575,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
     };
     socket.onclose = function () {
-      append('-- closed');
+      append('-- closed', 'log');
       socket = null;
       if (clientStarted) {
-        // Unexpected close (not Stop and not a normal "done"): auto-reconnect
-        // with backoff so an in-progress run keeps streaming.
         if (reconnectAttempts < 6) {
           reconnectAttempts += 1;
           const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 10000);
-          append('-- reconnecting (attempt ' + reconnectAttempts + ')');
+          append('-- reconnecting (attempt ' + reconnectAttempts + ')', 'log');
           reconnectTimer = setTimeout(function () {
             reconnectTimer = null;
             if (lastPayload) { connect(lastPayload); }
           }, delay);
         } else {
-          append('-- reconnect attempts exhausted');
+          append('-- reconnect attempts exhausted', 'log');
           loadStatus();
         }
       } else {
@@ -427,7 +595,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
     };
     socket.onerror = function () {
-      append('!! websocket error');
+      append('!! websocket error', 'error');
     };
   }
 
@@ -443,7 +611,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
   };
   document.getElementById('clearlog').onclick = function () {
     logEl.textContent = '';
+    eventHistory = [];
   };
+
+  // Filter buttons
+  document.querySelectorAll('.log-toolbar button[id^="filter-"]').forEach(btn => {
+    btn.onclick = function () {
+      document.querySelectorAll('.log-toolbar button[id^="filter-"]').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      eventFilter = this.id.replace('filter-', '');
+      rerenderLog();
+    };
+  });
+
+  document.getElementById('log-level').onchange = function () {
+    logLevelFilter = this.value;
+    rerenderLog();
+  };
+
+  // Keyboard shortcuts
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.key === ' ') { e.preventDefault(); document.getElementById('start').click(); }
+    if (e.key === 'r') { e.preventDefault(); document.getElementById('resume').click(); }
+    if (e.key === 's') { e.preventDefault(); document.getElementById('stop').click(); }
+    if (e.key === 'c') { e.preventDefault(); document.getElementById('clearlog').click(); }
+    if (e.key === 'l') { e.preventDefault(); goalEl.focus(); }
+  });
 
   loadState();
   loadStatus();

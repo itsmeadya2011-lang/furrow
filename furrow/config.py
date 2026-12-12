@@ -104,6 +104,9 @@ class RunResult(BaseModel):
     stopped_reason: str = ""
     skipped: bool = False
     usage: Usage = Field(default_factory=Usage)
+    planner_usage: Usage = Field(default_factory=Usage)
+    worker_usage: Usage = Field(default_factory=Usage)
+    tester_usage: Usage = Field(default_factory=Usage)
     files_changed: list[str] = Field(default_factory=list)
 
 
@@ -132,6 +135,8 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    auto_commit: bool = Field(default=False, description="Auto-commit changes on successful test runs")
+    auto_commit_message: str = Field(default="furrow: cycle {cycle} - {summary}", description="Commit message template")
 
     @field_validator("test_command", mode="before")
     @classmethod

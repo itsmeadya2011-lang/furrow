@@ -49,6 +49,9 @@ class HistoryEntry(BaseModel):
     test_summary: str = ""
     timestamp: str = Field(default_factory=utcnow)
     usage: Usage = Field(default_factory=Usage)
+    planner_usage: Usage = Field(default_factory=Usage)
+    worker_usage: Usage = Field(default_factory=Usage)
+    tester_usage: Usage = Field(default_factory=Usage)
 
 
 class RunState(BaseModel):

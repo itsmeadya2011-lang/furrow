@@ -108,6 +108,66 @@ class Orchestrator:
         self._usage_seen = cumulative
         return cycle_usage
 
+    async def _auto_commit(self, test_summary: str) -> None:
+        """Auto-commit changes when tests pass, if enabled in settings."""
+        import asyncio
+        import os
+        from pathlib import Path
+
+        workspace = self.settings.workspace
+        if not (workspace / ".git").exists():
+            self._say("[yellow]Auto-commit skipped: not a git repository[/yellow]")
+            return
+
+        # Check if there are any changes to commit
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git", "status", "--porcelain",
+                cwd=str(workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await proc.communicate()
+            if not stdout.strip():
+                self._say("[yellow]Auto-commit skipped: no changes to commit[/yellow]")
+                return
+        except Exception as exc:
+            self._say(f"[yellow]Auto-commit skipped: {exc}[/yellow]")
+            return
+
+        # Build commit message
+        msg_template = self.settings.auto_commit_message or "furrow: cycle {cycle} - {summary}"
+        commit_msg = msg_template.format(
+            cycle=self.cycles,
+            summary=test_summary[:100],
+            goal=self.original_goal[:50],
+        )
+
+        try:
+            # Stage all changes
+            proc = await asyncio.create_subprocess_exec(
+                "git", "add", "-A",
+                cwd=str(workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.communicate()
+
+            # Commit
+            proc = await asyncio.create_subprocess_exec(
+                "git", "commit", "-m", commit_msg,
+                cwd=str(workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
+            if proc.returncode == 0:
+                self._say(f"[green]Auto-committed: {commit_msg}[/green]")
+            else:
+                self._say(f"[yellow]Auto-commit failed: {stderr.decode().strip()}[/yellow]")
+        except Exception as exc:
+            self._say(f"[yellow]Auto-commit error: {exc}[/yellow]")
+
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
         return {
@@ -233,6 +293,8 @@ class Orchestrator:
             summary = self._escape(self._one_line(test_result.summary))
             if test_result.passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
+                if self.settings.auto_commit:
+                    await self._auto_commit(summary)
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
             self._last_test_passed = test_result.passed
@@ -255,6 +317,8 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            # Get per-agent usage from the client
+            agent_usage = self.client.usage_by_agent() if hasattr(self.client, 'usage_by_agent') else {}
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -264,6 +328,9 @@ class Orchestrator:
                 tests_passed=test_result.passed, test_summary=test_result.summary,
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
+                planner_usage=agent_usage.get("planner", Usage()),
+                worker_usage=agent_usage.get("worker", Usage()),
+                tester_usage=agent_usage.get("tester", Usage()),
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
@@ -325,6 +392,8 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
+        # Get per-agent usage from the client
+        agent_usage = self.client.usage_by_agent() if hasattr(self.client, 'usage_by_agent') else {}
         return RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
@@ -336,6 +405,9 @@ class Orchestrator:
             stopped_reason=self._stopped_reason,
             skipped=bool(self._tests_skipped),
             usage=self._usage,
+            planner_usage=agent_usage.get("planner", Usage()),
+            worker_usage=agent_usage.get("worker", Usage()),
+            tester_usage=agent_usage.get("tester", Usage()),
             files_changed=files_changed,
         )
 

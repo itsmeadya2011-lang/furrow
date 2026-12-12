@@ -278,6 +278,7 @@ class LLMClient:
         self._openai: AsyncOpenAI | None = None
         self._ollama: AsyncOpenAI | None = None
         self.total_usage: Usage = Usage()
+        self._usage_by_agent: dict[str, Usage] = {}
 
     @property
     def anthropic(self) -> AsyncAnthropic:
@@ -333,6 +334,11 @@ class LLMClient:
             except Exception as exc:
                 logger.warning("Failed to close client %s: %s", attr, exc)
             setattr(self, attr, None)
+
+    def usage_by_agent(self) -> dict[str, Usage]:
+        """Return usage broken down by agent."""
+        return {agent: usage.model_copy() for agent, usage in self._usage_by_agent.items()}
+
     async def _retry(self, call: Callable[[], Awaitable[T]]) -> T:
         """Run ``call`` and retry it while the error looks transient.
 
@@ -364,17 +370,17 @@ class LLMClient:
             raise last_exc
         raise RuntimeError("LLM retry loop exited unexpectedly")
 
-    async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
+    async def complete(self, prompt: str, system: str = "", model: str | None = None, agent: str | None = None) -> str:
         model = model or self.settings.model
         provider = self.settings.provider
 
         async def call() -> str:
             if provider == Provider.ANTHROPIC:
-                response = await self._complete_anthropic(prompt, system, model)
+                response = await self._complete_anthropic(prompt, system, model, agent)
             elif provider == Provider.OPENAI:
-                response = await self._complete_openai(self.openai, prompt, system, model)
+                response = await self._complete_openai(self.openai, prompt, system, model, agent)
             elif provider == Provider.OLLAMA:
-                response = await self._complete_openai(self.ollama, prompt, system, model)
+                response = await self._complete_openai(self.ollama, prompt, system, model, agent)
             else:
                 raise ValueError(f"Unsupported provider: {provider}")
             return response.text
@@ -387,26 +393,27 @@ class LLMClient:
         tools: list[dict] | None = None,
         system: str = "",
         model: str | None = None,
+        agent: str | None = None,
     ) -> LLMResponse:
         model = model or self.settings.model
         provider = self.settings.provider
 
         async def call() -> LLMResponse:
             if provider == Provider.ANTHROPIC:
-                return await self._chat_anthropic(messages, tools, system, model)
+                return await self._chat_anthropic(messages, tools, system, model, agent)
             elif provider == Provider.OPENAI:
                 return await self._chat_openai_compatible(
-                    self.openai, messages, tools, system, model
+                    self.openai, messages, tools, system, model, agent
                 )
             elif provider == Provider.OLLAMA:
                 return await self._chat_openai_compatible(
-                    self.ollama, messages, tools, system, model
+                    self.ollama, messages, tools, system, model, agent
                 )
             raise ValueError(f"Unsupported provider: {provider}")
 
         return await self._retry(call)
 
-    async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
+    async def _complete_anthropic(self, prompt: str, system: str, model: str, agent: str | None = None) -> LLMResponse:
         response = await self.anthropic.messages.create(
             model=model,
             max_tokens=self.settings.max_tokens,
@@ -428,10 +435,12 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        if agent:
+            self._usage_by_agent.setdefault(agent, Usage()).add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _complete_openai(
-        self, client: AsyncOpenAI, prompt: str, system: str, model: str
+        self, client: AsyncOpenAI, prompt: str, system: str, model: str, agent: str | None = None
     ) -> LLMResponse:
         response = await client.chat.completions.create(
             model=model,
@@ -461,6 +470,8 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        if agent:
+            self._usage_by_agent.setdefault(agent, Usage()).add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _chat_anthropic(
@@ -469,6 +480,7 @@ class LLMClient:
         tools: list[dict] | None,
         system: str,
         model: str,
+        agent: str | None = None,
     ) -> LLMResponse:
         request_tools = to_anthropic_tools(tools or [])
         request_messages = to_anthropic_messages(messages)
@@ -510,6 +522,8 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        if agent:
+            self._usage_by_agent.setdefault(agent, Usage()).add(usage)
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -525,6 +539,7 @@ class LLMClient:
         tools: list[dict] | None,
         system: str,
         model: str,
+        agent: str | None = None,
     ) -> LLMResponse:
         request_messages = to_openai_messages(messages)
         if system:
@@ -576,6 +591,8 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        if agent:
+            self._usage_by_agent.setdefault(agent, Usage()).add(usage)
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,

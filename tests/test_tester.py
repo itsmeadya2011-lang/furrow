@@ -13,10 +13,12 @@ class FakeLLMClient:
         self.raises = raises
         self.prompts = []
         self.models = []
+        self.agents = []
 
-    async def complete(self, prompt, system="", model=None):
+    async def complete(self, prompt, system="", model=None, agent=None):
         self.prompts.append(prompt)
         self.models.append(model)
+        self.agents.append(agent)
         if self.raises:
             raise self.raises
         return self.response
