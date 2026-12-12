@@ -81,10 +81,12 @@ class RecordingConsole:
         return "".join(str(part) for part in render(str(text)))
 
 
-def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries=1):
+def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries=1,
+                  no_progress_limit=2):
     return Settings(_env_file=None, workspace=tmp_path, max_cycles=max_cycles,
                     max_parallel_tasks=max_parallel_tasks,
-                    max_task_retries=max_task_retries)
+                    max_task_retries=max_task_retries,
+                    no_progress_limit=no_progress_limit)
 
 
 @pytest.mark.asyncio
@@ -233,6 +235,23 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
     orch.tester = FakeTester(passed=False)
     result = await orch.run()
     assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
+async def test_no_progress_limit_honoured(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    # limit=1 trips earlier than default (limit=2)
+    for limit, expected_cycles in ((1, 2), (3, 4)):
+        settings = make_settings(tmp_path / str(limit), max_cycles=10,
+                                no_progress_limit=limit)
+        store = StateStore(tmp_path / str(limit) / "state.json")
+        (tmp_path / str(limit)).mkdir(parents=True, exist_ok=True)
+        orch = Orchestrator(goal="g", settings=settings, state_store=store)
+        orch.planner = FakePlanner()
+        orch.tester = FakeTester(passed=False)
+        result = await orch.run()
+        assert result.stopped_reason == "no progress", limit
+        assert result.cycles == expected_cycles, (limit, result.cycles)
 
 
 @pytest.mark.asyncio

@@ -274,7 +274,7 @@ class Orchestrator:
             guard_tripped = False
             if no_signal and sig == self._prev_sig:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                if self._no_progress >= self.settings.no_progress_limit:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
@@ -557,7 +557,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

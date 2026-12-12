@@ -114,6 +114,11 @@ def test_settings_provider_default():
     assert s.provider == Provider.ANTHROPIC
 
 
+def test_settings_no_progress_limit_default():
+    s = Settings()
+    assert s.no_progress_limit == 2
+
+
 def test_run_result_new_defaults():
     r = RunResult()
     assert r.tasks_blocked == 0
@@ -185,6 +190,10 @@ def test_numeric_settings_reject_invalid_values():
         Settings(max_retries=-1)
     with pytest.raises(ValidationError):
         Settings(max_task_retries=-1)
+    with pytest.raises(ValidationError):
+        Settings(no_progress_limit=0)
+    with pytest.raises(ValidationError):
+        Settings(no_progress_limit=-1)
 
 
 def test_numeric_settings_allow_valid_bounds():
@@ -193,6 +202,7 @@ def test_numeric_settings_allow_valid_bounds():
         max_cycles=0,
         max_retries=0,
         max_task_retries=0,
+        no_progress_limit=1,
         max_worker_iterations=1,
         max_tokens=1,
         request_timeout=0.001,
@@ -202,6 +212,7 @@ def test_numeric_settings_allow_valid_bounds():
     assert s.max_cycles == 0
     assert s.max_retries == 0
     assert s.max_task_retries == 0
+    assert s.no_progress_limit == 1
 
 
 def test_usage_cost_usd_defaults_to_zero():
