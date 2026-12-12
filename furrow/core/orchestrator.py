@@ -175,6 +175,20 @@ class Orchestrator:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
+            # Check cost budget before starting a new cycle
+            if self.settings.max_cost_usd > 0 and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"cost budget exceeded (${self._usage.cost_usd:.4f} >= ${self.settings.max_cost_usd:.4f})"
+                self.event_bus.emit(Event(type=EventType.ERROR,
+                                          message=f"Cost budget exceeded: ${self._usage.cost_usd:.4f} >= ${self.settings.max_cost_usd:.4f}"))
+                break
+            # Emit warning if cost threshold crossed
+            if (self.settings.cost_warning_threshold_usd > 0 and
+                self._usage.cost_usd >= self.settings.cost_warning_threshold_usd and
+                not getattr(self, "_cost_warning_emitted", False)):
+                self._cost_warning_emitted = True
+                self.event_bus.emit(Event(type=EventType.LOG,
+                                          message=f"Cost warning: ${self._usage.cost_usd:.4f} exceeds threshold ${self.settings.cost_warning_threshold_usd:.4f}"))
+
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
@@ -408,6 +422,9 @@ class Orchestrator:
         waves = self._plan_waves(plan.tasks)
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
+        # Exponential backoff: base delay in seconds, capped at max_retry_delay
+        base_retry_delay = 1.0
+        max_retry_delay = 30.0
         workers: dict[str, WorkerAgent] = {}
 
         def worker_for(task: TaskModel) -> WorkerAgent:
@@ -580,7 +597,11 @@ class Orchestrator:
                     )
 
         async def run_retries(tasks: list[TaskModel]) -> None:
-            """Re-run tasks that failed while retries remain, until the budget is spent."""
+            """Re-run tasks that failed while retries remain, until the budget is spent.
+
+            Uses exponential backoff between retry attempts to avoid hammering
+            the LLM or external services when transient failures occur.
+            """
             retry_queue = [t for t in tasks
                            if t.status == "pending" and t.attempts <= max_retries]
             while retry_queue:
@@ -589,6 +610,11 @@ class Orchestrator:
                 await run_tasks(batch)
                 for t in batch:
                     if t.status == "pending" and t.attempts <= max_retries:
+                        # Exponential backoff: delay increases with attempt number
+                        delay = min(base_retry_delay * (2 ** (t.attempts - 1)), max_retry_delay)
+                        self.event_bus.emit(Event(type=EventType.LOG,
+                                                 message=f"task {t.id} retrying after {delay:.1f}s (attempt {t.attempts} of {max_retries + 1})"))
+                        await asyncio.sleep(delay)
                         retry_queue.append(t)
 
         # Outcomes of THIS execution only. A task that fails or is blocked here

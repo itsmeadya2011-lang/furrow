@@ -80,7 +80,7 @@ def parse_test_output(output: str) -> list[dict]:
     failures: list[dict] = []
     seen_locations = set()
 
-    # Patterns for pytest-style failures
+    # Patterns for pytest-style failures (FAILED tests/test_x.py::test_y - error message)
     pytest_failed_pattern = re.compile(
         r"^FAILED\s+([^\s]+)::([^\s]+)\s*-?\s*(.*)$", re.MULTILINE
     )
@@ -101,6 +101,27 @@ def parse_test_output(output: str) -> list[dict]:
                     "line": None,
                     "test": test_name,
                     "error": error_msg,
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Pattern for pytest assertion failures with context (AssertionError: assert x == y)
+    pytest_assert_pattern = re.compile(
+        r"^(\s+)?(?:AssertionError|assert)\s+(.+)$", re.MULTILINE
+    )
+    for match in pytest_assert_pattern.finditer(output):
+        error_msg = match.group(2).strip()
+        # Look for the test name in nearby lines
+        test_name = _find_nearest_test_name(output, match.start())
+        file_path = _find_nearest_file_path(output, match.start())
+        location_key = f"{file_path}::{test_name}" if test_name else f"assertion:{error_msg[:50]}"
+        if location_key not in seen_locations and test_name:
+            failures.append(
+                {
+                    "file": file_path,
+                    "line": None,
+                    "test": test_name,
+                    "error": f"AssertionError: {error_msg}",
                 }
             )
             seen_locations.add(location_key)
@@ -169,6 +190,33 @@ def parse_test_output(output: str) -> list[dict]:
                     break
 
     return failures
+
+
+def _find_nearest_test_name(output: str, pos: int) -> str | None:
+    """Find the nearest pytest test name before the given position."""
+    # Look backwards for patterns like "tests/test_x.py::test_y" or "test_y"
+    before = output[:pos]
+    # Find the last occurrence of a test pattern
+    test_pattern = re.compile(r"([^\s]+\.py)::([^\s:]+)")
+    matches = list(test_pattern.finditer(before))
+    if matches:
+        return matches[-1].group(2)
+    # Fallback: look for test function definitions
+    test_func_pattern = re.compile(r"def\s+(test_\w+)\s*\(")
+    matches = list(test_func_pattern.finditer(before))
+    if matches:
+        return matches[-1].group(1)
+    return None
+
+
+def _find_nearest_file_path(output: str, pos: int) -> str:
+    """Find the nearest file path before the given position."""
+    before = output[:pos]
+    file_pattern = re.compile(r"([^\s]+\.py)")
+    matches = list(file_pattern.finditer(before))
+    if matches:
+        return matches[-1].group(1)
+    return ""
 
 
 class TesterAgent:
@@ -497,6 +545,22 @@ def _extract_failures(output: str, limit: int = 10) -> list[str]:
                 if len(failures) >= limit:
                     break
     return failures
+
+
+def _extract_failure_context(output: str, failure: dict, context_lines: int = 5) -> str:
+    """Extract context lines around a failure for better debugging."""
+    if not failure.get("file") or not failure.get("line"):
+        return ""
+    file_path = failure["file"]
+    line_num = failure["line"]
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if file_path in line and f":{line_num}:" in line:
+            start = max(0, i - context_lines)
+            end = min(len(lines), i + context_lines + 1)
+            context = "\n".join(lines[start:end])
+            return f"Context around {file_path}:{line_num}:\n{context}"
+    return ""
 
 
 def _has_failure_keywords(text: str) -> bool:

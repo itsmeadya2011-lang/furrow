@@ -132,6 +132,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .panel-files {
+    font-size: .8rem; color: #8a93a5; margin-top: .3rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .panel-timing {
+    font-size: .75rem; color: #6a7385; margin-top: .2rem;
+  }
+  .panel-progress {
+    height: 4px; background: #2b3240; border-radius: 2px; margin-top: .4rem;
+    overflow: hidden;
+  }
+  .panel-progress-bar {
+    height: 100%; border-radius: 2px; transition: width .3s ease;
+  }
+  .progress-running { background: #4c8dff; }
+  .progress-completed { background: #57d38c; }
+  .progress-failed { background: #e0685f; }
+  .progress-pending { background: #8a93a5; }
+  .progress-blocked { background: #f0b367; }
+  .cycle-indicator {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    margin-right: .5rem; vertical-align: middle;
+  }
+  .cycle-running { background: #4c8dff; animation: pulse 1.5s infinite; }
+  .cycle-complete { background: #57d38c; }
+  .cycle-failed { background: #e0685f; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 </style>
 </head>
 <body>
@@ -146,6 +173,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
   <div class="meta" id="header-meta">
+    <span id="cycle-indicator" class="cycle-indicator"></span>
     <span>cycle <b id="cycle">\u2014</b></span>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
@@ -163,6 +191,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const cycleIndicatorEl = document.getElementById('cycle-indicator');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -200,6 +229,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return 'unknown';
   }
 
+  function progressClass(status) {
+    const key = text(status).trim().toLowerCase();
+    if (key === 'running') return 'progress-running';
+    if (key === 'completed') return 'progress-completed';
+    if (key === 'failed') return 'progress-failed';
+    if (key === 'pending') return 'progress-pending';
+    if (key === 'blocked') return 'progress-blocked';
+    return 'progress-pending';
+  }
+
+  function cycleClass(running, passed) {
+    if (running) return 'cycle-running';
+    return passed ? 'cycle-complete' : 'cycle-failed';
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
   function renderStatus(status, result, running) {
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
     cycleEl.textContent =
@@ -217,6 +267,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+
+    // Update cycle indicator
+    const passed = result && result.passed === true;
+    cycleIndicatorEl.className = 'cycle-indicator ' + cycleClass(running, passed);
   }
 
   function renderTasks(tasks) {
@@ -259,9 +313,38 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      // Add timing info
+      if (task.started_at || task.finished_at) {
+        const timing = document.createElement('div');
+        timing.className = 'panel-timing';
+        const start = formatTime(task.started_at);
+        const end = formatTime(task.finished_at);
+        timing.textContent = (start ? 'started: ' + start : '') + (end ? '  finished: ' + end : '');
+        meta.appendChild(timing);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      // Progress bar
+      const progress = document.createElement('div');
+      progress.className = 'panel-progress';
+      const progressBar = document.createElement('div');
+      progressBar.className = 'panel-progress-bar ' + progressClass(status);
+      const progressWidth = status === 'completed' ? '100%' : status === 'running' ? '50%' : status === 'failed' ? '100%' : status === 'blocked' ? '75%' : '0%';
+      progressBar.style.width = progressWidth;
+      progress.appendChild(progressBar);
+      panel.appendChild(progress);
+
+      // Files changed
+      const filesChanged = task.files_changed || [];
+      if (filesChanged && filesChanged.length > 0) {
+        const files = document.createElement('div');
+        files.className = 'panel-files';
+        files.textContent = 'files: ' + filesChanged.join(', ');
+        panel.appendChild(files);
+      }
 
       const result = text(task.result);
       const error = text(task.error);

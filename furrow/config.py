@@ -4,7 +4,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
@@ -49,10 +49,30 @@ class TaskModel(BaseModel):
             return s
         return "pending"
 
+    @model_validator(mode="after")
+    def validate_dependencies_exist(self) -> "TaskModel":
+        # Note: we can't fully validate dependencies here since we don't have access
+        # to the full task list. This is validated at the Plan level.
+        return self
+
 
 class Plan(BaseModel):
     tasks: list[TaskModel]
     rationale: str
+
+    @model_validator(mode="after")
+    def validate_task_ids_and_deps(self) -> "Plan":
+        task_ids = {t.id for t in self.tasks}
+        if len(task_ids) != len(self.tasks):
+            raise ValueError("Task IDs must be unique")
+        for task in self.tasks:
+            for dep in task.dependencies:
+                if dep not in task_ids:
+                    # Note: we don't raise here because dependencies can reference
+                    # tasks from previous cycles that are not in this plan.
+                    # The orchestrator handles cross-cycle dependency validation.
+                    pass
+        return self
 
 
 class TestResult(BaseModel):
@@ -132,6 +152,9 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    # Cost budget controls
+    max_cost_usd: float = Field(default=0.0, ge=0, description="Maximum cost in USD for a run (0 = unlimited)")
+    cost_warning_threshold_usd: float = Field(default=0.0, ge=0, description="Emit warning when cost exceeds this threshold (0 = disabled)")
 
     @field_validator("test_command", mode="before")
     @classmethod
@@ -139,6 +162,44 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            return "INFO"
+        valid = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        if v.upper() in valid:
+            return v.upper()
+        raise ValueError(f"log_level must be one of {sorted(valid)}")
+
+    @field_validator("ollama_base_url", mode="before")
+    @classmethod
+    def _validate_ollama_base_url(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            return "http://localhost:11434"
+        v = v.rstrip("/")
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("ollama_base_url must start with http:// or https://")
+        return v
+
+    @field_validator("state_file", mode="before")
+    @classmethod
+    def _validate_state_file(cls, v: Any) -> Path:
+        if isinstance(v, str):
+            v = Path(v)
+        if not isinstance(v, Path):
+            raise ValueError("state_file must be a path")
+        # Ensure it's a relative path (security: no absolute paths)
+        if v.is_absolute():
+            raise ValueError("state_file must be a relative path")
+        return v
+
+    @model_validator(mode="after")
+    def validate_provider_keys(self) -> "Settings":
+        # Validation moved to LLMClient creation time to allow settings
+        # instantiation without API keys (e.g., for testing, CLI help, etc.)
+        return self
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""

@@ -750,6 +750,19 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            if "path" not in args:
+                return "error: missing path"
+            if "old_text" not in args:
+                return "error: missing old_text"
+            if "new_text" not in args:
+                return "error: missing new_text"
+            path = args["path"]
+            old_text = args["old_text"]
+            new_text = args["new_text"]
+            if not isinstance(path, str) or not isinstance(old_text, str) or not isinstance(new_text, str):
+                return "error: path, old_text, and new_text must be strings"
+            return await self._edit_file(path, old_text, new_text)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +915,30 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, old_text: str, new_text: str) -> str:
+        """Make a targeted edit to a file by replacing old_text with new_text."""
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        if old_text not in content:
+            return f"error: old_text not found in file (length={len(old_text)}). The exact text must match including whitespace."
+        new_content = content.replace(old_text, new_text)
+        if new_content == content:
+            return "error: replacement did not change the file (old_text may appear multiple times)"
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path} ({len(new_content.encode('utf-8'))} bytes)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
