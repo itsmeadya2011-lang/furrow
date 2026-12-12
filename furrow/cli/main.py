@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -121,6 +122,62 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
+def _state_payload(state: RunState, state_path: Path) -> dict[str, Any]:
+    """Return the persisted run state as a plain (JSON-serialisable) dict.
+
+    Only fields that actually exist on :class:`RunState`/:class:`TaskModel`/
+    :class:`Usage` are emitted. RunState has no phase/status field, so none is
+    invented: ``cycles`` is the stored cycle count (also aliased as
+    ``current_cycle``) and the last test outcome is nested under ``last_test``.
+    """
+    usage = getattr(state, "usage", None)
+    input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+    output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+    total_tokens = getattr(usage, "total_tokens", None)
+    if total_tokens is None:
+        total_tokens = input_tokens + output_tokens
+    cost_usd = float(getattr(usage, "cost_usd", 0.0) or 0.0)
+
+    tasks: list[dict[str, Any]] = []
+    for task in getattr(state, "tasks", None) or []:
+        status_value = getattr(task, "status", "pending")
+        tasks.append(
+            {
+                "id": getattr(task, "id", ""),
+                "description": getattr(task, "description", ""),
+                "status": str(getattr(status_value, "value", status_value)),
+                "files_changed": list(getattr(task, "files_changed", None) or []),
+                "result": getattr(task, "result", None),
+            }
+        )
+
+    return {
+        "exists": True,
+        "state_path": str(state_path),
+        "goal": state.goal,
+        "original_goal": state.original_goal,
+        "cycles": state.cycles,
+        "current_cycle": state.cycles,
+        "updated_at": state.updated_at,
+        "tasks": tasks,
+        "usage": {
+            "calls": int(getattr(usage, "calls", 0) or 0),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": int(total_tokens),
+            "cost_usd": cost_usd,
+        },
+        "total_tokens": int(total_tokens),
+        "total_cost_usd": cost_usd,
+        "last_test": {
+            "passed": getattr(state, "last_passed", None),
+            "skipped": bool(getattr(state, "last_skipped", False)),
+            "tests_run": int(getattr(state, "tests_run", 0) or 0),
+            "summary": getattr(state, "last_summary", "") or "",
+        },
+    }
+
+
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -200,11 +257,19 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Output the run state as JSON.")
+def status(workspace: Path | None, as_json: bool) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
+    if as_json:
+        if state is None:
+            payload: dict[str, Any] = {"exists": False, "state_path": str(store.path)}
+        else:
+            payload = _state_payload(state, store.path)
+        click.echo(json.dumps(payload))
+        return
     if state is None:
         click.echo("No furrow run state found.")
         return

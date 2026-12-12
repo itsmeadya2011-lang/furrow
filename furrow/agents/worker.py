@@ -48,7 +48,8 @@ DENIED_PROGRAMS = frozenset(
 # turn with no tool calls is a failure rather than a completed task.
 TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
 
-# Maximum number of entries returned by the ``list_files`` tool.
+# Maximum number of entries returned by the ``list_files`` tool. Default
+# only: overridable via ``Settings.max_list_entries`` / the constructor.
 MAX_LIST_ENTRIES = 500
 
 # Maximum number of characters returned by the ``read_file`` tool.
@@ -632,6 +633,22 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     return candidate
 
 
+def _limit_or_setting(explicit: int, default: int, configured: Any) -> int:
+    """Resolve a worker tool limit.
+
+    A constructor argument that differs from the module default wins;
+    otherwise the value from ``Settings`` is used (``Settings`` itself
+    defaults to the same constants), falling back to the default when the
+    settings object does not carry the field. This keeps existing direct
+    constructions working while letting ``Settings`` drive the limits.
+    """
+    if explicit != default:
+        return int(explicit)
+    if configured is not None:
+        return int(configured)
+    return int(default)
+
+
 class WorkerAgent:
     def __init__(
         self,
@@ -640,6 +657,11 @@ class WorkerAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
         goal: str = "",
+        max_read_chars: int = MAX_READ_CHARS,
+        max_list_entries: int = MAX_LIST_ENTRIES,
+        max_search_results: int = MAX_SEARCH_RESULTS,
+        max_search_line_chars: int = MAX_SEARCH_LINE_CHARS,
+        max_search_file_bytes: int = MAX_SEARCH_FILE_BYTES,
     ) -> None:
         self.task = task
         self.settings = settings if settings is not None else global_settings
@@ -647,6 +669,27 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self.max_read_chars = _limit_or_setting(
+            max_read_chars, MAX_READ_CHARS, getattr(self.settings, "max_read_chars", None)
+        )
+        self.max_list_entries = _limit_or_setting(
+            max_list_entries, MAX_LIST_ENTRIES, getattr(self.settings, "max_list_entries", None)
+        )
+        self.max_search_results = _limit_or_setting(
+            max_search_results,
+            MAX_SEARCH_RESULTS,
+            getattr(self.settings, "max_search_results", None),
+        )
+        self.max_search_line_chars = _limit_or_setting(
+            max_search_line_chars,
+            MAX_SEARCH_LINE_CHARS,
+            getattr(self.settings, "max_search_line_chars", None),
+        )
+        self.max_search_file_bytes = _limit_or_setting(
+            max_search_file_bytes,
+            MAX_SEARCH_FILE_BYTES,
+            getattr(self.settings, "max_search_file_bytes", None),
+        )
 
     async def run(self) -> WorkerResult:
         try:
@@ -779,9 +822,9 @@ class WorkerAgent:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        if len(content) > MAX_READ_CHARS:
+        if len(content) > self.max_read_chars:
             content = (
-                content[:MAX_READ_CHARS]
+                content[: self.max_read_chars]
                 + f"\n[... output truncated ...] ({len(content)} chars total)"
             )
         return content
@@ -807,13 +850,13 @@ class WorkerAgent:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
-        # context, and tell the model when entries were left out so it knows
-        # to list a subdirectory instead of assuming it saw everything.
+        # Cap the listing at the configured limit so huge trees cannot flood
+        # the context, and tell the model when entries were left out so it
+        # knows to list a subdirectory instead of assuming it saw everything.
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
-        for e in entries[:MAX_LIST_ENTRIES]:
+        for e in entries[: self.max_list_entries]:
             try:
                 rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
             except ValueError:
@@ -857,7 +900,7 @@ class WorkerAgent:
                 if sandboxed is None:
                     continue
                 try:
-                    if os.path.getsize(sandboxed) > MAX_SEARCH_FILE_BYTES:
+                    if os.path.getsize(sandboxed) > self.max_search_file_bytes:
                         continue
                 except OSError:
                     continue
@@ -870,9 +913,9 @@ class WorkerAgent:
                                 except ValueError:
                                     rel = str(sandboxed)
                                 matches.append(
-                                    f"{rel}:{lineno}: {line.strip()[:MAX_SEARCH_LINE_CHARS]}"
+                                    f"{rel}:{lineno}: {line.strip()[: self.max_search_line_chars]}"
                                 )
-                                if len(matches) >= MAX_SEARCH_RESULTS:
+                                if len(matches) >= self.max_search_results:
                                     truncated = True
                                     return matches, truncated
                 except OSError:

@@ -14,9 +14,16 @@ from furrow.core.state import StateStore
 
 
 class FakeWorker:
-    def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+    def __init__(self, task, client=None, settings=None, workspace=None, goal="",
+                 max_read_chars=None, max_list_entries=None, max_search_results=None,
+                 max_search_line_chars=None, max_search_file_bytes=None):
         self.task = task
         self._order = None
+        self.max_read_chars = max_read_chars
+        self.max_list_entries = max_list_entries
+        self.max_search_results = max_search_results
+        self.max_search_line_chars = max_search_line_chars
+        self.max_search_file_bytes = max_search_file_bytes
 
     async def run(self):
         return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
@@ -85,6 +92,35 @@ def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries
     return Settings(_env_file=None, workspace=tmp_path, max_cycles=max_cycles,
                     max_parallel_tasks=max_parallel_tasks,
                     max_task_retries=max_task_retries)
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_passes_worker_limits_from_settings(tmp_path, monkeypatch):
+    """Worker limits configured on Settings reach the WorkerAgent constructor."""
+    created = []
+
+    class RecordingWorker(FakeWorker):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RecordingWorker)
+    settings = Settings(_env_file=None, workspace=tmp_path, max_cycles=1,
+                        max_read_chars=111, max_list_entries=222, max_search_results=33,
+                        max_search_line_chars=44, max_search_file_bytes=5555)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+
+    assert len(created) == 1
+    worker = created[0]
+    assert worker.max_read_chars == 111
+    assert worker.max_list_entries == 222
+    assert worker.max_search_results == 33
+    assert worker.max_search_line_chars == 44
+    assert worker.max_search_file_bytes == 5555
 
 
 @pytest.mark.asyncio
@@ -574,7 +610,9 @@ async def test_task_retries_union_files_changed(tmp_path, monkeypatch):
     class RetryWorker:
         calls = 0
 
-        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="",
+                     max_read_chars=None, max_list_entries=None, max_search_results=None,
+                     max_search_line_chars=None, max_search_file_bytes=None):
             self.task = task
 
         async def run(self):

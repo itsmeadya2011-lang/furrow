@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -763,3 +764,75 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_json_with_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``status --json`` prints a single parseable JSON object for a seeded state."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(
+                id="t1",
+                description="do the thing",
+                status="completed",
+                files_changed=["furrow/core/orchestrator.py", "furrow/config.py"],
+                result="done the thing",
+            )
+        ],
+        usage=Usage(input_tokens=3900, output_tokens=421, calls=12, cost_usd=0.005678),
+        tests_run=3,
+        last_passed=False,
+        last_skipped=False,
+        last_summary="3 tests failed: test_a, test_b, test_c",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["exists"] is True
+    assert payload["state_path"] == str(tmp_path / ".furrow" / "state.json")
+    assert payload["goal"] == "ship it"
+    assert payload["original_goal"] == "ship it"
+    assert payload["cycles"] == 2
+    assert payload["current_cycle"] == 2
+    assert payload["updated_at"] == state.updated_at
+    assert payload["tasks"] == [
+        {
+            "id": "t1",
+            "description": "do the thing",
+            "status": "completed",
+            "files_changed": ["furrow/core/orchestrator.py", "furrow/config.py"],
+            "result": "done the thing",
+        }
+    ]
+    assert payload["usage"] == {
+        "calls": 12,
+        "input_tokens": 3900,
+        "output_tokens": 421,
+        "total_tokens": 4321,
+        "cost_usd": 0.005678,
+    }
+    assert payload["total_tokens"] == 4321
+    assert payload["total_cost_usd"] == 0.005678
+    assert payload["last_test"] == {
+        "passed": False,
+        "skipped": False,
+        "tests_run": 3,
+        "summary": "3 tests failed: test_a, test_b, test_c",
+    }
+
+
+def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``status --json`` with no state parses and indicates absence (exit 0)."""
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload == {
+        "exists": False,
+        "state_path": str(tmp_path / ".furrow" / "state.json"),
+    }

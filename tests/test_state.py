@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from furrow.config import TaskModel
+from furrow.config import TaskModel, Usage
 from furrow.core.state import (
     STATE_VERSION,
     HistoryEntry,
@@ -313,3 +313,84 @@ def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.version == STATE_VERSION
+
+
+def test_load_version_zero_migrates_to_current_version(tmp_path: Path) -> None:
+    # Version 0 is the pre-versioning shape: the earliest payloads had no
+    # usage / no_progress / tests_run / last_* fields (on RunState or on
+    # history entries), so those must be filled from the model defaults.
+    path = tmp_path / "s.json"
+    data = {
+        "version": 0,
+        "goal": "g",
+        "original_goal": "g",
+        "cycles": 2,
+        "tasks": [],
+        "history": [
+            {
+                "cycle": 1,
+                "goal": "g",
+                "plan_rationale": "r",
+                "task_summaries": [],
+                "tests_passed": True,
+                "test_summary": "ok",
+                "timestamp": "2026-01-01T00:00:00+00:00",
+            }
+        ],
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.version == STATE_VERSION
+    assert loaded.goal == "g"
+    assert loaded.cycles == 2
+    assert loaded.usage == Usage()
+    assert loaded.no_progress == 0
+    assert loaded.prev_sig == ""
+    assert loaded.tests_run == 0
+    assert loaded.last_passed is None
+    assert loaded.last_skipped is False
+    assert loaded.last_summary == ""
+    assert loaded.history[0].usage == Usage()
+
+
+def test_load_missing_version_migrates_with_defaults_filled(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    data = {"goal": "g", "cycles": 3}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.version == STATE_VERSION
+    assert loaded.cycles == 3
+    assert loaded.original_goal == ""
+    assert loaded.tasks == []
+    assert loaded.history == []
+    assert loaded.usage == Usage()
+    assert loaded.tests_run == 0
+
+
+def test_load_next_version_returns_none(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    data = {"version": STATE_VERSION + 1, "goal": "g"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    assert store.load() is None
+
+
+def test_load_non_integer_version_returns_none(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    data = {"version": "not-a-version", "goal": "g"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    assert store.load() is None
+
+
+def test_load_negative_version_returns_none(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    data = {"version": -1, "goal": "g"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    assert store.load() is None

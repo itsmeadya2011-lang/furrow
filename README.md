@@ -113,6 +113,11 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_MAX_WORKER_ITERATIONS` | `12` | Maximum tool-call iterations per worker task |
 | `FURROW_MAX_RETRIES` | `3` | Retry attempts for transient LLM errors |
 | `FURROW_MAX_TASK_RETRIES` | `1` | Times a failed task is retried before it is marked failed |
+| `FURROW_MAX_READ_CHARS` | `20000` | Maximum characters returned by a worker `read_file` call (longer content is truncated) |
+| `FURROW_MAX_LIST_ENTRIES` | `500` | Maximum entries returned by a worker `list_files` call |
+| `FURROW_MAX_SEARCH_RESULTS` | `200` | Maximum matches returned by a worker search |
+| `FURROW_MAX_SEARCH_LINE_CHARS` | `300` | Maximum characters per line in a worker search result |
+| `FURROW_MAX_SEARCH_FILE_BYTES` | `2000000` | Maximum file size in bytes scanned by a worker search (larger files are skipped) |
 | `FURROW_LOG_LEVEL` | `INFO` | Logging level used by the CLI (honoured at startup) |
 | `FURROW_REQUEST_TIMEOUT` | `120.0` | Request timeout in seconds |
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
@@ -124,7 +129,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 
 A `.env` file is read automatically via pydantic-settings.
 
-The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0 (0 still means unlimited), `max_retries` >= 0, `max_task_retries` >= 0, `max_worker_iterations` >= 1, `max_tokens` >= 1, and `request_timeout`, `command_timeout` and `test_timeout` must be greater than 0. An out-of-range value is rejected when the settings are built for a run, and `--max-cycles` rejects a negative value at the command line.
+The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0 (0 still means unlimited), `max_retries` >= 0, `max_task_retries` >= 0, `max_worker_iterations` >= 1, `max_tokens` >= 1, and `request_timeout`, `command_timeout`, `test_timeout`, `max_read_chars`, `max_list_entries`, `max_search_results`, `max_search_line_chars` and `max_search_file_bytes` must be greater than 0. An out-of-range value is rejected when the settings are built for a run, and `--max-cycles` rejects a negative value at the command line.
 
 ## How the loop works
 

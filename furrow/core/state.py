@@ -11,6 +11,9 @@ Design notes:
     A partially written state file can therefore never be observed.
   * Reading is forgiving: a missing or corrupt state file yields ``None``
     instead of raising, so a run can always start fresh.
+  * Schema versions are handled explicitly (see ``_migrate_state_dict``):
+    older payloads are migrated stepwise to ``STATE_VERSION`` before
+    validation, while payloads from a newer version are refused.
 """
 
 from __future__ import annotations
@@ -18,8 +21,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -68,6 +73,126 @@ class RunState(BaseModel):
     last_passed: bool | None = None
     last_skipped: bool = False
     last_summary: str = ""
+
+
+# ---------------------------------------------------------------------------
+# State schema versioning
+# ---------------------------------------------------------------------------
+#
+# ``STATE_VERSION`` has been 1 since this module was introduced, so there is
+# no shipped pre-1 schema with different field names/shapes to convert.
+# Fields added while the version stayed at 1 (e.g. ``usage``, ``no_progress``,
+# ``prev_sig``, ``tests_run`` and the ``last_*`` fields) all carry pydantic
+# defaults, so older v1 payloads missing them already validate. The 0 -> 1
+# step below therefore only stamps the version: it exists so that
+# pre-versioning payloads (``version`` missing) and explicit ``version: 0``
+# payloads are migrated explicitly instead of relying on the ``version``
+# field default / a version-mismatch rejection in ``load()``.
+#
+# When ``STATE_VERSION`` is bumped, add a ``_migrate_vN_to_vN+1`` step and
+# register it in ``_STATE_MIGRATIONS`` keyed by its from-version. Each step
+# receives the raw payload dict for exactly one version and must return the
+# payload stamped with ``version == from_version + 1``; steps must not
+# rewrite earlier steps. ``_migrate_state_dict`` chains them in order.
+
+
+def _migrate_v0_to_v1(data: dict[str, Any]) -> dict[str, Any]:
+    """Migrate a pre-versioning (v0) payload to v1 by stamping the version.
+
+    No field conversion is needed (see the note above): fields that did not
+    exist in the earliest payloads are filled from :class:`RunState`
+    defaults during validation in ``load()``.
+    """
+    migrated = dict(data)
+    migrated["version"] = 1
+    return migrated
+
+
+_STATE_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    0: _migrate_v0_to_v1,
+}
+
+
+def _migrate_state_dict(data: dict[str, Any], path: Path) -> dict[str, Any] | None:
+    """Migrate a raw state payload to ``STATE_VERSION``, or refuse it.
+
+    Returns the migrated payload dict, ready for ``RunState`` validation.
+    Returns ``None`` (with a warning logged) when the payload must not be
+    loaded: a non-integer or negative version, a version newer than
+    ``STATE_VERSION``, or an older version with no registered migration
+    step. A missing ``version`` field is treated as version 0
+    (pre-versioning) and migrated like an explicit ``version: 0``.
+    """
+    if "version" not in data:
+        logger.info(
+            "State file %s has no version field; treating it as version 0 "
+            "and migrating it to version %s",
+            path,
+            STATE_VERSION,
+        )
+        version: Any = 0
+    else:
+        version = data["version"]
+
+    if isinstance(version, bool) or not isinstance(version, int):
+        logger.warning(
+            "Ignoring state file %s: version %r is not an integer",
+            path,
+            version,
+        )
+        return None
+    if version > STATE_VERSION:
+        logger.warning(
+            "Ignoring state file %s: version %s is newer than the supported "
+            "version %s; refusing to load state written by a newer Furrow",
+            path,
+            version,
+            STATE_VERSION,
+        )
+        return None
+    if version < 0:
+        logger.warning(
+            "Ignoring state file %s: version %s is negative and invalid",
+            path,
+            version,
+        )
+        return None
+
+    while version < STATE_VERSION:
+        migration = _STATE_MIGRATIONS.get(version)
+        if migration is None:
+            logger.warning(
+                "Ignoring state file %s: no migration path from version %s "
+                "to %s",
+                path,
+                version,
+                STATE_VERSION,
+            )
+            return None
+        data = migration(data)
+        next_version = data.get("version")
+        if (
+            isinstance(next_version, bool)
+            or not isinstance(next_version, int)
+            or next_version != version + 1
+        ):
+            logger.warning(
+                "Ignoring state file %s: migration from version %s produced "
+                "version %r instead of %s",
+                path,
+                version,
+                next_version,
+                version + 1,
+            )
+            return None
+        logger.info(
+            "Migrated state file %s from version %s to %s",
+            path,
+            version,
+            next_version,
+        )
+        version = next_version
+    return data
 
 
 def state_path_for(
@@ -123,6 +248,13 @@ class StateStore:
 
         A corrupt file must NOT raise - log a warning via the `logging` module and
         return None so a run can start fresh instead of crashing.
+
+        Version handling is explicit and happens on the raw payload, before
+        pydantic validation (see ``_migrate_state_dict``): a missing
+        ``version`` field or ``version: 0`` is migrated stepwise to
+        ``STATE_VERSION``; ``version == STATE_VERSION`` loads as-is; a newer,
+        non-integer or negative version (or an older version with no
+        migration path) is logged and refused with ``None``.
         """
         if not self.path.is_file():
             return None
@@ -132,10 +264,28 @@ class StateStore:
             logger.warning("Could not read state file %s: %s", self.path, exc)
             return None
         try:
-            state = RunState.model_validate_json(raw)
+            data = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
+            logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
+            return None
+        if not isinstance(data, dict):
+            logger.warning(
+                "Ignoring corrupt state file %s: expected a JSON object, got %s",
+                self.path,
+                type(data).__name__,
+            )
+            return None
+        migrated = _migrate_state_dict(data, self.path)
+        if migrated is None:
+            return None
+        try:
+            state = RunState.model_validate(migrated)
         except (ValidationError, ValueError, RecursionError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
+        # Defensive: migration stamps STATE_VERSION, but keep the explicit
+        # version guard so a future migration bug cannot load a wrong-version
+        # payload by silently passing validation.
         if state.version != STATE_VERSION:
             logger.warning(
                 "Ignoring state file %s: version %s != expected %s",

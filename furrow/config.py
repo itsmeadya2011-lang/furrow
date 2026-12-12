@@ -129,6 +129,13 @@ class Settings(BaseSettings):
     command_timeout: float = Field(default=300.0, gt=0)
     test_timeout: float = Field(default=600.0, gt=0)
     max_tokens: int = Field(default=4096, ge=1)
+    # Worker tool limits. Defaults mirror the MAX_* constants in
+    # furrow/agents/worker.py; env vars are FURROW_MAX_READ_CHARS etc.
+    max_read_chars: int = Field(default=20000, gt=0)
+    max_list_entries: int = Field(default=500, gt=0)
+    max_search_results: int = Field(default=200, gt=0)
+    max_search_line_chars: int = Field(default=300, gt=0)
+    max_search_file_bytes: int = Field(default=2_000_000, gt=0)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)

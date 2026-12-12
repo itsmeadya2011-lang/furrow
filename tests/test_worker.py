@@ -7,7 +7,16 @@ from pathlib import Path
 import pytest
 
 from furrow.agents.prompts import WORKER_TOOLS
-from furrow.agents.worker import WorkerAgent, is_command_denied, resolve_in_workspace
+from furrow.agents.worker import (
+    MAX_LIST_ENTRIES,
+    MAX_READ_CHARS,
+    MAX_SEARCH_FILE_BYTES,
+    MAX_SEARCH_LINE_CHARS,
+    MAX_SEARCH_RESULTS,
+    WorkerAgent,
+    is_command_denied,
+    resolve_in_workspace,
+)
 from furrow.config import Settings
 from furrow.llm import LLMResponse, ToolCall
 
@@ -1344,17 +1353,17 @@ async def test_kill_process_tree_fallback_reaps_child():
 
 
 @pytest.mark.asyncio
-async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
+async def test_list_files_reports_omitted_entries(tmp_path):
     """When the listing is capped, a note reports how many entries were omitted."""
     from furrow.config import TaskModel
 
     for i in range(5):
         (tmp_path / f"f{i}.txt").write_text("x")
-    monkeypatch.setattr("furrow.agents.worker.MAX_LIST_ENTRIES", 3)
     client = FakeLLMClient([])
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="list")
-    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path,
+                        max_list_entries=3)
 
     out = await agent._list_files(".")
 
@@ -1396,6 +1405,68 @@ async def test_read_file_reports_total_size(tmp_path):
 
     assert "[... output truncated ...]" in out
     assert "25000 chars total" in out
+
+
+def test_worker_limits_default_to_constants(tmp_path):
+    from furrow.config import TaskModel
+
+    agent = WorkerAgent(task=TaskModel(id="1", description="x"), client=FakeLLMClient([]),
+                        settings=make_settings(tmp_path), workspace=tmp_path)
+    assert agent.max_read_chars == MAX_READ_CHARS
+    assert agent.max_list_entries == MAX_LIST_ENTRIES
+    assert agent.max_search_results == MAX_SEARCH_RESULTS
+    assert agent.max_search_line_chars == MAX_SEARCH_LINE_CHARS
+    assert agent.max_search_file_bytes == MAX_SEARCH_FILE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_read_file_truncates_at_settings_max_read_chars(tmp_path):
+    """A small Settings.max_read_chars truncates read_file output."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "big.txt").write_text("a" * 100)
+    settings = Settings(workspace=tmp_path, max_read_chars=10)
+    agent = WorkerAgent(task=TaskModel(id="1", description="read"),
+                        client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("big.txt")
+
+    assert out.startswith("a" * 10 + "\n[... output truncated ...]")
+    assert "100 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_read_file_truncates_at_constructor_max_read_chars(tmp_path):
+    """An explicit constructor limit overrides the Settings/default value."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "big.txt").write_text("b" * 20)
+    agent = WorkerAgent(task=TaskModel(id="1", description="read"),
+                        client=FakeLLMClient([]), settings=make_settings(tmp_path),
+                        workspace=tmp_path, max_read_chars=5)
+
+    out = await agent._read_file("big.txt")
+
+    assert out.startswith("b" * 5 + "\n[... output truncated ...]")
+    assert "20 chars total" in out
+
+
+@pytest.mark.asyncio
+async def test_search_respects_settings_max_search_results(tmp_path):
+    """A small Settings.max_search_results caps search matches."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("\n".join(f"hit {i}" for i in range(5)) + "\n")
+    settings = Settings(workspace=tmp_path, max_search_results=2)
+    agent = WorkerAgent(task=TaskModel(id="1", description="search"),
+                        client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._search("hit", ".")
+
+    lines = out.splitlines()
+    assert len(lines) == 3  # 2 matches + truncation note
+    assert "hit 0" in lines[0] and "hit 1" in lines[1]
+    assert "more matches not shown" in lines[-1]
 
 
 @pytest.mark.asyncio

@@ -307,3 +307,67 @@ def test_settings_test_command_empty_becomes_none():
 def test_settings_test_command_non_blank_preserved_verbatim():
     assert Settings(test_command="pytest -q").test_command == "pytest -q"
 
+
+def test_worker_limit_settings_default_to_worker_constants():
+    from furrow.agents.worker import (
+        MAX_LIST_ENTRIES,
+        MAX_READ_CHARS,
+        MAX_SEARCH_FILE_BYTES,
+        MAX_SEARCH_LINE_CHARS,
+        MAX_SEARCH_RESULTS,
+    )
+
+    s = Settings(_env_file=None)
+    assert s.max_read_chars == MAX_READ_CHARS
+    assert s.max_list_entries == MAX_LIST_ENTRIES
+    assert s.max_search_results == MAX_SEARCH_RESULTS
+    assert s.max_search_line_chars == MAX_SEARCH_LINE_CHARS
+    assert s.max_search_file_bytes == MAX_SEARCH_FILE_BYTES
+
+
+def test_worker_limit_settings_env_override(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_READ_CHARS", "123")
+    monkeypatch.setenv("FURROW_MAX_LIST_ENTRIES", "7")
+    monkeypatch.setenv("FURROW_MAX_SEARCH_RESULTS", "9")
+    monkeypatch.setenv("FURROW_MAX_SEARCH_LINE_CHARS", "11")
+    monkeypatch.setenv("FURROW_MAX_SEARCH_FILE_BYTES", "1000")
+    s = Settings(_env_file=None)
+    assert s.max_read_chars == 123
+    assert s.max_list_entries == 7
+    assert s.max_search_results == 9
+    assert s.max_search_line_chars == 11
+    assert s.max_search_file_bytes == 1000
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_read_chars",
+        "max_list_entries",
+        "max_search_results",
+        "max_search_line_chars",
+        "max_search_file_bytes",
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_worker_limit_settings_reject_non_positive(field, value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(**{field: value})
+
+
+def test_worker_limit_settings_allow_one():
+    s = Settings(
+        max_read_chars=1,
+        max_list_entries=1,
+        max_search_results=1,
+        max_search_line_chars=1,
+        max_search_file_bytes=1,
+    )
+    assert s.max_read_chars == 1
+    assert s.max_list_entries == 1
+    assert s.max_search_results == 1
+    assert s.max_search_line_chars == 1
+    assert s.max_search_file_bytes == 1
+

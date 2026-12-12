@@ -415,7 +415,12 @@ class Orchestrator:
             worker = workers.get(task.id)
             if worker is None:
                 worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                                     workspace=self.settings.workspace, goal=self.original_goal,
+                                     max_read_chars=self.settings.max_read_chars,
+                                     max_list_entries=self.settings.max_list_entries,
+                                     max_search_results=self.settings.max_search_results,
+                                     max_search_line_chars=self.settings.max_search_line_chars,
+                                     max_search_file_bytes=self.settings.max_search_file_bytes)
                 workers[task.id] = worker
             return worker
 
@@ -557,7 +562,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
