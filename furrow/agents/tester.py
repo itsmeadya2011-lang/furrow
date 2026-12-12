@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +15,7 @@ from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
+from furrow.process_utils import kill_process_tree
 
 logger = get_logger(__name__)
 
@@ -171,6 +170,15 @@ def parse_test_output(output: str) -> list[dict]:
     return failures
 
 
+def _pm_test_command(workspace: Path) -> list[str]:
+    """Pick pnpm/yarn/npm based on lockfiles."""
+    if (workspace / "pnpm-lock.yaml").is_file():
+        return ["pnpm", "test", "--silent"]
+    if (workspace / "yarn.lock").is_file():
+        return ["yarn", "test", "--silent"]
+    return ["npm", "test", "--silent"]
+
+
 class TesterAgent:
     __test__ = False  # not a pytest test class
 
@@ -183,21 +191,6 @@ class TesterAgent:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -226,30 +219,18 @@ class TesterAgent:
             # Check for jest/vitest configs
             for pattern in ["jest.config.*", "vitest.config.*"]:
                 for _f in self.workspace.glob(pattern):
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                    return _pm_test_command(self.workspace)
             # Check package.json for test script
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
                 scripts = pkg_data.get("scripts", {})
                 if "test" in scripts:
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                    return _pm_test_command(self.workspace)
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
             # Fallback: npm test if package.json exists (Python case handled above)
-            if (self.workspace / "pnpm-lock.yaml").is_file():
-                return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
-                return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+            return _pm_test_command(self.workspace)
 
         python_markers = [
             "pyproject.toml",
@@ -418,7 +399,9 @@ class TesterAgent:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
+                    await kill_process_tree(
+                        proc, new_session=True, wait_timeout=None, suppress_all_wait=True
+                    )
                     timed_out = True
                     returncode = 1
                     stdout = b""

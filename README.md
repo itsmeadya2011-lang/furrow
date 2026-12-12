@@ -88,7 +88,7 @@ furrow web
 furrow web --host 127.0.0.1 --port 8000
 ```
 
-The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000). If the server cannot start, the command reports a friendly error and exits with status 1. This covers a `SystemExit` raised by uvicorn's bind-failure path as well as ordinary exceptions, so the documented `Furrow failed: ...` message is printed instead of a traceback. The status header (goal, cycle, state, stopped reason, usage) is bound correctly and is refreshed by status fetches triggered by websocket events (task started, task finished, done) plus a single fetch on page load; the client does not poll on a timer. The run summary is appended to the event log only when it changes.
+The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000). If the server cannot start, the command reports a friendly error and exits with status 1. This covers a `SystemExit` raised by uvicorn's bind-failure path as well as ordinary exceptions, so the documented `Furrow failed: ...` message is printed instead of a traceback. The status header (goal, cycle, state, stopped reason, usage) is bound correctly and is refreshed by status fetches triggered by websocket events (task started, task finished, done) plus a single fetch on page load, and the client also polls status every 5 seconds. The run summary is appended to the event log only when it changes.
 
 A task status comes from the LLM-planned task, so it is untrusted input: the UI maps it through a fixed set of known statuses (`pending`, `running`, `completed`, `failed`, `blocked`, `skipped`) with an `unknown` fallback before it is used in a CSS class name, and the status text itself is still written with `textContent`.
 
@@ -117,6 +117,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_REQUEST_TIMEOUT` | `120.0` | Request timeout in seconds |
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
+| `FURROW_TEST_COMMAND` | (auto-detect) | Command used to run detected tests, if set (overrides auto-detection) |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |

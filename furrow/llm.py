@@ -141,6 +141,13 @@ def _extract_openai_usage(response: Any) -> Usage:
     return Usage(input_tokens=prompt_tokens, output_tokens=completion_tokens, calls=1)
 
 
+def _apply_usage_cost(usage: Usage, model: str, pricing: Any = None) -> None:
+    try:
+        usage.cost_usd = estimate_cost(model, usage, pricing)
+    except Exception:
+        usage.cost_usd = 0.0
+
+
 def to_anthropic_tools(tools: list[dict]) -> list[dict]:
     """Convert neutral tool schemas to Anthropic tool definitions."""
     converted: list[dict] = []
@@ -423,10 +430,7 @@ class LLMClient:
                 elif t is not None:
                     text += str(t)
         usage = _extract_anthropic_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        _apply_usage_cost(usage, model, self.settings.pricing_overrides())
         self.total_usage.add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
@@ -456,10 +460,7 @@ class LLMClient:
         else:
             text = str(_content)
         usage = _extract_openai_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        _apply_usage_cost(usage, model, self.settings.pricing_overrides())
         self.total_usage.add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
@@ -505,10 +506,7 @@ class LLMClient:
                     ToolCall(id=tid, name=name, arguments=args)
                 )
         usage = _extract_anthropic_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        _apply_usage_cost(usage, model, self.settings.pricing_overrides())
         self.total_usage.add(usage)
         return LLMResponse(
             text=text,
@@ -571,10 +569,7 @@ class LLMClient:
                 )
             )
         usage = _extract_openai_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        _apply_usage_cost(usage, model, self.settings.pricing_overrides())
         self.total_usage.add(usage)
         return LLMResponse(
             text=text,
