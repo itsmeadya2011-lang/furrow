@@ -22,6 +22,16 @@ from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
 from furrow.logging import configure_logging
 
+try:
+    from importlib.metadata import version as _dist_version
+
+    try:
+        __version__ = _dist_version("furrow")
+    except Exception:
+        __version__ = "0.1.0"
+except ImportError:  # pragma: no cover - importlib.metadata is available on py3.8+
+    __version__ = "0.1.0"
+
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 
@@ -159,7 +169,22 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         sys.exit(1)
 
 
+def _print_version(ctx: click.Context, param: Any, value: bool) -> None:
+    """Print the furrow version and exit."""
+    if not value or ctx.resilient_parsing:
+        return
+    click.echo(f"furrow {__version__}")
+    ctx.exit()
+
+
 @click.group()
+@click.option(
+    "--version",
+    is_flag=True,
+    expose_value=False,
+    callback=_print_version,
+    help="Show the version and exit.",
+)
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
