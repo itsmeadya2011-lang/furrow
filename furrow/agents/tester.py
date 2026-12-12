@@ -389,6 +389,14 @@ class TesterAgent:
             spawn_kwargs: dict[str, Any] = {}
             if os.name == "posix":
                 spawn_kwargs["start_new_session"] = True
+            # Sanitize environment: strip secrets and FURROW_* vars, keep only safe vars
+            safe_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(self.workspace),
+                "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            }
+            spawn_kwargs["env"] = safe_env
 
             spawn_failed = False
             spawn_error = ""
@@ -417,8 +425,10 @@ class TesterAgent:
             else:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
+                except (asyncio.TimeoutError, asyncio.CancelledError):
                     await self._kill_process_tree(proc)
+                    if isinstance(sys.exc_info()[1], asyncio.CancelledError):
+                        raise
                     timed_out = True
                     returncode = 1
                     stdout = b""

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import inspect
 import json
 import os
@@ -23,12 +24,7 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
-try:
-    from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
-
-    _TENACITY_AVAILABLE = True
-except ImportError:  # pragma: no cover - tenacity is a declared dependency
-    _TENACITY_AVAILABLE = False
+_TENACITY_AVAILABLE = importlib.util.find_spec("tenacity") is not None
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 
@@ -323,6 +319,13 @@ class LLMClient:
         max_attempts = max(1, int(self.settings.max_retries))
 
         if _TENACITY_AVAILABLE:
+            from tenacity import (
+                AsyncRetrying,
+                retry_if_exception,
+                stop_after_attempt,
+                wait_exponential,
+            )
+
             async for attempt_manager in AsyncRetrying(
                 stop=stop_after_attempt(max_attempts),
                 wait=wait_exponential(multiplier=1, min=1, max=20),

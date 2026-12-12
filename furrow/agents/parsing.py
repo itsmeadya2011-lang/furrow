@@ -174,6 +174,7 @@ def parse_plan(text: str) -> Plan:
     - if it is not a mapping raise ValueError
     - accept missing 'rationale' (default '') and missing 'tasks' (default [])
     - validate tasks via TaskModel
+    - validate unique non-empty task IDs
     - on any failure raise ValueError whose message includes the underlying reason
       and a short excerpt (first 300 chars) of the original text"""
     try:
@@ -186,8 +187,15 @@ def parse_plan(text: str) -> Plan:
             tasks_data = []
         tasks = []
         if isinstance(tasks_data, list):
+            seen_ids: set[str] = set()
             for t in tasks_data:
                 if isinstance(t, dict):
+                    task_id = t.get("id")
+                    if not isinstance(task_id, str) or not task_id:
+                        raise ValueError("Task id must be a non-empty string")
+                    if task_id in seen_ids:
+                        raise ValueError(f"Duplicate task id: {task_id}")
+                    seen_ids.add(task_id)
                     tasks.append(TaskModel(**t))
                 else:
                     raise ValueError("Each task must be an object")
@@ -237,9 +245,6 @@ def parse_test_result(text: str) -> TestResult:
                     )
                     if m_fail:
                         passed = False
-                    else:
-                        # No recognizable signal either way: fail safe.
-                        passed = False
 
         summary = s.strip()[:500]
 
@@ -267,8 +272,9 @@ def parse_test_result(text: str) -> TestResult:
         except (ValueError, TypeError):
             s = str(text) if text is not None else ""
         logger.warning("Could not parse tester response; treating as failed: %s", e)
+        msg = ("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip()
         return TestResult(
             passed=False,
-            summary=("Could not parse tester response; treating as failed. " + s.strip()[:500]).strip(),
+            summary=msg,
             failures=[f"Could not parse tester response: {e}"],
         )

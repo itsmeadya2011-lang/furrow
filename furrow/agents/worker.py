@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import signal
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -417,6 +418,22 @@ def _extract_command_substitutions(command: str) -> list[str]:
     return substitutions
 
 
+# Protected paths that should never be written to or deleted, even inside the workspace.
+_PROTECTED_PATHS = frozenset({".git", ".furrow"})
+
+
+def _is_protected_path(target: str, workspace: Path) -> bool:
+    """Report whether *target* resolves to a protected path inside the workspace."""
+    base = workspace.resolve()
+    path = Path(_expand_home(target))
+    resolved = path if path.is_absolute() else base / path
+    try:
+        rel = resolved.resolve().relative_to(base)
+    except ValueError:
+        return False
+    return any(part in _PROTECTED_PATHS for part in rel.parts)
+
+
 def _expand_home(target: str) -> str:
     """Expand ``~`` and the HOME variable of a redirection target."""
     home = os.path.expanduser("~")
@@ -454,6 +471,8 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
         if "$" in target or "`" in target:
             return True
         if not _target_inside_workspace(target, workspace):
+            return True
+        if _is_protected_path(target, workspace):
             return True
     return False
 
@@ -539,6 +558,8 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
         if "$" in target or "`" in target:
             return True
         if not _target_inside_workspace(target, workspace):
+            return True
+        if _is_protected_path(target, workspace):
             return True
     return False
 
@@ -790,6 +811,8 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if _is_protected_path(path, self.workspace):
+            return "error: path is protected"
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
@@ -891,6 +914,8 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if _is_protected_path(path, self.workspace):
+            return "error: path is protected"
         if not resolved.exists():
             return "error: file not found"
         if resolved.is_dir():
@@ -923,6 +948,14 @@ class WorkerAgent:
         # killing the direct child only.
         new_session = os.name == "posix"
         spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
+        # Sanitize environment: strip secrets and FURROW_* vars, keep only safe vars
+        safe_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.workspace),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        }
+        spawn_kwargs["env"] = safe_env
         try:
             if os.name == "posix":
                 proc = await asyncio.create_subprocess_exec(
@@ -949,8 +982,10 @@ class WorkerAgent:
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, asyncio.CancelledError):
             await self._kill_process_tree(proc, new_session)
+            if isinstance(sys.exc_info()[1], asyncio.CancelledError):
+                raise
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
