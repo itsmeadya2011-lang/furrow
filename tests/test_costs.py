@@ -122,6 +122,53 @@ def test_price_for_model_override_adds_a_new_model() -> None:
     assert price.output_per_million == 2.0
 
 
+def test_price_for_model_override_dot_and_dash_spellings_are_equivalent() -> None:
+    custom = ModelPricing(input_per_million=9.0, output_per_million=99.0)
+    # A dashed override of the (dotted) built-in must win both on an exact
+    # lookup and via the longest-prefix match for a dated id.
+    for model in ("gpt-4.1", "gpt-4.1-2025-04-14"):
+        price = price_for_model(model, {"gpt-4-1": custom})
+        assert price is not None
+        assert price == custom
+    # And vice versa.
+    price = price_for_model("gpt-4-1", {"gpt-4.1": custom})
+    assert price is not None
+    assert price == custom
+
+
+def test_price_for_model_override_dated_id_dot_and_dash_are_equivalent() -> None:
+    custom = ModelPricing(input_per_million=9.0, output_per_million=99.0)
+    price = price_for_model("claude-sonnet-4-20250514", {"claude-sonnet-4.20250514": custom})
+    assert price is not None
+    assert price == custom
+    price = price_for_model("claude-sonnet-4.20250514", {"claude-sonnet-4-20250514": custom})
+    assert price is not None
+    assert price == custom
+
+
+def test_price_for_model_override_underscore_and_case_are_equivalent() -> None:
+    custom = ModelPricing(input_per_million=9.0, output_per_million=99.0)
+    price = price_for_model("claude-sonnet-4", {"claude_sonnet_4": custom})
+    assert price is not None
+    assert price == custom
+    price = price_for_model("claude_sonnet_4", {"claude-sonnet-4": custom})
+    assert price is not None
+    assert price == custom
+    price = price_for_model("gpt-4o", {"GPT-4O": custom})
+    assert price is not None
+    assert price == custom
+
+
+def test_price_for_model_provider_prefixed_lookup_uses_normalized_override() -> None:
+    custom = ModelPricing(input_per_million=9.0, output_per_million=99.0)
+    price = price_for_model("openai/gpt-4.1", {"gpt-4-1": custom})
+    assert price is not None
+    assert price == custom
+    price = price_for_model("anthropic/claude-sonnet-4", {"claude_sonnet_4": custom})
+    assert price is not None
+    assert price == custom
+
+
 def test_estimate_cost_for_a_known_model() -> None:
     usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
     cost = estimate_cost("gpt-4o-mini", usage)

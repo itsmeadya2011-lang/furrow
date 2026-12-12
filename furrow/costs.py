@@ -152,8 +152,15 @@ def _candidates(model: str) -> list[str]:
 
 
 def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, ModelPricing]:
-    """The default table with the user-supplied overrides applied on top."""
-    table: dict[str, ModelPricing] = dict(DEFAULT_PRICING)
+    """The default table with the user-supplied overrides applied on top.
+
+    Keys are normalized (see :func:`_normalize`) and the table starts from
+    the normalized defaults, so an override whose spelling differs from a
+    built-in key only by ``.``/``_``/case *replaces* that built-in instead
+    of coexisting with it under a raw key that could shadow it on an exact
+    lookup.
+    """
+    table: dict[str, ModelPricing] = dict(_NORMALIZED_DEFAULT)
     if not pricing:
         return table
     for key, value in pricing.items():
@@ -162,7 +169,9 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
                 value = ModelPricing.model_validate(value)
             except Exception:
                 continue
-        table[str(key)] = value
+        normalized_key = _normalize(str(key))
+        if normalized_key:
+            table[normalized_key] = value
     return table
 
 
@@ -172,26 +181,16 @@ def price_for_model(
     """Resolve a model id to its price, or ``None`` when the model is unknown.
 
     A provider prefix (``anthropic/``, ``openai/``, ...) is stripped first, then
-    an exact match is attempted against the merged table (user overrides win
-    over :data:`DEFAULT_PRICING`), and finally the longest matching key prefix
-    is used (so ``claude-sonnet-4-20250514`` resolves through
-    ``claude-sonnet-4``).  Never raises.
+    an exact match is attempted against the merged (normalized) table -- user
+    overrides win over :data:`DEFAULT_PRICING` -- and finally the longest
+    matching key prefix is used (so ``claude-sonnet-4-20250514`` resolves
+    through ``claude-sonnet-4``).  Never raises.
     """
     try:
         if not isinstance(model, str) or not model.strip():
             return None
-        if pricing:
-            table = _merged_pricing(pricing)
-        else:
-            table = DEFAULT_PRICING
+        normalized = _merged_pricing(pricing) if pricing else _NORMALIZED_DEFAULT
         exact_candidates = _candidates(model)
-        for candidate in exact_candidates:
-            if candidate in table:
-                return table[candidate]
-        if pricing:
-            normalized = {_normalize(key): value for key, value in table.items()}
-        else:
-            normalized = _NORMALIZED_DEFAULT
         normalized_candidates = [_normalize(candidate) for candidate in exact_candidates]
         for candidate in normalized_candidates:
             if candidate in normalized:
