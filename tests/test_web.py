@@ -248,6 +248,20 @@ def test_index_script_resets_summary_when_a_run_starts(client: TestClient) -> No
         )
 
 
+def test_index_does_not_poll_status_on_a_timer(client: TestClient) -> None:
+    """The client does not poll status on a timer.
+
+    Status refreshes happen on the initial load and on websocket events
+    (task/done), not via a recurring ``setInterval`` timer.
+    """
+    html = client.get("/").text
+
+    assert "setInterval" not in html
+    assert "statusTimer" not in html
+    assert "setInterval" not in server.INDEX_HTML
+    assert "statusTimer" not in server.INDEX_HTML
+
+
 def test_api_state_without_state(client: TestClient) -> None:
     response = client.get("/api/state")
 
