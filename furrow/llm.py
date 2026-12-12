@@ -584,9 +584,11 @@ class LLMClient:
             usage=usage,
         )
 
-    async def read_file(self, path: str | Path) -> str:
+    async def read_file(self, path: str | Path, max_chars: int | None = None) -> str:
         async with aiofiles.open(path, encoding="utf-8") as f:
-            return await f.read()
+            if max_chars is None:
+                return await f.read()
+            return await f.read(max(0, max_chars))
 
     async def write_file(self, path: str | Path, content: str) -> None:
         p = Path(path)
@@ -594,7 +596,9 @@ class LLMClient:
         async with aiofiles.open(p, "w", encoding="utf-8") as f:
             await f.write(content)
 
-    def list_files(self, directory: str | Path) -> list[str]:
+    def list_files(
+        self, directory: str | Path, max_entries: int | None = None
+    ) -> list[str]:
         """List files under *directory*, as paths relative to it.
 
         Version-control internals, caches, virtualenvs, dependency installs,
@@ -602,9 +606,16 @@ class LLMClient:
         :data:`IGNORED_DIRECTORIES`): they are not first-party source and
         would otherwise bury the real files. A ``*.egg-info`` directory is
         skipped too. The result is sorted so the listing is deterministic.
+
+        When *max_entries* is set, the walk stops as soon as that many
+        entries have been collected, so at most that many paths are returned
+        (sorted) and a huge tree is never walked in full. The default
+        (``None``) walks the whole tree.
         """
         p = Path(directory)
         if not p.exists():
+            return []
+        if max_entries is not None and max_entries <= 0:
             return []
         results: list[str] = []
         for root, dirs, files in os.walk(p):
@@ -616,6 +627,9 @@ class LLMClient:
             ]
             for name in files:
                 results.append(os.path.relpath(os.path.join(root, name), p))
+                if max_entries is not None and len(results) >= max_entries:
+                    results.sort()
+                    return results
         results.sort()
         return results
 

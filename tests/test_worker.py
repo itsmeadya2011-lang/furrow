@@ -27,15 +27,21 @@ class FakeLLMClient:
     async def complete(self, prompt, system="", model=None):
         return ""
 
-    async def read_file(self, path):
-        return Path(path).read_text()
+    async def read_file(self, path, max_chars=None):
+        text = Path(path).read_text()
+        if max_chars is not None:
+            return text[: max(0, max_chars)]
+        return text
 
     async def write_file(self, path, content):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(content)
 
-    def list_files(self, directory):
-        return [str(p) for p in Path(directory).rglob("*") if p.is_file()]
+    def list_files(self, directory, max_entries=None):
+        entries = sorted(str(p) for p in Path(directory).rglob("*") if p.is_file())
+        if max_entries is not None:
+            return entries[: max(0, max_entries)]
+        return entries
 
 
 class LoopingLLMClient(FakeLLMClient):
@@ -323,9 +329,11 @@ async def test_list_files_caps_at_500_entries(tmp_path):
     agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
     out = await agent._list_files(".")
     lines = out.splitlines()
-    # 500 file lines plus one note telling the model 20 entries were omitted.
+    # 500 file lines plus one note telling the model entries were omitted
+    # (the exact count is unknown once the walk stops at the cap).
     assert len(lines) == 501
-    assert "20 more entries not shown" in lines[-1]
+    assert "more entries not shown" in lines[-1]
+    assert "list a subdirectory" in lines[-1]
 
 
 @pytest.mark.asyncio
@@ -1244,12 +1252,15 @@ async def test_list_files_runs_in_worker_thread(tmp_path):
     loop_thread = threading.get_ident()
     seen = {}
 
-    def slow_list(directory):
+    def slow_list(directory, max_entries=None):
         seen["tid"] = threading.get_ident()
         import time
         time.sleep(0.1)
         from pathlib import Path as _P
-        return [str(p) for p in _P(directory).rglob("*") if _P(p).is_file()]
+        entries = sorted(str(p) for p in _P(directory).rglob("*") if _P(p).is_file())
+        if max_entries is not None:
+            return entries[: max(0, max_entries)]
+        return entries
 
     client.list_files = slow_list
 
@@ -1345,7 +1356,11 @@ async def test_kill_process_tree_fallback_reaps_child():
 
 @pytest.mark.asyncio
 async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
-    """When the listing is capped, a note reports how many entries were omitted."""
+    """When the listing is capped, a note reports entries were omitted.
+
+    The walk stops at cap+1, so the exact omitted count is unknown and the
+    note must not claim one.
+    """
     from furrow.config import TaskModel
 
     for i in range(5):
@@ -1360,7 +1375,9 @@ async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
 
     lines = out.splitlines()
     assert len(lines) == 4  # 3 file lines + 1 note
-    assert "2 more entries not shown" in lines[-1]
+    assert "more entries not shown" in lines[-1]
+    assert "list a subdirectory" in lines[-1]
+    assert "2 more entries" not in lines[-1]
 
 
 @pytest.mark.asyncio
@@ -1395,7 +1412,7 @@ async def test_read_file_reports_total_size(tmp_path):
     out = await agent._read_file("big.txt")
 
     assert "[... output truncated ...]" in out
-    assert "25000 chars total" in out
+    assert "25000 bytes total" in out
 
 
 @pytest.mark.asyncio
@@ -1534,3 +1551,86 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_read_file_bounded_prefix_with_small_cap(tmp_path, monkeypatch):
+    """With a small monkeypatched cap, only the prefix plus a size note returns."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_READ_CHARS", 10)
+    (tmp_path / "big.txt").write_text("a" * 25)
+    (tmp_path / "small.txt").write_text("abc")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._read_file("big.txt")
+    assert out == "a" * 10 + "\n[... output truncated ...] (25 bytes total)"
+    # Small-file behavior is unchanged (byte-identical, no note).
+    assert await agent._read_file("small.txt") == "abc"
+
+
+@pytest.mark.asyncio
+async def test_search_caps_scanned_files_with_small_cap(tmp_path, monkeypatch):
+    """Search opens at most MAX_SEARCH_FILES files and says files were left out."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_FILES", 2)
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text("plain\n")
+    (tmp_path / "f0.txt").write_text("needle here\n")
+    (tmp_path / "f4.txt").write_text("needle unscanned\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("needle", ".")
+    assert "f0.txt:1: needle here" in out
+    assert "unscanned" not in out
+    assert "more files not searched" in out
+    assert "search a subdirectory" in out
+
+
+@pytest.mark.asyncio
+async def test_search_no_matches_but_files_unscanned(tmp_path, monkeypatch):
+    """A bare 'no matches' must not hide files that were never scanned."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_FILES", 2)
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text("plain\n")
+    (tmp_path / "f4.txt").write_text("needle unscanned\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("needle", ".")
+    assert out != "no matches"
+    assert "no matches" in out
+    assert "more files not searched" in out
+    assert "search a subdirectory" in out
+
+
+@pytest.mark.asyncio
+async def test_search_single_file_unaffected_by_file_cap(tmp_path, monkeypatch):
+    """Single-file search ignores MAX_SEARCH_FILES (only directory walks cap)."""
+    from furrow.config import TaskModel
+
+    monkeypatch.setattr("furrow.agents.worker.MAX_SEARCH_FILES", 0)
+    (tmp_path / "only.txt").write_text("needle here\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    out = await agent._search("needle", "only.txt")
+    assert "needle here" in out
+    assert "not searched" not in out

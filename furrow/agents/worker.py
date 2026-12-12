@@ -54,6 +54,10 @@ MAX_LIST_ENTRIES = 500
 # Maximum number of characters returned by the ``read_file`` tool.
 MAX_READ_CHARS = 20000
 
+# Maximum number of files the ``search`` tool opens. Files beyond this cap
+# are not scanned at all, and the result says so.
+MAX_SEARCH_FILES = 1000
+
 # Maximum number of matches returned by the ``search`` tool.
 MAX_SEARCH_RESULTS = 200
 
@@ -776,14 +780,18 @@ class WorkerAgent:
         if resolved is None:
             return "error: path escapes workspace"
         try:
-            content = await self.client.read_file(resolved)
+            # Read one char past the cap so a huge file is never loaded in
+            # full, while still knowing whether it was truncated.
+            content = await self.client.read_file(resolved, max_chars=MAX_READ_CHARS + 1)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
         if len(content) > MAX_READ_CHARS:
-            content = (
-                content[:MAX_READ_CHARS]
-                + f"\n[... output truncated ...] ({len(content)} chars total)"
-            )
+            try:
+                total_bytes = resolved.stat().st_size
+                size_note = f"{total_bytes} bytes total"
+            except OSError:
+                size_note = f"> {MAX_READ_CHARS} chars total"
+            content = content[:MAX_READ_CHARS] + f"\n[... output truncated ...] ({size_note})"
         return content
 
     async def _write_file(self, path: str, content: str) -> str:
@@ -804,13 +812,18 @@ class WorkerAgent:
         if resolved is None:
             return "error: path escapes workspace"
         try:
-            entries = await asyncio.to_thread(self.client.list_files, resolved)
+            # Request one past the cap so the walk stops early on huge trees
+            # while still showing whether anything was left out. The exact
+            # number omitted is not known once the walk is capped, so the
+            # note does not claim one.
+            entries = await asyncio.to_thread(
+                self.client.list_files, resolved, max_entries=MAX_LIST_ENTRIES + 1
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
         # Cap the listing at MAX_LIST_ENTRIES so huge trees cannot flood the
         # context, and tell the model when entries were left out so it knows
         # to list a subdirectory instead of assuming it saw everything.
-        total = len(entries)
         rels = []
         base = self.workspace.resolve()
         for e in entries[:MAX_LIST_ENTRIES]:
@@ -819,9 +832,8 @@ class WorkerAgent:
             except ValueError:
                 rels.append(str(e))
         text = "\n".join(rels)
-        omitted = total - len(rels)
-        if omitted > 0:
-            note = f"[... {omitted} more entries not shown; list a subdirectory ...]"
+        if len(entries) > MAX_LIST_ENTRIES:
+            note = "[... more entries not shown; list a subdirectory ...]"
             text = f"{text}\n{note}" if text else note
         return text
 
@@ -836,14 +848,20 @@ class WorkerAgent:
         except re.error as exc:
             return f"error: invalid pattern: {exc}"
 
-        def _scan() -> tuple[list[str], bool]:
+        def _scan() -> tuple[list[str], bool, bool]:
+            # Read the module-level cap at call time so tests can monkeypatch
+            # it small. One past the cap lets the listing stop walking early
+            # while still showing whether files were left unscanned.
+            cap = MAX_SEARCH_FILES
+            files_truncated = False
             if resolved.is_file():
                 files = [resolved]
             else:
-                entries = self.client.list_files(resolved)
+                entries = self.client.list_files(resolved, max_entries=cap + 1)
+                files_truncated = len(entries) > cap
                 files = [
                     Path(entry) if Path(entry).is_absolute() else resolved / entry
-                    for entry in entries
+                    for entry in entries[:cap]
                 ]
                 files = [f for f in files if f.is_file()]
             files.sort()
@@ -874,17 +892,27 @@ class WorkerAgent:
                                 )
                                 if len(matches) >= MAX_SEARCH_RESULTS:
                                     truncated = True
-                                    return matches, truncated
+                                    return matches, truncated, files_truncated
                 except OSError:
                     continue
-            return matches, truncated
+            return matches, truncated, files_truncated
 
-        matches, truncated = await asyncio.to_thread(_scan)
+        matches, truncated, files_truncated = await asyncio.to_thread(_scan)
+        notes: list[str] = []
+        if truncated:
+            notes.append(f"[... more matches not shown; {len(matches)} shown ...]")
+        if files_truncated:
+            notes.append(
+                f"[... more files not searched; search a subdirectory "
+                f"(only the first {MAX_SEARCH_FILES} files were searched) ...]"
+            )
         if not matches:
+            if notes:
+                return "no matches\n" + "\n".join(notes)
             return "no matches"
         text = "\n".join(matches)
-        if truncated:
-            text = f"{text}\n[... more matches not shown; {len(matches)} shown ...]"
+        if notes:
+            text = f"{text}\n" + "\n".join(notes)
         return text
 
     async def _delete_file(self, path: str) -> str:

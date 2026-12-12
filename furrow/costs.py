@@ -16,6 +16,7 @@ circular.  Token counts are therefore read by duck typing instead.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -180,18 +181,16 @@ def price_for_model(
     try:
         if not isinstance(model, str) or not model.strip():
             return None
-        if pricing:
-            table = _merged_pricing(pricing)
-        else:
-            table = DEFAULT_PRICING
+        table = _merged_pricing(pricing) if pricing else DEFAULT_PRICING
         exact_candidates = _candidates(model)
         for candidate in exact_candidates:
             if candidate in table:
                 return table[candidate]
-        if pricing:
-            normalized = {_normalize(key): value for key, value in table.items()}
-        else:
-            normalized = _NORMALIZED_DEFAULT
+        normalized = (
+            {_normalize(key): value for key, value in table.items()}
+            if pricing
+            else _NORMALIZED_DEFAULT
+        )
         normalized_candidates = [_normalize(candidate) for candidate in exact_candidates]
         for candidate in normalized_candidates:
             if candidate in normalized:
@@ -217,9 +216,11 @@ def _token_count(usage: Any, field: str) -> float:
     try:
         value = getattr(usage, field, 0) or 0
         count = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    return max(0.0, count)
+    if not math.isfinite(count) or count <= 0:
+        return 0.0
+    return count
 
 
 def estimate_cost(
@@ -240,7 +241,7 @@ def estimate_cost(
             + _token_count(usage, "output_tokens") / 1_000_000.0
             * float(entry.output_per_million)
         )
-        if cost <= 0:
+        if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
     except Exception:

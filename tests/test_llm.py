@@ -1389,3 +1389,34 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+async def test_read_file_max_chars_caps_the_read(tmp_path):
+    """max_chars bounds the read; the default still reads the whole file."""
+    client = LLMClient()
+    path = tmp_path / "f.txt"
+    path.write_text("abcdef", encoding="utf-8")
+
+    assert await client.read_file(path, max_chars=3) == "abc"
+    assert await client.read_file(path, max_chars=0) == ""
+    assert await client.read_file(path, max_chars=100) == "abcdef"
+    assert await client.read_file(path) == "abcdef"
+
+
+def test_list_files_max_entries_caps_the_listing(tmp_path):
+    """max_entries stops the walk early and returns at most that many, sorted."""
+    client = LLMClient()
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "e.txt").write_text("x")
+    full = client.list_files(tmp_path)
+    assert len(full) == 5
+
+    capped = client.list_files(tmp_path, max_entries=2)
+    assert len(capped) == 2
+    assert capped == sorted(capped)
+    assert set(capped) <= set(full)
+
+    assert client.list_files(tmp_path, max_entries=0) == []
+    assert client.list_files(tmp_path, max_entries=100) == full
+

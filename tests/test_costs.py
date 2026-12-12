@@ -168,6 +168,36 @@ def test_estimate_cost_never_raises() -> None:
     assert estimate_cost("gpt-4o", None) == 0.0  # type: ignore[arg-type]
 
 
+def test_estimate_cost_non_finite_token_counts_contribute_zero() -> None:
+    class _Usage:
+        def __init__(self, input_tokens, output_tokens) -> None:
+            self.input_tokens = input_tokens
+            self.output_tokens = output_tokens
+
+    for bad in (float("nan"), float("inf"), float("-inf"), "nan", "inf", "-inf"):
+        # Both sides malformed: no cost at all.
+        assert estimate_cost("gpt-4o", _Usage(bad, bad)) == 0.0  # type: ignore[arg-type]
+        # Only the malformed side contributes nothing; the valid side counts.
+        # gpt-4o output is 10.0 per million, so 1M output tokens cost 10.0.
+        assert estimate_cost("gpt-4o", _Usage(bad, 1_000_000)) == 10.0  # type: ignore[arg-type]
+        assert estimate_cost("gpt-4o", _Usage(1_000_000, bad)) == 2.5  # type: ignore[arg-type]
+
+    # Negative malformed counts (numeric or string) also contribute zero.
+    assert estimate_cost("gpt-4o", _Usage(-1, "-100")) == 0.0  # type: ignore[arg-type]
+
+
+def test_estimate_cost_non_finite_price_is_zero() -> None:
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    for bad_price in (float("inf"), float("-inf"), float("nan")):
+        # ModelPricing accepts a non-finite price; estimate_cost must not
+        # propagate it into an inf/nan estimate.
+        entry = ModelPricing(
+            input_per_million=bad_price, output_per_million=bad_price
+        )
+        cost = estimate_cost("my-model", usage, {"my-model": entry})
+        assert cost == 0.0
+
+
 def test_price_for_model_cached_default_and_override() -> None:
     # default path
     price = price_for_model("claude-sonnet-4-20250514")
