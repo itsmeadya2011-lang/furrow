@@ -361,6 +361,9 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # Re-planned as new work (different description or files):
+                        # start with a fresh attempt counter.
+                        old.attempts = 0
                         pt.status = "pending"
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
