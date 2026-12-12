@@ -622,6 +622,56 @@ async def api_status() -> dict[str, Any]:
     }
 
 
+@app.get("/api/metrics")
+async def api_metrics() -> dict[str, Any]:
+    """Metrics for the current run and server."""
+    orchestrator = _CURRENT.get("orchestrator")
+    result = _CURRENT.get("result")
+    
+    # Server-level metrics
+    server_metrics = {
+        "active_tasks": _CURRENT.get("running", False),
+        "total_background_tasks": len(_TASKS),
+        "event_bus_subscribers": 0,  # Would need access to bus
+        "uptime_seconds": 0,  # Could track server start time
+    }
+    
+    # Run-level metrics
+    run_metrics = {}
+    if orchestrator is not None:
+        status = orchestrator.status()
+        run_metrics = {
+            "cycles": status.get("cycles", 0),
+            "tasks_total": len(status.get("tasks", [])),
+            "tasks_completed": sum(1 for t in status.get("tasks", []) if t.get("status") == "completed"),
+            "tasks_failed": sum(1 for t in status.get("tasks", []) if t.get("status") == "failed"),
+            "tasks_running": sum(1 for t in status.get("tasks", []) if t.get("status") == "running"),
+            "tasks_pending": sum(1 for t in status.get("tasks", []) if t.get("status") == "pending"),
+            "tasks_blocked": sum(1 for t in status.get("tasks", []) if t.get("status") == "blocked"),
+            "llm_usage": status.get("usage", {}),
+        }
+    elif result is not None:
+        run_metrics = {
+            "cycles": result.cycles,
+            "tasks_completed": result.tasks_completed,
+            "tasks_failed": result.tasks_failed,
+            "tasks_blocked": getattr(result, "tasks_blocked", 0),
+            "tests_run": getattr(result, "tests_run", 0),
+            "llm_usage": result.usage.model_dump() if result.usage else {},
+        }
+    
+    return {
+        "server": server_metrics,
+        "run": run_metrics,
+    }
+
+
+@app.get("/health")
+async def health_check() -> dict[str, str]:
+    """Health check endpoint for load balancers."""
+    return {"status": "healthy"}
+
+
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""

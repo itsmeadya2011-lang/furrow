@@ -923,6 +923,8 @@ class WorkerAgent:
         # killing the direct child only.
         new_session = os.name == "posix"
         spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
+        # Strip sensitive environment variables from subprocess
+        spawn_kwargs["env"] = self._sanitize_env()
         try:
             if os.name == "posix":
                 proc = await asyncio.create_subprocess_exec(
@@ -961,6 +963,27 @@ class WorkerAgent:
         if proc.returncode is not None and proc.returncode != 0:
             combined += f"\n[exit status {proc.returncode}]"
         return combined
+
+    def _sanitize_env(self) -> dict[str, str]:
+        """Return a copy of the environment with sensitive variables removed."""
+        sensitive_prefixes = (
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "FURROW_ANTHROPIC_API_KEY",
+            "FURROW_OPENAI_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "GITLAB_TOKEN",
+            "SSH_AUTH_SOCK",
+        )
+        env = dict(os.environ)
+        for key in list(env.keys()):
+            if any(key.startswith(prefix) for prefix in sensitive_prefixes):
+                env.pop(key, None)
+        return env
 
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:

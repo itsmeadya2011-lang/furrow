@@ -174,6 +174,7 @@ def parse_plan(text: str) -> Plan:
     - if it is not a mapping raise ValueError
     - accept missing 'rationale' (default '') and missing 'tasks' (default [])
     - validate tasks via TaskModel
+    - validate: max 5 tasks, unique IDs, dependencies reference existing tasks
     - on any failure raise ValueError whose message includes the underlying reason
       and a short excerpt (first 300 chars) of the original text"""
     try:
@@ -186,13 +187,30 @@ def parse_plan(text: str) -> Plan:
             tasks_data = []
         tasks = []
         if isinstance(tasks_data, list):
+            # Validate task count
+            if len(tasks_data) > 5:
+                raise ValueError(f"Too many tasks: {len(tasks_data)} (max 5)")
+            # Check for duplicate IDs
+            seen_ids = set()
             for t in tasks_data:
                 if isinstance(t, dict):
+                    task_id = t.get("id")
+                    if task_id in seen_ids:
+                        raise ValueError(f"Duplicate task ID: {task_id}")
+                    seen_ids.add(task_id)
                     tasks.append(TaskModel(**t))
                 else:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        
+        # Validate dependencies reference existing task IDs
+        all_ids = {t.id for t in tasks}
+        for t in tasks:
+            for dep in t.dependencies:
+                if dep not in all_ids:
+                    raise ValueError(f"Task {t.id} references unknown dependency: {dep}")
+        
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]

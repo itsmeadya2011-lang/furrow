@@ -20,7 +20,7 @@ from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
-from furrow.logging import configure_logging
+from furrow.logging import configure_logging, CorrelationContext, set_correlation_id
 
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
@@ -135,6 +135,9 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
 
 def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     """Run the orchestrator and print the summary of the result."""
+    # Set correlation ID for this run
+    correlation_id = set_correlation_id()
+    
     store = StateStore(run_settings.state_path())
     orchestrator = Orchestrator(
         goal=goal,
@@ -252,9 +255,26 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
-def web(host: str, port: int) -> None:
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option("--model", default=None, help="Override the LLM model.")
+def web(host: str, port: int, workspace: Path | None, model: str | None) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run
+    from furrow.config import settings as global_settings
+    
+    # Apply workspace and model overrides to global settings for the web server
+    if workspace is not None:
+        global_settings.workspace = workspace
+    if model is not None:
+        global_settings.model = model
+        global_settings.planner_model = model
+        global_settings.worker_model = model
+        global_settings.tester_model = model
 
     try:
         run(host=host, port=port)

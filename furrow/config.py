@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,13 @@ class TaskStatus(str, Enum):
     SKIPPED = "skipped"
 
 
+class TaskPriority(int, Enum):
+    LOW = 0
+    NORMAL = 50
+    HIGH = 100
+    CRITICAL = 200
+
+
 class TaskModel(BaseModel):
     id: str
     description: str
@@ -37,6 +45,7 @@ class TaskModel(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
+    priority: int = Field(default=TaskPriority.NORMAL, ge=0, le=1000)
 
     @field_validator("status", mode="before")
     @classmethod
@@ -48,6 +57,27 @@ class TaskModel(BaseModel):
         if s in known:
             return s
         return "pending"
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _normalize_priority(cls, v: Any) -> int:
+        if isinstance(v, str):
+            v = v.strip().lower()
+            if v in {"low", "0"}:
+                return TaskPriority.LOW
+            if v in {"normal", "medium", "50"}:
+                return TaskPriority.NORMAL
+            if v in {"high", "100"}:
+                return TaskPriority.HIGH
+            if v in {"critical", "200"}:
+                return TaskPriority.CRITICAL
+            try:
+                return int(v)
+            except ValueError:
+                return TaskPriority.NORMAL
+        if isinstance(v, (int, float)):
+            return max(0, min(1000, int(v)))
+        return TaskPriority.NORMAL
 
 
 class Plan(BaseModel):
@@ -148,6 +178,51 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_for_run(self) -> list[str]:
+        """Validate settings for a run and return list of warnings/errors.
+        
+        Returns:
+            List of validation messages. Errors indicate missing required configuration.
+            Warnings indicate potential issues but don't block execution.
+        """
+        issues: list[str] = []
+        
+        # Check API keys for provider
+        if self.provider == Provider.ANTHROPIC:
+            if not self.anthropic_api_key and not os.getenv("ANTHROPIC_API_KEY"):
+                issues.append("ERROR: ANTHROPIC_API_KEY not set (required for anthropic provider)")
+        elif self.provider == Provider.OPENAI:
+            if not self.openai_api_key and not os.getenv("OPENAI_API_KEY"):
+                issues.append("ERROR: OPENAI_API_KEY not set (required for openai provider)")
+        elif self.provider == Provider.OLLAMA:
+            # Ollama doesn't require an API key but needs a reachable server
+            pass
+        
+        # Check max_cycles is reasonable
+        if self.max_cycles > 1000:
+            issues.append(f"WARNING: max_cycles={self.max_cycles} is very high; consider setting a lower limit")
+        
+        # Check timeouts are reasonable
+        if self.command_timeout < 30:
+            issues.append(f"WARNING: command_timeout={self.command_timeout}s is very low")
+        if self.test_timeout < 30:
+            issues.append(f"WARNING: test_timeout={self.test_timeout}s is very low")
+        
+        # Check workspace exists
+        if not self.workspace.exists():
+            issues.append(f"WARNING: workspace path does not exist: {self.workspace}")
+        elif not self.workspace.is_dir():
+            issues.append(f"ERROR: workspace path is not a directory: {self.workspace}")
+        
+        # Check model pricing for unknown models
+        from furrow.costs import price_for_model
+        for model_attr in ("model", "planner_model", "worker_model", "tester_model"):
+            model_name = getattr(self, model_attr)
+            if price_for_model(model_name, self.pricing_overrides()) is None:
+                issues.append(f"WARNING: No pricing data for model '{model_name}' (cost will be $0.00)")
+        
+        return issues
 
 
 settings = Settings()

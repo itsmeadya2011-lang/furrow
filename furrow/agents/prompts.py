@@ -14,12 +14,14 @@ Return JSON only (no markdown, no explanation) with this shape:
       "id": "1",
       "description": "Implement user authentication with JWT",
       "files": ["src/auth.py", "tests/test_auth.py"],
-      "dependencies": []
+      "dependencies": [],
+      "priority": 50
     }
   ],
   "rationale": "Brief explanation of the plan"
 }
 
+Priority levels: 0=low, 50=normal, 100=high, 200=critical. Higher priority tasks run first within a wave.
 If the goal is too large for one cycle, say so in rationale and break it
 into the most critical first slice."""
 

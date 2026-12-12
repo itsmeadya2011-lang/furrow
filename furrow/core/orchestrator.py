@@ -375,6 +375,7 @@ class Orchestrator:
                 old.files = pt.files
                 old.dependencies = pt.dependencies
                 old.status = pt.status
+                old.priority = getattr(pt, "priority", 50)
                 # A freshly planned task carries result=None and error=None,
                 # so never let that wipe a result or error already recorded by
                 # a previous cycle. Only adopt non-None values from the plan.
@@ -397,7 +398,12 @@ class Orchestrator:
             if not wave:
                 for t in remaining:
                     t.status = "blocked"
+                    self.event_bus.emit(
+                        Event(type=EventType.LOG, message=f"task {t.id} blocked by circular dependency")
+                    )
                 break
+            # Sort by priority (higher first) within the wave
+            wave.sort(key=lambda t: getattr(t, "priority", 50), reverse=True)
             waves.append(wave)
             for t in wave:
                 done.add(t.id)

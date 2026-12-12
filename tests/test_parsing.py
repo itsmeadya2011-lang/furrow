@@ -193,3 +193,41 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_validates_max_five_tasks():
+    tasks = [{"id": str(i), "description": f"task {i}"} for i in range(6)]
+    text = '{"tasks": ' + str(tasks).replace("'", '"') + ', "rationale": "too many"}'
+    with pytest.raises(ValueError, match="Too many tasks"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_validates_unique_ids():
+    text = '{"tasks": [{"id": "t1", "description": "a"}, {"id": "t1", "description": "b"}], "rationale": "dup"}'
+    with pytest.raises(ValueError, match="Duplicate task ID"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_validates_dependencies_exist():
+    text = '{"tasks": [{"id": "t1", "description": "a", "dependencies": ["t2"]}], "rationale": "missing dep"}'
+    with pytest.raises(ValueError, match="unknown dependency"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_validates_dependencies_in_same_plan():
+    text = '{"tasks": [{"id": "t1", "description": "a", "dependencies": ["t2"]}, {"id": "t2", "description": "b"}], "rationale": "ok"}'
+    plan = parsing.parse_plan(text)
+    assert len(plan.tasks) == 2
+    assert plan.tasks[0].dependencies == ["t2"]
+
+
+def test_parse_plan_accepts_priority_field():
+    text = '{"tasks": [{"id": "t1", "description": "a", "priority": 100}], "rationale": "ok"}'
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].priority == 100
+
+
+def test_parse_plan_accepts_string_priority():
+    text = '{"tasks": [{"id": "t1", "description": "a", "priority": "high"}], "rationale": "ok"}'
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].priority == 100

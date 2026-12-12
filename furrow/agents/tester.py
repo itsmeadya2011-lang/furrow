@@ -199,6 +199,27 @@ class TesterAgent:
         with contextlib.suppress(Exception):
             await proc.wait()
 
+    def _sanitize_env(self) -> dict[str, str]:
+        """Return a copy of the environment with sensitive variables removed."""
+        sensitive_prefixes = (
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "FURROW_ANTHROPIC_API_KEY",
+            "FURROW_OPENAI_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "GITLAB_TOKEN",
+            "SSH_AUTH_SOCK",
+        )
+        env = dict(os.environ)
+        for key in list(env.keys()):
+            if any(key.startswith(prefix) for prefix in sensitive_prefixes):
+                env.pop(key, None)
+        return env
+
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
@@ -389,6 +410,8 @@ class TesterAgent:
             spawn_kwargs: dict[str, Any] = {}
             if os.name == "posix":
                 spawn_kwargs["start_new_session"] = True
+            # Strip sensitive environment variables from subprocess
+            spawn_kwargs["env"] = self._sanitize_env()
 
             spawn_failed = False
             spawn_error = ""

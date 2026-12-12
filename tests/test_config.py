@@ -307,3 +307,44 @@ def test_settings_test_command_empty_becomes_none():
 def test_settings_test_command_non_blank_preserved_verbatim():
     assert Settings(test_command="pytest -q").test_command == "pytest -q"
 
+
+def test_validate_for_run_detects_missing_api_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    s = Settings(provider=Provider.ANTHROPIC, anthropic_api_key=None, _env_file=None)
+    issues = s.validate_for_run()
+    assert any("ANTHROPIC_API_KEY" in issue for issue in issues)
+
+
+def test_validate_for_run_accepts_openai_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    s = Settings(provider=Provider.OPENAI, openai_api_key=None, _env_file=None)
+    issues = s.validate_for_run()
+    assert any("OPENAI_API_KEY" in issue for issue in issues)
+
+
+def test_validate_for_run_warns_high_max_cycles():
+    s = Settings(max_cycles=2000)
+    issues = s.validate_for_run()
+    assert any("max_cycles" in issue and "very high" in issue for issue in issues)
+
+
+def test_validate_for_run_warns_low_timeouts():
+    s = Settings(command_timeout=10, test_timeout=10)
+    issues = s.validate_for_run()
+    assert any("command_timeout" in issue and "very low" in issue for issue in issues)
+    assert any("test_timeout" in issue and "very low" in issue for issue in issues)
+
+
+def test_validate_for_run_warns_unknown_model_pricing():
+    s = Settings(model="unknown-model-12345")
+    issues = s.validate_for_run()
+    assert any("No pricing data" in issue for issue in issues)
+
+
+def test_validate_for_run_ok_with_env_keys(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    s = Settings(provider=Provider.ANTHROPIC, anthropic_api_key=None, _env_file=None)
+    issues = s.validate_for_run()
+    # Should not have ERROR about missing API key
+    assert not any("ERROR" in issue and "API_KEY" in issue for issue in issues)
+

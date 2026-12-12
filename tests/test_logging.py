@@ -50,3 +50,50 @@ def test_logger_usable_before_and_after_configure() -> None:
 def test_stdlib_level_attribute_exists() -> None:
     # Sanity: level string maps onto logging levels in the implementation.
     assert logging.INFO == 20
+
+
+def test_set_and_get_correlation_id() -> None:
+    furrow_logging.clear_correlation_id()
+    assert furrow_logging.get_correlation_id() is None
+    
+    cid = furrow_logging.set_correlation_id("test-123")
+    assert cid == "test-123"
+    assert furrow_logging.get_correlation_id() == "test-123"
+    
+    # Auto-generate when None provided
+    cid2 = furrow_logging.set_correlation_id()
+    assert cid2 is not None
+    assert len(cid2) == 8
+    assert furrow_logging.get_correlation_id() == cid2
+    
+    furrow_logging.clear_correlation_id()
+    assert furrow_logging.get_correlation_id() is None
+
+
+def test_correlation_context_manager() -> None:
+    furrow_logging.clear_correlation_id()
+    assert furrow_logging.get_correlation_id() is None
+    
+    with furrow_logging.CorrelationContext("ctx-123") as cid:
+        assert cid == "ctx-123"
+        assert furrow_logging.get_correlation_id() == "ctx-123"
+        
+        # Nested context
+        with furrow_logging.CorrelationContext("nested-456") as nested_cid:
+            assert nested_cid == "nested-456"
+            assert furrow_logging.get_correlation_id() == "nested-456"
+        
+        # Back to outer
+        assert furrow_logging.get_correlation_id() == "ctx-123"
+    
+    # Cleared after exit
+    assert furrow_logging.get_correlation_id() is None
+
+
+def test_correlation_context_auto_generates() -> None:
+    furrow_logging.clear_correlation_id()
+    with furrow_logging.CorrelationContext() as cid:
+        assert cid is not None
+        assert len(cid) == 8
+        assert furrow_logging.get_correlation_id() == cid
+    assert furrow_logging.get_correlation_id() is None
