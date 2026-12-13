@@ -121,6 +121,8 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |
 | `FURROW_MODEL_PRICING` | (built-in table) | JSON object mapping model ids to `{"input_per_million": ..., "output_per_million": ...}` prices |
+| `FURROW_MAX_COST_USD` | `0.0` | Maximum estimated cost in USD before stopping (0 = disabled) |
+| `FURROW_MAX_TIME_SECONDS` | `0.0` | Maximum wall-clock time in seconds before stopping (0 = disabled) |
 
 A `.env` file is read automatically via pydantic-settings.
 

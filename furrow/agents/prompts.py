@@ -111,4 +111,19 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "edit_file",
+        "description": "make targeted edits to a file using a unified diff/patch format. "
+                       "Provide the file path and a diff with the changes to apply. "
+                       "The diff should use the standard unified diff format "
+                       "(e.g., @@ -start,count +start,count @@).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "diff": {"type": "string"},
+            },
+            "required": ["path", "diff"],
+        },
+    },
 ]

@@ -287,6 +287,67 @@ class TesterAgent:
 
         return None
 
+    def detect_lint_commands(self) -> list[list[str]]:
+        """Detect lint/typecheck commands for the project."""
+        commands: list[list[str]] = []
+        
+        # Python linting/typechecking
+        if (self.workspace / "pyproject.toml").is_file():
+            # Check for ruff
+            if (self.workspace / "ruff.toml").is_file() or self._has_pyproject_tool("ruff"):
+                commands.append([sys.executable, "-m", "ruff", "check", "."])
+            # Check for mypy
+            if (self.workspace / "mypy.ini").is_file() or self._has_pyproject_tool("mypy"):
+                commands.append([sys.executable, "-m", "mypy", "."])
+            # Check for pylint
+            if (self.workspace / "pylintrc").is_file() or (self.workspace / ".pylintrc").is_file():
+                commands.append([sys.executable, "-m", "pylint", "."])
+        
+        # Node.js linting
+        if (self.workspace / "package.json").is_file():
+            try:
+                with open(self.workspace / "package.json", encoding="utf-8") as fh:
+                    pkg_data = json.load(fh)
+                scripts = pkg_data.get("scripts", {})
+                if "lint" in scripts:
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        commands.append(["pnpm", "lint"])
+                    elif (self.workspace / "yarn.lock").is_file():
+                        commands.append(["yarn", "lint"])
+                    else:
+                        commands.append(["npm", "run", "lint"])
+                if "typecheck" in scripts or "check" in scripts:
+                    script = "typecheck" if "typecheck" in scripts else "check"
+                    if (self.workspace / "pnpm-lock.yaml").is_file():
+                        commands.append(["pnpm", script])
+                    elif (self.workspace / "yarn.lock").is_file():
+                        commands.append(["yarn", script])
+                    else:
+                        commands.append(["npm", "run", script])
+            except (OSError, UnicodeError, ValueError):
+                pass
+        
+        # Rust linting
+        if (self.workspace / "Cargo.toml").is_file():
+            commands.append(["cargo", "clippy", "-q", "--", "-D", "warnings"])
+        
+        # Go linting
+        if (self.workspace / "go.mod").is_file():
+            commands.append(["go", "vet", "./..."])
+            if (self.workspace / "golangci.yml").is_file() or (self.workspace / ".golangci.yml").is_file():
+                commands.append(["golangci-lint", "run"])
+        
+        return commands
+
+    def _has_pyproject_tool(self, tool_name: str) -> bool:
+        """Check if a tool is configured in pyproject.toml."""
+        pyproject = self.workspace / "pyproject.toml"
+        try:
+            content = pyproject.read_text(encoding="utf-8")
+            return f"tool.{tool_name}" in content or f"[{tool_name}]" in content
+        except (OSError, UnicodeError):
+            return False
+
     def _finalize(
         self,
         *,
@@ -370,8 +431,46 @@ class TesterAgent:
         summary = " ".join(part for part in notes if part).strip()
         return TestResult(passed=passed, summary=summary, failures=failures)
 
+    async def _run_command_with_timeout(self, cmd: list[str], timeout: float) -> tuple[int, str, bool, bool, str]:
+        """Run a command with timeout. Returns (returncode, combined_output, spawn_failed, timed_out, spawn_error)."""
+        spawn_kwargs: dict[str, Any] = {}
+        if os.name == "posix":
+            spawn_kwargs["start_new_session"] = True
+
+        spawn_error = ""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(self.workspace),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
+            )
+        except Exception as exc:
+            message = str(exc)
+            spawn_error = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+            return 1, "", True, False, spawn_error
+        else:
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                await self._kill_process_tree(proc)
+                return 1, f"Command timed out after {timeout:g}s.", False, True, ""
+            else:
+                returncode = proc.returncode if proc.returncode is not None else 0
+                combined = (
+                    stdout.decode("utf-8", errors="replace")
+                    + "\n"
+                    + stderr.decode("utf-8", errors="replace")
+                )
+                if len(combined) > 20000:
+                    combined = "[... output truncated ...]\n" + combined[-20000:]
+                return returncode, combined, False, False, ""
+
     async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
         try:
+            # Original behavior: detect single test command
             cmd = await self.detect_command()
             if cmd is None:
                 return TestResult(
@@ -381,56 +480,23 @@ class TesterAgent:
                     failures=[],
                 )
 
-            # The test-suite timeout is a separate concern from the LLM request
-            # timeout: `request_timeout` bounds a single API call, while a test
-            # suite may legitimately run for minutes.
             timeout = resolve_test_timeout(self.settings)
+            returncode, combined, spawn_failed, timed_out, spawn_error = await self._run_command_with_timeout(cmd, timeout)
 
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
+            if spawn_failed:
+                summary = f"The test runner could not be started: {spawn_error}. The tests did not run."
+                return TestResult(
+                    passed=False,
+                    summary=summary,
+                    failures=[f"test runner could not be started: {spawn_error}"],
+                )
 
-            spawn_failed = False
-            spawn_error = ""
-            timed_out = False
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            except Exception as exc:
-                # The runner could not even be started.  That is an
-                # infrastructure error, not a test failure, and it has to be
-                # distinguishable from "the tests ran and failed".
-                spawn_failed = True
-                message = str(exc)
-                spawn_error = (
-                    f"{type(exc).__name__}: {message}" if message else type(exc).__name__
-                )
-                returncode = 1
-                stdout = b""
-                stderr = b""
+            if timed_out or returncode != 0:
+                pass
             else:
-                try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
-                    timed_out = True
-                    returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
-                else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
+                pass
 
-            combined = (
-                stdout.decode("utf-8", errors="replace")
-                + "\n"
-                + stderr.decode("utf-8", errors="replace")
-            )
+            # Truncate combined output if too long, keeping tail
             if len(combined) > 20000:
                 combined = "[... output truncated ...]\n" + combined[-20000:]
 
@@ -439,12 +505,18 @@ class TesterAgent:
                 # A runner that never started has no output worth summarising.
                 prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
                 try:
-                    response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
-                    )
-                    llm_result = parse_test_result(response)
+                    # Try structured output first
+                    llm_result = await self.client.complete_structured(
+                        TestResult, prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                    )  # type: ignore[assignment]
                 except Exception:
-                    llm_result = None
+                    try:
+                        response = await self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        )
+                        llm_result = parse_test_result(response)
+                    except Exception:
+                        llm_result = None
 
             return self._finalize(
                 llm_result=llm_result,
@@ -455,6 +527,107 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            return TestResult(
+                passed=False,
+                summary=f"Tester error: {message}",
+                failures=[f"tester error: {message}"],
+            )
+
+    async def run_with_lint(self, goal: str, tasks: list[TaskModel]) -> TestResult:
+        """Extended run that also executes lint/typecheck commands."""
+        try:
+            # Detect all verification commands
+            test_cmd = await self.detect_command()
+            lint_cmds = self.detect_lint_commands()
+            
+            all_commands: list[tuple[str, list[str]]] = []
+            if test_cmd:
+                all_commands.append(("test", test_cmd))
+            for i, lint_cmd in enumerate(lint_cmds):
+                all_commands.append((f"lint_{i}", lint_cmd))
+            
+            if not all_commands:
+                return TestResult(
+                    passed=True,
+                    skipped=True,
+                    summary="No test runner or lint commands detected for this project (verification skipped).",
+                    failures=[],
+                )
+
+            timeout = resolve_test_timeout(self.settings)
+            
+            # Run all commands
+            all_outputs: list[tuple[str, int, str, bool, bool]] = []  # (name, returncode, output, spawn_failed, timed_out)
+            overall_passed = True
+            all_failures: list[str] = []
+            summaries: list[str] = []
+            
+            for name, cmd in all_commands:
+                returncode, output, spawn_failed, timed_out, spawn_error = await self._run_command_with_timeout(cmd, timeout)
+                
+                if spawn_failed:
+                    overall_passed = False
+                    all_failures.append(f"{name}: runner could not be started: {spawn_error}")
+                    summaries.append(f"{name}: infrastructure error - {spawn_error}")
+                    continue
+                
+                if timed_out:
+                    overall_passed = False
+                    all_failures.append(f"{name}: timed out after {timeout:g}s")
+                    summaries.append(f"{name}: timed out")
+                    continue
+                
+                if returncode != 0:
+                    overall_passed = False
+                    summaries.append(f"{name}: exited with status {returncode}")
+                    # Extract failures from output
+                    failures = _extract_failures(output)
+                    all_failures.extend([f"{name}: {f}" for f in failures])
+                else:
+                    summaries.append(f"{name}: passed")
+                
+                all_outputs.append((name, returncode, output, spawn_failed, timed_out))
+
+            # Combine all outputs for LLM analysis
+            combined = "\n\n".join(f"=== {name} ===\n{output}" for name, _, output, _, _ in all_outputs)
+            
+            # Get LLM verdict on combined output
+            llm_result: TestResult | None = None
+            if not all(o[3] for o in all_outputs):  # Not all spawn_failed
+                prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nVerification output:\n" + combined
+                try:
+                    # Try structured output first
+                    llm_result = await self.client.complete_structured(
+                        TestResult, prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                    )  # type: ignore[assignment]
+                except Exception:
+                    try:
+                        response = await self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        )
+                        llm_result = parse_test_result(response)
+                    except Exception:
+                        llm_result = None
+
+            # Finalize: exit codes are ground truth, but LLM can add context
+            if not overall_passed:
+                # At least one command failed
+                passed = False
+                if llm_result and llm_result.passed:
+                    summaries.append("LLM reported pass but exit codes indicate failure; exit codes are authoritative.")
+            else:
+                # All commands passed
+                passed = True
+                if llm_result and not llm_result.passed:
+                    summaries.append("All commands passed but LLM reported failure; exit codes are authoritative.")
+            
+            if not all_failures and not passed:
+                all_failures = ["Verification failed (see summaries)"]
+            
+            summary = " ".join(summaries)
+            return TestResult(passed=passed, summary=summary, failures=all_failures)
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

@@ -50,6 +50,9 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._start_time: float = 0.0
+        import time
+        self._start_time = time.monotonic()
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -172,6 +175,20 @@ class Orchestrator:
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
+            # Budget enforcement checks
+            if self.settings.max_cost_usd and self._usage.cost_usd >= self.settings.max_cost_usd:
+                self._stopped_reason = f"max cost exceeded (${self._usage.cost_usd:.4f} >= ${self.settings.max_cost_usd:.4f})"
+                self.event_bus.emit(Event(type=EventType.LOG, message=self._stopped_reason))
+                break
+            
+            if self.settings.max_time_seconds:
+                import time
+                elapsed = time.monotonic() - self._start_time
+                if elapsed >= self.settings.max_time_seconds:
+                    self._stopped_reason = f"max time exceeded ({elapsed:.1f}s >= {self.settings.max_time_seconds:.1f}s)"
+                    self.event_bus.emit(Event(type=EventType.LOG, message=self._stopped_reason))
+                    break
+            
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
@@ -557,7 +574,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

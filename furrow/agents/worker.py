@@ -750,6 +750,8 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "edit_file":
+            return await self._edit_file(str(args.get("path", "")), str(args.get("diff", "")))
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +904,117 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _edit_file(self, path: str, diff: str) -> str:
+        """Apply a unified diff to a file."""
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        
+        # Apply the unified diff
+        new_content = self._apply_unified_diff(content, diff)
+        if new_content is None:
+            return "error: failed to apply diff (malformed or no match)"
+        
+        try:
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path} ({len(new_content.encode('utf-8'))} bytes)"
+
+    def _apply_unified_diff(self, content: str, diff: str) -> str | None:
+        """Apply a unified diff to content. Returns new content or None on failure."""
+        lines = content.splitlines(keepends=True)
+        diff_lines = diff.splitlines(keepends=True)
+        
+        i = 0
+        while i < len(diff_lines):
+            line = diff_lines[i]
+            # Skip header lines (--- and +++)
+            if line.startswith("--- ") or line.startswith("+++ "):
+                i += 1
+                continue
+            # Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
+            if line.startswith("@@ "):
+                try:
+                    hunk_header = line[3:].strip()
+                    # Format: -old_start,old_count +new_start,new_count
+                    parts = hunk_header.split(" ")
+                    if len(parts) < 2:
+                        return None
+                    old_info = parts[0][1:]  # remove leading -
+                    new_info = parts[1][1:]  # remove leading +
+                    old_start, old_count = self._parse_range(old_info)
+                    _new_start, _new_count = self._parse_range(new_info)
+                except Exception:
+                    return None
+                
+                # Convert to 0-based indices
+                old_start_idx = max(0, old_start - 1)
+                old_end_idx = old_start_idx + old_count
+                
+                # Collect hunk lines
+                i += 1
+                hunk_lines = []
+                while i < len(diff_lines):
+                    dl = diff_lines[i]
+                    if dl.startswith("@@ ") or (dl.startswith("--- ") or dl.startswith("+++ ")):
+                        break
+                    hunk_lines.append(dl)
+                    i += 1
+                
+                # Apply hunk: remove old lines, insert new lines
+                new_lines = []
+                for hunk_line in hunk_lines:
+                    if hunk_line.startswith(" ") or hunk_line.startswith("+"):
+                        new_lines.append(hunk_line[1:])
+                    elif hunk_line.startswith("-"):
+                        # Deletion - skip (don't add to new_lines)
+                        pass
+                    else:
+                        # Malformed hunk line
+                        return None
+                
+                # Verify the context matches (lines starting with space)
+                context_lines = [l[1:] for l in hunk_lines if l.startswith(" ")]
+                if context_lines:
+                    # Check if context matches at old_start_idx
+                    actual_context = lines[old_start_idx:old_end_idx]
+                    if [l.rstrip("\n") for l in actual_context] != [l.rstrip("\n") for l in context_lines]:
+                        # Context mismatch - try to find the context nearby
+                        found = False
+                        for search_idx in range(max(0, old_start_idx - 10), min(len(lines) - old_count + 1, old_start_idx + 10)):
+                            if [l.rstrip("\n") for l in lines[search_idx:search_idx + old_count]] == [l.rstrip("\n") for l in context_lines]:
+                                old_start_idx = search_idx
+                                old_end_idx = search_idx + old_count
+                                found = True
+                                break
+                        if not found:
+                            return None
+                
+                # Apply the change
+                lines = lines[:old_start_idx] + new_lines + lines[old_end_idx:]
+                continue
+            i += 1
+        
+        return "".join(lines)
+    
+    def _parse_range(self, range_str: str) -> tuple[int, int]:
+        """Parse a range like '10,5' or '10' into (start, count)."""
+        if "," in range_str:
+            start_str, count_str = range_str.split(",", 1)
+            return int(start_str), int(count_str)
+        return int(range_str), 1
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

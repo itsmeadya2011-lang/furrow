@@ -103,7 +103,11 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 
 ## Future Work
 
-- Richer web UI with per-agent panels — delivered (status header with cycle/state/usage, per-task panels, timestamped event log).
 - A richer `furrow` package plugin system
 - Multi-provider model routing
-- Cost accounting: token accounting is delivered (per-call, per-cycle and per-run counts, persisted in state and printed by the CLI); currency cost estimation is delivered (tracked, persisted, displayed, overridable).
+- Worker sandboxing: container/worktree isolation, scrubbed env, resource limits
+- Parallel worker isolation: per-task worktrees or file-locking
+- Retry context: feed prior errors/attempts and repo snapshot into worker/planner prompts
+- Structured output for all agents (planner/tester now use provider JSON mode; worker tools still use text)
+- State migrations: `STATE_VERSION` with upgrade path, mid-cycle checkpointing, concurrent-run locking
+- Multi-run web server registry with workspace parameter

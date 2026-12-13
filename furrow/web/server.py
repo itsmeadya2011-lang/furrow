@@ -447,7 +447,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
-  statusTimer = setInterval(loadStatus, 5000);
+  // No polling: status is refreshed by WebSocket events (task_started, task_finished, cycle_finished, done)
+  // and a single fetch on page load.
 </script>
 </body>
 </html>

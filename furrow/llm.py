@@ -16,6 +16,7 @@ from anthropic import APIConnectionError as AnthropicAPIConnectionError
 from anthropic import AsyncAnthropic
 from openai import APIConnectionError as OpenAIAPIConnectionError
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 
 from furrow.config import Provider, Settings, Usage
 from furrow.config import settings as global_settings
@@ -405,6 +406,181 @@ class LLMClient:
             raise ValueError(f"Unsupported provider: {provider}")
 
         return await self._retry(call)
+
+    async def complete_structured(
+        self,
+        model_class: type[BaseModel],
+        prompt: str,
+        system: str = "",
+        model: str | None = None,
+    ) -> BaseModel:
+        """Complete with structured output, returning a validated Pydantic model.
+
+        Uses provider-native JSON mode: Anthropic tools with a single function,
+        OpenAI response_format with json_schema.
+        """
+        schema = model_class.model_json_schema()
+        model = model or self.settings.model
+        provider = self.settings.provider
+
+        async def call() -> BaseModel:
+            if provider == Provider.ANTHROPIC:
+                return await self._complete_structured_anthropic(schema, model_class, prompt, system, model)
+            elif provider == Provider.OPENAI:
+                return await self._complete_structured_openai(self.openai, schema, model_class, prompt, system, model)
+            elif provider == Provider.OLLAMA:
+                return await self._complete_structured_openai(self.ollama, schema, model_class, prompt, system, model)
+            else:
+                raise ValueError(f"Unsupported provider: {provider}")
+
+        return await self._retry(call)
+
+    async def _complete_structured_anthropic(
+        self,
+        schema: dict,
+        model_class: type[BaseModel],
+        prompt: str,
+        system: str,
+        model: str,
+    ) -> BaseModel:
+        """Use Anthropic's tool-use for structured output."""
+        tool = {
+            "name": "structured_output",
+            "description": "Return structured output matching the schema",
+            "input_schema": schema,
+        }
+        response = await self.anthropic.messages.create(
+            model=model,
+            max_tokens=self.settings.max_tokens,
+            system=system or "You are a helpful coding assistant.",
+            messages=[{"role": "user", "content": prompt}],
+            tools=[tool],
+            tool_choice={"type": "tool", "name": "structured_output"},
+        )
+        # Extract the tool use block
+        for block in getattr(response, "content", None) or []:
+            btype = getattr(block, "type", None)
+            if btype == "tool_use" and getattr(block, "name", None) == "structured_output":
+                args = getattr(block, "input", None)
+                if isinstance(args, dict):
+                    usage = _extract_anthropic_usage(response)
+                    try:
+                        usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
+                    except Exception:
+                        usage.cost_usd = 0.0
+                    self.total_usage.add(usage)
+                    return model_class(**args)
+        # Fallback: try to parse text content
+        text = ""
+        for block in getattr(response, "content", None) or []:
+            btype = getattr(block, "type", None)
+            if btype == "text":
+                t = getattr(block, "text", "")
+                if isinstance(t, str):
+                    text += t
+                elif t is not None:
+                    text += str(t)
+        usage = _extract_anthropic_usage(response)
+        try:
+            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
+        except Exception:
+            usage.cost_usd = 0.0
+        self.total_usage.add(usage)
+        # Try to parse as JSON
+        try:
+            return model_class.model_validate_json(text)
+        except Exception:
+            # Last resort: try extracting JSON from text
+            from furrow.agents.parsing import parse_json
+            return model_class(**parse_json(text))
+
+    async def _complete_structured_openai(
+        self,
+        client: AsyncOpenAI,
+        schema: dict,
+        model_class: type[BaseModel],
+        prompt: str,
+        system: str,
+        model: str,
+    ) -> BaseModel:
+        """Use OpenAI's response_format for structured output."""
+        # Try response_format first (newer models)
+        try:
+            response = await client.chat.completions.create(
+                model=model,
+                max_tokens=self.settings.max_tokens,
+                messages=[
+                    {"role": "system", "content": system or "You are a helpful coding assistant."},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "structured_output",
+                        "schema": schema,
+                        "strict": True,
+                    },
+                },
+            )
+        except Exception:
+            # Fallback to tool-use for older models
+            tool = {
+                "type": "function",
+                "function": {
+                    "name": "structured_output",
+                    "description": "Return structured output matching the schema",
+                    "parameters": schema,
+                },
+            }
+            response = await client.chat.completions.create(
+                model=model,
+                max_tokens=self.settings.max_tokens,
+                messages=[
+                    {"role": "system", "content": system or "You are a helpful coding assistant."},
+                    {"role": "user", "content": prompt},
+                ],
+                tools=[tool],
+                tool_choice={"type": "function", "function": {"name": "structured_output"}},
+            )
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            raise ValueError("provider response contained no choices")
+        choice = choices[0]
+        message = getattr(choice, "message", None)
+        if message is None:
+            raise ValueError("provider response choice has no message")
+        # Check for tool call first
+        tool_calls = getattr(message, "tool_calls", None) or []
+        for tc in tool_calls:
+            fn = getattr(tc, "function", None)
+            if fn and getattr(fn, "name", None) == "structured_output":
+                args = parse_tool_arguments(getattr(fn, "arguments", None))
+                usage = _extract_openai_usage(response)
+                try:
+                    usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
+                except Exception:
+                    usage.cost_usd = 0.0
+                self.total_usage.add(usage)
+                return model_class(**args)
+        # Otherwise parse content as JSON
+        _content = getattr(message, "content", None)
+        if isinstance(_content, str):
+            text = _content
+        elif _content is None:
+            text = ""
+        else:
+            text = str(_content)
+        usage = _extract_openai_usage(response)
+        try:
+            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
+        except Exception:
+            usage.cost_usd = 0.0
+        self.total_usage.add(usage)
+        try:
+            return model_class.model_validate_json(text)
+        except Exception:
+            from furrow.agents.parsing import parse_json
+            return model_class(**parse_json(text))
 
     async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
         response = await self.anthropic.messages.create(
