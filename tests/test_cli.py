@@ -136,6 +136,26 @@ def test_start_blank_goal_exits_with_error(
     assert fake_orchestrator.init_kwargs == {}
 
 
+def test_start_prompted_blank_goal_exits_with_error(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start"], input="\n")
+
+    assert result.exit_code == 1
+    assert "Goal cannot be empty." in result.output
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_prompted_whitespace_only_goal_exits_with_error(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start"], input="   \n")
+
+    assert result.exit_code == 1
+    assert "Goal cannot be empty." in result.output
+    assert fake_orchestrator.init_kwargs == {}
+
+
 def test_status_without_state(runner: CliRunner, tmp_path: Path) -> None:
     result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
 
@@ -301,6 +321,95 @@ def test_start_uses_max_cycles_and_workspace(
     # The global settings must not be mutated by a single run.
     assert global_settings.max_cycles == max_cycles_before
     assert global_settings.workspace == workspace_before
+
+
+def test_start_model_override_applies_to_all_model_fields(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    models_before = (
+        global_settings.model,
+        global_settings.planner_model,
+        global_settings.worker_model,
+        global_settings.tester_model,
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--model", "test-model-x"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "test-model-x"
+    assert run_settings.planner_model == "test-model-x"
+    assert run_settings.worker_model == "test-model-x"
+    assert run_settings.tester_model == "test-model-x"
+    # The global settings must not be mutated by a single run.
+    models_after = (
+        global_settings.model,
+        global_settings.planner_model,
+        global_settings.worker_model,
+        global_settings.tester_model,
+    )
+    assert models_after == models_before
+
+
+def test_start_without_model_leaves_sub_models_unchanged(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    models_before = (
+        global_settings.model,
+        global_settings.planner_model,
+        global_settings.worker_model,
+        global_settings.tester_model,
+    )
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    models_after = (
+        run_settings.model,
+        run_settings.planner_model,
+        run_settings.worker_model,
+        run_settings.tester_model,
+    )
+    assert models_after == models_before
+
+
+def test_resume_model_override_applies_to_all_model_fields(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    models_before = (
+        global_settings.model,
+        global_settings.planner_model,
+        global_settings.worker_model,
+        global_settings.tester_model,
+    )
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--model", "test-model-x"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "test-model-x"
+    assert run_settings.planner_model == "test-model-x"
+    assert run_settings.worker_model == "test-model-x"
+    assert run_settings.tester_model == "test-model-x"
+    # The global settings must not be mutated by a single run.
+    models_after = (
+        global_settings.model,
+        global_settings.planner_model,
+        global_settings.worker_model,
+        global_settings.tester_model,
+    )
+    assert models_after == models_before
 
 
 def test_start_stops_gracefully_on_keyboard_interrupt(

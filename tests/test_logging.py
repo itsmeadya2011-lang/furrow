@@ -3,12 +3,26 @@
 from __future__ import annotations
 
 import logging
+import sys
+
+import pytest
 
 from furrow import logging as furrow_logging
 
 
 def _has_log_methods(logger: object) -> bool:
     return all(callable(getattr(logger, name, None)) for name in ("info", "warning", "error", "debug"))
+
+
+def _capture_basic_config(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Replace ``logging.basicConfig`` with a fake recording its kwargs."""
+    captured: list[dict[str, object]] = []
+
+    def fake_basic_config(**kwargs: object) -> None:
+        captured.append(kwargs)
+
+    monkeypatch.setattr(logging, "basicConfig", fake_basic_config)
+    return captured
 
 
 def test_get_logger_returns_usable_logger() -> None:
@@ -50,3 +64,21 @@ def test_logger_usable_before_and_after_configure() -> None:
 def test_stdlib_level_attribute_exists() -> None:
     # Sanity: level string maps onto logging levels in the implementation.
     assert logging.INFO == 20
+
+
+def test_configure_logging_uses_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture_basic_config(monkeypatch)
+
+    furrow_logging.configure_logging()
+
+    assert captured
+    assert all(kwargs.get("stream") is sys.stderr for kwargs in captured)
+
+
+def test_stdlib_fallback_uses_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture_basic_config(monkeypatch)
+
+    furrow_logging._configure_stdlib_fallback()
+
+    assert captured
+    assert all(kwargs.get("stream") is sys.stderr for kwargs in captured)

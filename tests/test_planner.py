@@ -79,3 +79,48 @@ def test_uses_planner_model():
     agent = PlannerAgent(client=client, settings=s)
     run(agent.plan("g"))
     assert client.models[0] == "my-model"
+
+
+class SeqClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.prompts = []
+        self.models = []
+        self.calls = 0
+
+    async def complete(self, prompt, system="", model=None):
+        self.prompts.append(prompt)
+        self.models.append(model)
+        self.calls += 1
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def test_duplicate_ids_retry_succeeds():
+    client = SeqClient([
+        '{"tasks":[{"id":"1","description":"a"},{"id":"1","description":"b"}],"rationale":"r"}',
+        '{"tasks":[{"id":"1","description":"a"},{"id":"2","description":"b"}],"rationale":"r"}',
+    ])
+    s = Settings(_env_file=None)
+    agent = PlannerAgent(client=client, settings=s)
+    plan = run(agent.plan("goal"))
+    assert len(plan.tasks) == 2
+    assert client.calls == 2
+
+
+def test_duplicate_ids_twice_raises():
+    client = SeqClient([
+        '{"tasks":[{"id":"1","description":"a"},{"id":"1","description":"b"}],"rationale":"r"}',
+        '{"tasks":[{"id":"2","description":"a"},{"id":"2","description":"b"}],"rationale":"r"}',
+    ])
+    s = Settings(_env_file=None)
+    agent = PlannerAgent(client=client, settings=s)
+    try:
+        run(agent.plan("goal"))
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised
+    assert client.calls == 2

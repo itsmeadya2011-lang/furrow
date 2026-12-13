@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
+from furrow.agents.security import is_denied_path, scrubbed_env
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
-from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.llm import IGNORED_DIRECTORIES, LLMClient, LLMResponse, ToolCall
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -543,6 +544,60 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _candidate_path_is_denied(candidate: str, workspace: Path) -> bool:
+    """Report whether a single path-like candidate resolves to a denied path.
+
+    Only candidates that actually look like a denied path are resolved: the
+    raw components must contain ``.git``/``.furrow`` or the basename must be an
+    ``.env*`` name (other than ``.env.example``). Plain words such as
+    ``status`` in ``git status`` therefore never reach the resolver and can
+    never be false positives.
+    """
+    target = candidate.strip().strip("\"'")
+    if not target:
+        return False
+    parts = Path(target).parts
+    if not parts:
+        return False
+    basename = parts[-1].lower()
+    looks_denied = any(part in (".git", ".furrow") for part in parts) or (
+        basename.startswith(".env") and basename != ".env.example"
+    )
+    if not looks_denied:
+        return False
+    expanded = Path(_expand_home(target))
+    resolved = expanded if expanded.is_absolute() else workspace.resolve() / expanded
+    return is_denied_path(workspace, resolved)
+
+
+def _segment_references_denied_path(segment: str, workspace: Path) -> bool:
+    """Report whether any token of *segment* resolves to a denied path.
+
+    Tokens are the shell tokens of the segment (see :func:`_shell_tokens`).
+    A token carrying an assignment value (``--file=.env``, ``FOO=.env``) is
+    also checked on the part after the last ``=``. Redirection targets are
+    checked separately so a concatenated redirect such as ``x>.git/config``
+    is caught even though it is a single shell token.
+    """
+    for token in _shell_tokens(segment):
+        target = token.strip().strip("\"'")
+        if not target:
+            continue
+        candidates = [target]
+        if "=" in target:
+            candidates.append(target.rsplit("=", 1)[1])
+        for candidate in candidates:
+            if _candidate_path_is_denied(candidate, workspace):
+                return True
+    for match in _REDIRECT_RE.finditer(segment):
+        target = match.group(1).strip().strip("\"'")
+        if not target or target in _SPECIAL_WRITE_TARGETS:
+            continue
+        if _candidate_path_is_denied(target, workspace):
+            return True
+    return False
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
@@ -581,6 +636,11 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 
     # DENY a redirection or a file-writing argument that escapes the workspace
     if _redirects_outside_workspace(segment, workspace):
+        return True
+
+    # DENY any reference to a sensitive path (.env*, anything under
+    # .git/.furrow), e.g. ``cat .env`` or ``echo x > .git/config``.
+    if _segment_references_denied_path(segment, workspace):
         return True
     return bool(_writes_outside_workspace(segment, workspace))
 
@@ -651,6 +711,8 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
@@ -729,7 +791,11 @@ class WorkerAgent:
         if args is None:
             return "error: invalid tool arguments"
         if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
+            return await self._read_file(
+                str(args.get("path", "")),
+                offset=args.get("offset", 0),
+                limit=args.get("limit", MAX_READ_CHARS),
+            )
         if name == "write_file":
             if "content" not in args:
                 return "error: missing content"
@@ -737,6 +803,14 @@ class WorkerAgent:
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
             return await self._write_file(str(args.get("path", "")), content)
+        if name == "edit_file":
+            if "old_text" not in args:
+                return "error: missing old_text"
+            if "new_text" not in args:
+                return "error: missing new_text"
+            return await self._edit_file(
+                str(args.get("path", "")), args["old_text"], args["new_text"]
+            )
         if name == "list_files":
             return await self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
@@ -771,25 +845,36 @@ class WorkerAgent:
             return None
         return None
 
-    async def _read_file(self, path: str) -> str:
+    async def _read_file(
+        self, path: str, offset: int = 0, limit: int = MAX_READ_CHARS
+    ) -> str:
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            return "error: invalid offset (expected a non-negative integer)"
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            return "error: invalid limit (expected a non-negative integer)"
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if is_denied_path(self.workspace, resolved):
+            return "error: path is denied"
         try:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        if len(content) > MAX_READ_CHARS:
-            content = (
-                content[:MAX_READ_CHARS]
-                + f"\n[... output truncated ...] ({len(content)} chars total)"
-            )
-        return content
+        effective_limit = min(limit, MAX_READ_CHARS)
+        window = content[offset : offset + effective_limit]
+        # Preserve the truncation marker on the default (capped) path; an
+        # explicit smaller page is returned exactly as sliced.
+        if offset == 0 and effective_limit >= MAX_READ_CHARS and len(content) > effective_limit:
+            window += f"\n[... output truncated ...] ({len(content)} chars total)"
+        return window
 
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if is_denied_path(self.workspace, resolved):
+            return "error: path is denied"
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
@@ -799,10 +884,40 @@ class WorkerAgent:
         self.files_changed.add(rel)
         return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
 
+    async def _edit_file(self, path: str, old_text: Any, new_text: Any) -> str:
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if is_denied_path(self.workspace, resolved):
+            return "error: path is denied"
+        if not isinstance(old_text, str) or not old_text:
+            return "error: old_text must be a non-empty string"
+        if not isinstance(new_text, str):
+            return "error: invalid new_text (expected a string)"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        count = content.count(old_text)
+        if count == 0:
+            return "error: old_text not found"
+        if count > 1:
+            return f"error: old_text occurs {count} times (expected exactly once)"
+        updated = content.replace(old_text, new_text, 1)
+        try:
+            await self.client.write_file(resolved, updated)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"edited {path}"
+
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if is_denied_path(self.workspace, resolved):
+            return "error: path is denied"
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -856,6 +971,8 @@ class WorkerAgent:
                 sandboxed = resolve_in_workspace(self.workspace, str(file))
                 if sandboxed is None:
                     continue
+                if is_denied_path(self.workspace, sandboxed):
+                    continue
                 try:
                     if os.path.getsize(sandboxed) > MAX_SEARCH_FILE_BYTES:
                         continue
@@ -891,6 +1008,8 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        if is_denied_path(self.workspace, resolved):
+            return "error: path is denied"
         if not resolved.exists():
             return "error: file not found"
         if resolved.is_dir():
@@ -902,6 +1021,55 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    def _snapshot_workspace(self) -> dict[str, tuple[int, int]]:
+        """Map each workspace file (relative path) to ``(mtime_ns, size)``.
+
+        Ignored directories (``IGNORED_DIRECTORIES`` and ``*.egg-info``, as in
+        ``LLMClient.list_files``) are pruned during the walk and denied paths
+        are skipped, mirroring the sandbox the tools enforce.
+        """
+        base = self.workspace.resolve()
+        snapshot: dict[str, tuple[int, int]] = {}
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [
+                d
+                for d in dirs
+                if d not in IGNORED_DIRECTORIES and not d.endswith(".egg-info")
+            ]
+            for name in files:
+                file_path = Path(root) / name
+                if is_denied_path(base, file_path):
+                    continue
+                try:
+                    stat = file_path.stat()
+                except OSError:
+                    continue
+                try:
+                    rel = str(file_path.relative_to(base))
+                except ValueError:
+                    continue
+                snapshot[rel] = (stat.st_mtime_ns, stat.st_size)
+        return snapshot
+
+    async def _apply_snapshot_diff(
+        self, before: dict[str, tuple[int, int]] | None
+    ) -> None:
+        """Union files created/modified/deleted since *before* into files_changed.
+
+        A snapshot failure must never fail the command that ran.
+        """
+        if before is None:
+            return
+        try:
+            after = await asyncio.to_thread(self._snapshot_workspace)
+        except Exception:
+            return
+        changed = {
+            rel for rel, signature in after.items() if before.get(rel) != signature
+        }
+        changed |= {rel for rel in before if rel not in after}
+        self.files_changed |= changed
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
@@ -916,6 +1084,15 @@ class WorkerAgent:
             shlex.split(command)
         except ValueError:
             return "error: could not parse command"
+        # Snapshot once the checks pass so files the command creates, edits or
+        # deletes can be folded into files_changed; a failure just disables
+        # the diff for this command.
+        try:
+            snapshot_before: dict[str, tuple[int, int]] | None = await asyncio.to_thread(
+                self._snapshot_workspace
+            )
+        except Exception:
+            snapshot_before = None
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
         # On POSIX the command runs in its own session/process group so that a
         # timeout can kill the whole tree (children and grandchildren included)
@@ -928,6 +1105,7 @@ class WorkerAgent:
                 proc = await asyncio.create_subprocess_exec(
                     "/bin/sh", "-c", command,
                     cwd=str(self.workspace),
+                    env=scrubbed_env(),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -940,6 +1118,7 @@ class WorkerAgent:
                 proc = await asyncio.create_subprocess_exec(
                     *parts,
                     cwd=str(self.workspace),
+                    env=scrubbed_env(),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -951,7 +1130,9 @@ class WorkerAgent:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
+            await self._apply_snapshot_diff(snapshot_before)
             return "command timed out"
+        await self._apply_snapshot_diff(snapshot_before)
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out

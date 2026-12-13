@@ -41,10 +41,11 @@ You break the user's goal into a small set of parallelizable coding tasks,
 returned as JSON."""
 
 WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system.
-You implement the assigned task by reading, writing, searching, deleting, and
-running code in the workspace using the available tools. Make minimal,
-targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+You implement the assigned task by reading, writing, editing, searching,
+deleting, and running code in the workspace using the available tools. For
+large files, read_file supports optional offset/limit paging in characters.
+Make minimal, targeted changes. When done, respond with a concise summary and
+no further tool calls."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -55,7 +56,11 @@ WORKER_TOOLS: list[dict] = [
         "description": "read a UTF-8 text file from the workspace.",
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string"}},
+            "properties": {
+                "path": {"type": "string"},
+                "offset": {"type": "integer"},
+                "limit": {"type": "integer"},
+            },
             "required": ["path"],
         },
     },
@@ -69,6 +74,20 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "replace a unique occurrence of old_text with new_text in a "
+        "workspace file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+            },
+            "required": ["path", "old_text", "new_text"],
         },
     },
     {

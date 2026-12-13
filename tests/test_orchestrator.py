@@ -1293,3 +1293,28 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_fail_then_pass_resets_goal_and_feedback(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+
+    class StatefulTester:
+        def __init__(self):
+            self.calls = 0
+
+        async def run(self, goal, tasks):
+            self.calls += 1
+            if self.calls == 1:
+                return TestResult(passed=False, summary="fail", failures=["boom"], skipped=False)
+            return TestResult(passed=True, summary="ok", failures=[], skipped=False)
+
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = StatefulTester()
+    result = await orch.run()
+    assert orch.goal == orch.original_goal == "ORIG"
+    assert orch._feedback == ""
+    assert result.passed is True

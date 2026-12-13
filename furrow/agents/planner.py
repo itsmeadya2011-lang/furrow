@@ -24,7 +24,9 @@ class PlannerAgent:
         except ValueError as first:
             stricter = (
                 prompt
-                + "\n\nYour previous reply could not be parsed. Reply with ONLY a JSON object "
+                + "\n\nYour previous reply could not be parsed. First error: "
+                + str(first)
+                + "\n\nReply with ONLY a JSON object "
                 + "matching the required shape, no prose, no markdown fences."
             )
             response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model)

@@ -243,7 +243,10 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
-            elif not test_result.passed:
+            elif test_result.passed:
+                self.goal = self.original_goal
+                self._feedback = ""
+            else:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
                     failures = [

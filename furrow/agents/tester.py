@@ -13,6 +13,7 @@ from typing import Any
 
 from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
+from furrow.agents.security import scrubbed_env
 from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
@@ -231,12 +232,18 @@ class TesterAgent:
                     if (self.workspace / "yarn.lock").is_file():
                         return ["yarn", "test", "--silent"]
                     return ["npm", "test", "--silent"]
-            # Check package.json for test script
+            # Check package.json for test script.  A test script must be a
+            # non-empty string: ``"test" in scripts`` is not enough, since
+            # ``{"test": ""}`` declares no runnable test command.  When there
+            # is no usable script (and no jest/vitest config above), fall
+            # through out of this block so python/cargo/go/make detection
+            # below still gets a chance (e.g. pyproject.toml + package.json).
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
-                scripts = pkg_data.get("scripts", {})
-                if "test" in scripts:
+                scripts = pkg_data.get("scripts", {}) if isinstance(pkg_data, dict) else {}
+                test_script = scripts.get("test") if isinstance(scripts, dict) else None
+                if isinstance(test_script, str) and test_script:
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():
@@ -244,12 +251,9 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
-            if (self.workspace / "pnpm-lock.yaml").is_file():
-                return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
-                return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+            # No jest/vitest config and no usable test script: do not
+            # fabricate an ``npm test`` fallback.  Fall through to the
+            # python/cargo/go/make detection below, else None (-> SKIPPED).
 
         python_markers = [
             "pyproject.toml",
@@ -400,8 +404,11 @@ class TesterAgent:
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=scrubbed_env(),
                     **spawn_kwargs,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -443,6 +450,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +464,8 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

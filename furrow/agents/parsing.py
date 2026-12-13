@@ -188,11 +188,24 @@ def parse_plan(text: str) -> Plan:
         if isinstance(tasks_data, list):
             for t in tasks_data:
                 if isinstance(t, dict):
-                    tasks.append(TaskModel(**t))
+                    allowed = {"id", "description", "files", "dependencies"}
+                    kwargs = {k: v for k, v in t.items() if k in allowed}
+                    task = TaskModel(**kwargs)
+                    tasks.append(task)
                 else:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        ids = [t.id for t in tasks]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate task id in plan")
+        id_set = set(ids)
+        for t in tasks:
+            if t.id in t.dependencies:
+                raise ValueError(f"Self-dependency on task {t.id}")
+            for d in t.dependencies:
+                if d not in id_set:
+                    raise ValueError(f"Unknown dependency {d!r} for task {t.id}")
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]

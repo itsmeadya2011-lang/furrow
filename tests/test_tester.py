@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -53,24 +55,29 @@ def test_detect_pyproject(tmp_path):
     assert cmd is not None and "pytest" in cmd
 
 
-def test_detect_packagejson(tmp_path):
+def test_detect_packagejson_without_test_script_returns_none(tmp_path):
+    """A package.json with no test script and no jest/vitest config yields None.
+
+    Detection must not fabricate an ``npm test`` fallback: with no other
+    language markers present the result is None (-> SKIPPED).
+    """
     (tmp_path / "package.json").write_text("{}")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
-    assert cmd is not None and "npm" in cmd
+    assert cmd is None
 
 
-def test_detect_command_unreadable_package_json_falls_back(tmp_path):
+def test_detect_command_unreadable_package_json_falls_through(tmp_path):
     """An unreadable / non-UTF-8 package.json must not crash detection.
 
-    Invalid UTF-8 bytes should be logged and the npm/pnpm/yarn fallback
-    (based on lockfiles) should still be returned.
+    Invalid UTF-8 bytes are still logged as a warning, but no npm/pnpm/yarn
+    fallback is fabricated for a package.json whose test script cannot be
+    read: detection falls through and returns None here.
     """
     (tmp_path / "package.json").write_bytes(b"\xff\xfe\x00")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
-    assert cmd is not None
-    assert cmd == ["npm", "test", "--silent"]
+    assert cmd is None
 
 
 def test_detect_command_valid_package_json_with_test_script(tmp_path):
@@ -80,6 +87,68 @@ def test_detect_command_valid_package_json_with_test_script(tmp_path):
     cmd = run(agent.detect_command())
     assert cmd is not None
     assert cmd == ["npm", "test", "--silent"]
+
+
+def test_detect_packagejson_test_script_with_pnpm_lockfile(tmp_path):
+    """A real test script with a pnpm lockfile returns pnpm test."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_packagejson_test_script_with_yarn_lockfile(tmp_path):
+    """A real test script with a yarn lockfile returns yarn test."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "yarn.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
+def test_detect_jest_config_without_test_script(tmp_path):
+    """A jest config is enough for a node runner even without a test script."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "jest.config.js").write_text("module.exports = {};\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
+def test_detect_vitest_config_without_test_script(tmp_path):
+    """A vitest config is enough for a node runner even without a test script."""
+    (tmp_path / "package.json").write_text('{"scripts": {}}')
+    (tmp_path / "vitest.config.ts").write_text("export default {};\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
+def test_detect_pnpm_lockfile_without_test_script_returns_none(tmp_path):
+    """A pnpm lockfile alone (no script/config) fabricates no runner."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
+def test_detect_empty_test_script_falls_through(tmp_path):
+    """An empty-string test script does not count as a test script."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": ""}}')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
+def test_detect_pyproject_with_packagejson_without_script_uses_pytest(tmp_path):
+    """pyproject.toml + script-less package.json falls through to pytest."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "package.json").write_text("{}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
 
 
 def test_detect_cargo(tmp_path):
@@ -634,3 +703,106 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_test_command_env_is_scrubbed(tmp_path, monkeypatch):
+    """The test subprocess gets a scrubbed env: secrets out, PATH preserved."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    captured = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured.update(kwargs)
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setenv("FURROW_TEST_SECRET_TOKEN", "super-secret-value")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    run(agent.run("goal", []))
+
+    env = captured.get("env")
+    assert env is not None
+    assert "FURROW_TEST_SECRET_TOKEN" not in env
+    assert "super-secret-value" not in env.values()
+    assert env.get("PATH") == "/usr/bin:/bin"
+
+
+def test_run_llm_cancellation_propagates(tmp_path, monkeypatch):
+    """Cancellation of the LLM call must propagate out of run(), not be swallowed."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=asyncio.CancelledError())
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
+
+
+def test_run_spawn_cancellation_propagates(tmp_path, monkeypatch):
+    """Cancellation while spawning the test command must propagate out of run()."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
+
+
+def test_run_communicate_cancellation_propagates(tmp_path, monkeypatch):
+    """Cancellation while the test command runs must propagate out of run()."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            raise asyncio.CancelledError()
+
+        async def wait(self):
+            return -9
+
+        def kill(self):
+            return None
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))

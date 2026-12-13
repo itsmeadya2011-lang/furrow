@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1534,3 +1535,328 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_denied_paths_read_write_delete(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / ".env").write_text("SECRET=1\n")
+    (tmp_path / ".env.example").write_text("EXAMPLE=1\n")
+    (tmp_path / ".gitignore").write_text("skip\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("x\n")
+    (tmp_path / ".furrow").mkdir()
+    (tmp_path / ".furrow" / "state.json").write_text("{}\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".env.local").write_text("x\n")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="d")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    for path in (".env", "sub/.env.local", ".git/config", ".furrow/state.json"):
+        assert (await agent._read_file(path)).startswith("error")
+        assert (await agent._write_file(path, "x")).startswith("error")
+        assert (await agent._delete_file(path)).startswith("error")
+    assert "EXAMPLE=1" in await agent._read_file(".env.example")
+    assert "skip" in await agent._read_file(".gitignore")
+    assert (await agent._list_files(".git")).startswith("error")
+
+
+@pytest.mark.asyncio
+async def test_search_excludes_denied_paths(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.py").write_text("hello world\n")
+    (tmp_path / ".env").write_text("hello secret\n")
+    (tmp_path / ".gitignore").write_text("skip\n")
+    (tmp_path / ".env.example").write_text("EXAMPLE=1\n")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._search("hello", ".")
+    assert "a.py:1: hello world" in out
+    assert ".env:1" not in out
+
+
+def test_is_command_denied_env_and_git_paths(tmp_path):
+    assert is_command_denied("cat .env", tmp_path) is True
+    assert is_command_denied("cat ./.env", tmp_path) is True
+    assert is_command_denied("echo x > .git/config", tmp_path) is True
+    assert is_command_denied("cat .env.example", tmp_path) is False
+    assert is_command_denied("cat .gitignore", tmp_path) is False
+    assert is_command_denied("git status", tmp_path) is False
+
+
+@pytest.mark.asyncio
+async def test_run_command_scrubs_secret_env_vars(tmp_path, monkeypatch):
+    from furrow.config import TaskModel
+
+    monkeypatch.setenv("FURROW_ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("MY_SECRET", "s3cret")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    captured = {}
+
+    class FakeProc:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.returncode = 0
+
+        async def communicate(self):
+            return (b"", b"")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc(**kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    await agent._run_command("echo hi")
+    env = captured["env"]
+    assert "FURROW_ANTHROPIC_API_KEY" not in env
+    assert "MY_SECRET" not in env
+    assert "PATH" in env
+
+
+@pytest.mark.asyncio
+async def test_run_reraises_cancelled_error(tmp_path):
+    from furrow.config import TaskModel
+
+    class CancellingClient:
+        async def chat(self, messages, tools=None, system="", model=None):
+            raise asyncio.CancelledError
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="t")
+    agent = WorkerAgent(
+        task=task, client=CancellingClient(), settings=settings, workspace=tmp_path
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run()
+
+
+# --- edit_file tests ---
+
+
+@pytest.mark.asyncio
+async def test_edit_file_success_and_files_changed(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.txt", "hello world", "hello furrow")
+    assert out == "edited edit_me.txt"
+    assert (tmp_path / "edit_me.txt").read_text() == "hello furrow\n"
+    assert "edit_me.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_edit_file_old_text_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.txt", "goodbye", "hello")
+    assert out == "error: old_text not found"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_multiple_matches(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.txt").write_text("hello hello\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.txt", "hello", "hi")
+    assert out == "error: old_text occurs 2 times (expected exactly once)"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_old_text(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit_me.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("edit_me.txt", "", "hi")
+    assert out == "error: old_text must be a non-empty string"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_denied_path(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / ".env").write_text("SECRET=1\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file(".env", "SECRET=1", "SECRET=2")
+    assert out == "error: path is denied"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_workspace_escape(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._edit_file("../evil.txt", "x", "y")
+    assert out == "error: path escapes workspace"
+
+
+# --- read_file paging tests ---
+
+
+@pytest.mark.asyncio
+async def test_read_file_offset_reads_tail(tmp_path):
+    """Offset window reads tail beyond 20000 chars."""
+    from furrow.config import TaskModel
+
+    big = "a" * 25000
+    (tmp_path / "big.txt").write_text(big)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("big.txt", offset=20000)
+    # Should read from 20000 to end (5000 chars)
+    assert out == "a" * 5000
+    # No truncation marker on explicit offset path
+    assert "[... output truncated ...]" not in out
+
+
+@pytest.mark.asyncio
+async def test_read_file_offset_and_limit(tmp_path):
+    """Offset + limit slices exactly."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "mid.txt").write_text("0123456789")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("mid.txt", offset=2, limit=4)
+    assert out == "2345"
+
+
+@pytest.mark.asyncio
+async def test_read_file_offset_past_eof(tmp_path):
+    """Offset past EOF returns empty string, no crash."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "small.txt").write_text("hi")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("small.txt", offset=100)
+    assert out == ""
+
+
+@pytest.mark.asyncio
+async def test_read_file_negative_offset_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "small.txt").write_text("hi")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("small.txt", offset=-1)
+    assert out == "error: invalid offset (expected a non-negative integer)"
+
+
+@pytest.mark.asyncio
+async def test_read_file_negative_limit_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "small.txt").write_text("hi")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._read_file("small.txt", limit=-1)
+    assert out == "error: invalid limit (expected a non-negative integer)"
+
+
+# --- snapshot tracking tests ---
+
+
+@pytest.mark.asyncio
+async def test_run_command_snapshot_created_file(tmp_path):
+    """run_command `echo hi > made.txt` recorded in files_changed."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    await agent._run_command("echo hi > made.txt")
+    assert (tmp_path / "made.txt").read_text().strip() == "hi"
+    assert "made.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_run_command_snapshot_appended_file(tmp_path):
+    """Append to existing file recorded in files_changed."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "existing.txt").write_text("first\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    await agent._run_command("echo second >> existing.txt")
+    assert (tmp_path / "existing.txt").read_text() == "first\nsecond\n"
+    assert "existing.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_run_command_snapshot_removed_file(tmp_path):
+    """`rm gone.txt` recorded in files_changed."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "gone.txt").write_text("delete me")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    await agent._run_command("rm gone.txt")
+    assert not (tmp_path / "gone.txt").exists()
+    assert "gone.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_run_command_snapshot_no_change(tmp_path):
+    """Plain `echo hi` records nothing in files_changed."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._run_command("echo hi")
+    assert "hi" in out
+    assert len(agent.files_changed) == 0

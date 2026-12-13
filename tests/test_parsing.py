@@ -28,12 +28,15 @@ def test_json_surrounded_by_prose_parses():
 
 def test_nested_objects_and_arrays_parse():
     text = (
-        '{"tasks": [{"id": "t1", "description": "x", "files": ["a.py"], "dependencies": ["t0"]}], '
-        '"rationale": "hi"}'
+        '{"tasks": ['
+        '{"id": "t0", "description": "first", "files": [], "dependencies": []}, '
+        '{"id": "t1", "description": "x", "files": ["a.py"], "dependencies": ["t0"]}'
+        '], "rationale": "hi"}'
     )
     plan = parsing.parse_plan(text)
-    assert plan.tasks[0].files == ["a.py"]
-    assert plan.tasks[0].dependencies == ["t0"]
+    assert plan.tasks[1].description == "x"
+    assert plan.tasks[1].files == ["a.py"]
+    assert plan.tasks[1].dependencies == ["t0"]
 
 
 def test_braces_inside_string_values_do_not_break_depth_scan():

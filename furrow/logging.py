@@ -16,7 +16,7 @@ def _configure_stdlib_fallback(level: str = "INFO") -> None:
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         level=getattr(logging, level.upper(), logging.INFO),
-        stream=sys.stdout,
+        stream=sys.stderr,
     )
 
 
@@ -34,7 +34,7 @@ def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(
         format="%(message)s",
         level=log_level,
-        stream=sys.stdout,
+        stream=sys.stderr,
     )
 
     if not _STRUCTLOG_AVAILABLE:
