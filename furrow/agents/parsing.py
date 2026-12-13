@@ -205,7 +205,14 @@ def parse_test_result(text: str) -> TestResult:
         try:
             data = parse_json(text)
             if isinstance(data, dict):
-                return TestResult(**data)
+                # Fill defaults for absent fields instead of letting the
+                # required-field ValidationError discard the whole object
+                # (e.g. a missing ``summary`` used to lose ``failures``).
+                # ``passed`` defaults fail-safe to False; the tester's
+                # _finalize rule still sees any failures that were given.
+                merged: dict[str, Any] = {"passed": False, "summary": "", "failures": []}
+                merged.update(data)
+                return TestResult(**merged)
         except (ValueError, TypeError):
             pass
 

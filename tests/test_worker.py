@@ -449,6 +449,14 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        # input redirections that escape the workspace
+        "cat < /etc/passwd",
+        "sort < /etc/hosts",
+        "cat <> /etc/passwd",
+        "cat < ../../etc/passwd",
+        "cat < $HOME/x",
+        "bash -c 'cat < /etc/passwd'",
+        "echo $(cat < /etc/passwd)",
     ]
     from furrow.config import TaskModel
 
@@ -1534,3 +1542,74 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_is_command_denied_input_redirection(tmp_path, tmp_path_factory, monkeypatch):
+    """Input redirections that read outside the workspace are denied.
+
+    Inside-workspace targets, /dev/null, heredocs, and process substitution
+    with allowed inner commands are allowed.
+    """
+    fake_home = tmp_path_factory.mktemp("fake_home")
+    assert not fake_home.is_relative_to(tmp_path)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    denied_commands = [
+        "cat < /etc/passwd",
+        "sort < /etc/hosts",
+        "cat <> /etc/passwd",
+        "cat < ../../etc/passwd",
+        "cat < $HOME/x",
+        "bash -c 'cat < /etc/passwd'",
+        "echo $(cat < /etc/passwd)",
+    ]
+    allowed_commands = [
+        "cat < in.txt",
+        "cat < /dev/null",
+        "cat <<EOF",
+        "cat <(echo hi)",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+@pytest.mark.asyncio
+async def test_run_command_denies_input_redirect_outside_workspace(tmp_path, tmp_path_factory, monkeypatch):
+    """Integration test: run_command rejects input redirection outside workspace."""
+    fake_home = tmp_path_factory.mktemp("fake_home")
+    assert not fake_home.is_relative_to(tmp_path)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    from furrow.config import TaskModel
+
+    cmd = "cat < /etc/passwd"
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(id="t1", name="run_command", arguments={"command": cmd})
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    second_call = client.calls[1]["messages"]
+    found_denied = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert b["content"] == "error: command denied", (
+                        f"Command '{cmd}' not denied properly"
+                    )
+                    found_denied = True
+    assert found_denied

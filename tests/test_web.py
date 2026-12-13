@@ -248,6 +248,20 @@ def test_index_script_resets_summary_when_a_run_starts(client: TestClient) -> No
         )
 
 
+def test_index_does_not_poll_status_on_a_timer(client: TestClient) -> None:
+    """The client must not poll /api/status on a timer.
+
+    Status fetches are triggered by the single fetch on page load and by
+    websocket events (task started/finished, done) plus reconnect;
+    documented behaviour matches that, so no ``setInterval(`` may appear.
+    """
+    html = client.get("/").text
+
+    assert "setInterval(" not in html
+    # The event-/load-triggered fetches must still be there.
+    assert "loadStatus()" in html
+
+
 def test_api_state_without_state(client: TestClient) -> None:
     response = client.get("/api/state")
 

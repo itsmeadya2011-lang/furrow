@@ -80,6 +80,13 @@ _HOME_VAR_RE = re.compile(
 # "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
 _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 
+# The target of an input redirection: "< file", "<> file" or a fd-prefixed
+# form such as "0< file". ``<<EOF`` (heredoc) and ``<(...)`` (process
+# substitution) are excluded: the first ``<`` of a heredoc is followed by
+# another ``<`` (its following word is a delimiter, not a path), and a
+# process substitution is followed by ``(``.
+_INPUT_RE = re.compile(r"(?<![<])((?:\d+)?)(<>?)\s*([^\s;|&()<>]+)")
+
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
 _MAX_SUBSTITUTION_DEPTH = 3
@@ -458,6 +465,31 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _reads_outside_workspace(segment: str, workspace: Path) -> bool:
+    """Report whether a segment redirects input from outside the workspace.
+
+    Mirrors ``_redirects_outside_workspace`` but for input redirections
+    (``< file``, ``<> file``, fd-prefixed forms). Targets that discard or
+    otherwise are not real files (``/dev/null`` and friends) and targets
+    that resolve inside the workspace are allowed; anything else is denied.
+    """
+    for match in _INPUT_RE.finditer(segment):
+        target = match.group(3).strip().strip("\"'")
+        if not target:
+            continue
+        # /dev/null, /dev/stdout and /dev/stderr discard rather than read a
+        # real file, so they are never a policy violation.
+        if target in _SPECIAL_WRITE_TARGETS:
+            continue
+        # A target that still contains a shell expansion cannot be resolved
+        # statically: the shell expands it before the file is opened.
+        if "$" in target or "`" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
+    return False
+
+
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee"})
 
@@ -579,8 +611,11 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     if _is_force_push(segment, normalized):
         return True
 
-    # DENY a redirection or a file-writing argument that escapes the workspace
+    # DENY a redirection (input or output) or a file-writing argument that
+    # escapes the workspace
     if _redirects_outside_workspace(segment, workspace):
+        return True
+    if _reads_outside_workspace(segment, workspace):
         return True
     return bool(_writes_outside_workspace(segment, workspace))
 

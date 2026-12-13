@@ -82,6 +82,49 @@ def test_parse_test_result_json():
     assert r.failures == ["a"]
 
 
+def test_parse_test_result_missing_summary_keeps_failures_and_passed_flag():
+    # Missing required ``summary`` must not discard the object: the given
+    # passed flag and failures survive at parse level (the tester's
+    # _finalize rule then flips passed=true-with-failures to failed).
+    r = parsing.parse_test_result('{"passed": true, "failures": ["boom"]}')
+    assert isinstance(r, TestResult)
+    assert r.passed is True
+    assert r.failures == ["boom"]
+    assert r.summary == ""
+
+
+def test_parse_test_result_missing_passed_defaults_false_and_keeps_failures():
+    r = parsing.parse_test_result('{"summary": "s", "failures": ["a"]}')
+    assert isinstance(r, TestResult)
+    assert r.passed is False
+    assert r.summary == "s"
+    assert r.failures == ["a"]
+
+
+def test_parse_test_result_missing_failures_defaults_to_empty_list():
+    r = parsing.parse_test_result('{"passed": false, "summary": "x"}')
+    assert isinstance(r, TestResult)
+    assert r.passed is False
+    assert r.summary == "x"
+    assert r.failures == []
+
+
+def test_parse_test_result_missing_passed_and_failures_do_not_raise():
+    r = parsing.parse_test_result('{"summary": "s"}')
+    assert isinstance(r, TestResult)
+    assert r.passed is False
+    assert r.summary == "s"
+    assert r.failures == []
+
+
+def test_parse_test_result_missing_passed_and_summary_keeps_failures():
+    r = parsing.parse_test_result('{"failures": ["boom"]}')
+    assert isinstance(r, TestResult)
+    assert r.passed is False
+    assert r.summary == ""
+    assert r.failures == ["boom"]
+
+
 def test_parse_test_result_heuristic_zero_failed():
     r = parsing.parse_test_result("0 failed")
     assert r.passed is True

@@ -59,7 +59,14 @@ class Orchestrator:
                 self.goal = st.goal
                 self.original_goal = st.original_goal
                 self.cycles = st.cycles
-                self.tasks = list(st.tasks)
+                tasks: list[TaskModel] = []
+                seen_ids: set[str] = set()
+                for t in st.tasks:
+                    if t.id in seen_ids:
+                        continue  # duplicate ids in a poisoned state file: first wins
+                    seen_ids.add(t.id)
+                    tasks.append(t)
+                self.tasks = tasks
                 self.history = list(st.history)
                 self._usage = st.usage.model_copy()
                 # A resumed run starts a fresh client whose counter starts at
@@ -348,6 +355,16 @@ class Orchestrator:
         self._skip_ids = set()
         by_id = {t.id: t for t in self.tasks}
         max_retries = max(0, self.settings.max_task_retries)
+        # Planner output is untrusted: drop duplicate task ids from the plan,
+        # first occurrence wins (order-preserving).
+        seen: set[str] = set()
+        kept: list[TaskModel] = []
+        for pt in plan.tasks:
+            if pt.id in seen:
+                continue
+            seen.add(pt.id)
+            kept.append(pt)
+        plan.tasks[:] = kept
         for index, pt in enumerate(plan.tasks):
             old = by_id.get(pt.id)
             if old is not None:
@@ -385,6 +402,7 @@ class Orchestrator:
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)
+                by_id[pt.id] = pt
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:

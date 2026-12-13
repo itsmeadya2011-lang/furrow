@@ -10,7 +10,7 @@ from furrow.agents.worker import WorkerResult
 from furrow.config import RunResult, Settings, TaskModel
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
-from furrow.core.state import StateStore
+from furrow.core.state import RunState, StateStore
 
 
 class FakeWorker:
@@ -1293,3 +1293,82 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_task_ids_in_one_plan_are_executed_once(tmp_path, monkeypatch):
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.description)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="A"),
+        TaskModel(id="t1", description="B"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    # Only the first occurrence ("A") is kept and executed; the duplicate id
+    # must not run again or share the first task's worker.
+    assert calls == ["A"]
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].description == "A"
+    assert orch.tasks[0].attempts == 1
+    assert result.tasks_completed == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_task_id_does_not_reexecute_completed_task(tmp_path, monkeypatch):
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.description)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="A")])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()  # cycle 1: t1 completes
+
+    # Cycle 2 plan repeats the id: first occurrence "A" matches the completed
+    # task (so it is skipped as already completed); the duplicate with a
+    # different description is dropped and must not reset the task to
+    # pending, re-execute it, or bump its attempts.
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="A"),
+        TaskModel(id="t1", description="B"),
+    ])
+    await orch.run()  # cycle 2
+    assert calls == ["A"]  # no extra execution
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].status == "completed"
+    assert orch.tasks[0].attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_dedupes_tasks_sharing_an_id(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    st = RunState(
+        goal="g",
+        original_goal="g",
+        cycles=1,
+        tasks=[
+            TaskModel(id="t1", description="A"),
+            TaskModel(id="t1", description="B"),
+        ],
+    )
+    store.save(st)
+    settings = make_settings(tmp_path, max_cycles=1)
+    orch = Orchestrator(goal="x", settings=settings, state_store=store, resume=True)
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].description == "A"  # first occurrence wins
