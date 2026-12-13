@@ -49,6 +49,12 @@ _CURRENT: dict[str, Any] = dict(DEFAULT_CURRENT)
 # while they are still pending.
 _TASKS: set[asyncio.Task[RunResult]] = set()
 
+# Application-lifetime event bus shared by HTTP runs (/api/start) and
+# websocket clients (/ws). A single bus lets every run's events reach every
+# connected subscriber instead of being trapped behind a per-request or
+# per-connection bus that is drained and discarded.
+BUS = EventBus()
+
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -447,7 +453,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
+  // Keep a short status poll as a fallback for websocket disconnect/reconnect
+  // windows: onclose only reloads status when no reconnect is scheduled (or
+  // after reconnect attempts exhaust), so an unexpected close mid-run can
+  // leave the displayed status stale until the socket reconnects. The timer
+  // bounds that staleness. A disconnect cancels the run server-side, so the
+  // server state is always correct; this only keeps the client in sync.
   statusTimer = setInterval(loadStatus, 5000);
+  window.addEventListener('beforeunload', () => {
+    if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+  });
 </script>
 </body>
 </html>
@@ -644,7 +659,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
                 status_code=400,
                 content={"started": False, "error": "no goal to resume"},
             )
-    bus = EventBus()
+    bus = BUS
     try:
         orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
     except ValidationError as validation_error:
@@ -686,7 +701,7 @@ async def api_stop() -> JSONResponse:
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Run a goal and stream every event it emits to the client."""
     await websocket.accept()
-    bus = EventBus()
+    bus = BUS
     queue = bus.subscribe()
     run_task: asyncio.Task[RunResult] | None = None
     try:

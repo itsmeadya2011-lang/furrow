@@ -786,3 +786,46 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_api_start_uses_shared_bus(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """/api/start wires the orchestrator to the application-lifetime bus, not a
+    fresh per-request bus whose events are drained and discarded."""
+    response = client.post("/api/start", json={"goal": "build it"})
+    assert response.status_code == 200
+    assert fake_orchestrator.init_kwargs["event_bus"] is server.BUS
+
+
+def test_api_start_streams_events_to_shared_bus_subscriber(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Events emitted during a run started via /api/start reach every subscriber
+    of the shared bus (including websocket clients) instead of being drained
+    and discarded on a throwaway bus."""
+    queue = server.BUS.subscribe()
+    try:
+        response = client.post("/api/start", json={"goal": "build it"})
+        assert response.status_code == 200
+        events: list[Event] = []
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                events.append(queue.get_nowait())
+            except Exception:
+                # QueueEmpty while the run ramps up on the server's loop; poll.
+                time.sleep(0.02)
+                continue
+            if any(e.type == EventType.TASK_FINISHED for e in events):
+                break
+    finally:
+        server.BUS.unsubscribe(queue)
+    types = [e.type for e in events]
+    assert EventType.CYCLE_STARTED in types, types
+    assert EventType.TASK_FINISHED in types, types
+    # The drain subscriber created by /api/start must have unsubscribed so a
+    # finished run does not leave a stale subscriber on the shared bus.
+    assert _wait_until(lambda: server.BUS.subscriber_count == 0), (
+        "shared bus still has subscribers after the run finished"
+    )
