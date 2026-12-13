@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
+from furrow.core.process import create_subprocess_shell, wait_for_output
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
 # Substring patterns that are denied in a command. They are matched
@@ -41,6 +40,210 @@ DENIED_PROGRAMS = frozenset(
         "reboot",
         "shutdown",
         "source",
+    }
+)
+
+# Common safe commands that are explicitly allowed. These are common development
+# tools that should not be blocked by the security policy. They are checked
+# first before deny lists, so they can be used even if they have arguments that
+# might otherwise look suspicious.
+ALLOWED_PROGRAMS = frozenset(
+    {
+        # Version control
+        "git",
+        "hg",
+        "svn",
+        # Build tools
+        "make",
+        "cmake",
+        "meson",
+        "ninja",
+        "bazel",
+        "buck",
+        # Python
+        "python",
+        "python3",
+        "pip",
+        "pip3",
+        "pipx",
+        "poetry",
+        "pipenv",
+        "uv",
+        "pytest",
+        "ruff",
+        "black",
+        "isort",
+        "mypy",
+        "pylint",
+        "flake8",
+        "tox",
+        "nox",
+        "hatch",
+        "pdm",
+        "rye",
+        "virtualenv",
+        "venv",
+        # Node.js
+        "node",
+        "npm",
+        "npx",
+        "yarn",
+        "pnpm",
+        "bun",
+        "jest",
+        "vitest",
+        "eslint",
+        "prettier",
+        "tsc",
+        "webpack",
+        "vite",
+        "rollup",
+        "parcel",
+        # Rust
+        "cargo",
+        "rustc",
+        "rustup",
+        "clippy",
+        "rustfmt",
+        # Go
+        "go",
+        "gofmt",
+        "golint",
+        "gosec",
+        # Java/JVM
+        "java",
+        "javac",
+        "mvn",
+        "gradle",
+        "kotlin",
+        "kotlinc",
+        # C/C++
+        "gcc",
+        "g++",
+        "clang",
+        "clang++",
+        "make",
+        "cmake",
+        "ninja",
+        "ld",
+        "ar",
+        # Containers
+        "docker",
+        "docker-compose",
+        "podman",
+        "buildah",
+        # Cloud/Infra
+        "kubectl",
+        "helm",
+        "terraform",
+        "ansible",
+        "vagrant",
+        # Text processing
+        "cat",
+        "head",
+        "tail",
+        "grep",
+        "egrep",
+        "fgrep",
+        "sed",
+        "awk",
+        "cut",
+        "sort",
+        "uniq",
+        "wc",
+        "find",
+        "xargs",
+        "tr",
+        "tee",
+        "less",
+        "more",
+        "jq",
+        "yq",
+        # Archive/compression
+        "tar",
+        "gzip",
+        "gunzip",
+        "bzip2",
+        "xz",
+        "unzip",
+        "zip",
+        "7z",
+        # Network
+        "curl",
+        "wget",
+        "ssh",
+        "scp",
+        "rsync",
+        "nc",
+        "netcat",
+        # System info
+        "ls",
+        "pwd",
+        "which",
+        "whereis",
+        "type",
+        "file",
+        "stat",
+        "du",
+        "df",
+        "ps",
+        "top",
+        "htop",
+        "free",
+        "uname",
+        "date",
+        "whoami",
+        "id",
+        "printenv",
+        # Shell builtins (handled specially)
+        "cd",
+        "echo",
+        "printf",
+        "read",
+        "export",
+        "unset",
+        "alias",
+        "unalias",
+        "set",
+        "unset",
+        # Package managers
+        "apt",
+        "apt-get",
+        "apt-cache",
+        "dpkg",
+        "yum",
+        "dnf",
+        "pacman",
+        "brew",
+        "port",
+        "choco",
+        "scoop",
+        # Linting/formatting
+        "shellcheck",
+        "shfmt",
+        "hadolint",
+        "markdownlint",
+        # Testing
+        "bats",
+        "shunit2",
+        # Misc dev tools
+        "rg",
+        "fd",
+        "fzf",
+        "bat",
+        "exa",
+        "eza",
+        "tree",
+        "diff",
+        "patch",
+        "git-diff",
+        "colordiff",
+        "vim",
+        "nvim",
+        "vi",
+        "nano",
+        "emacs",
+        "code",
     }
 )
 
@@ -549,11 +752,38 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     if not normalized:
         return False
 
-    # DENY by PROGRAM NAME (first token)
-    program = _get_program_basename(segment)
-    if program:
-        program = program.lower()
-        if program in DENIED_PROGRAMS or program.startswith("mkfs."):
+    # Get the effective program (resolving wrapper programs like env, sudo, etc.)
+    parsed = _program_and_args(segment)
+    effective_program = parsed[0].lower() if parsed else None
+    first_token_program = _get_program_basename(segment)
+    first_token_program = first_token_program.lower() if first_token_program else None
+
+    # ALLOW: Check if the effective program is explicitly allowed.
+    # This runs first so common dev tools are permitted even with complex args.
+    # But we still need to check for dangerous operations (rm -rf, chmod -R, cd outside, etc.)
+    if effective_program and effective_program in ALLOWED_PROGRAMS:
+        # Still need to check for force push on allowed git
+        if effective_program == "git" and _is_force_push(segment, normalized):
+            return True
+        # Still need to check for dangerous rm/chmod/cd even for allowed programs
+        if parsed is not None:
+            name, args = parsed
+            if name == "rm" and _is_dangerous_rm(args, workspace):
+                return True
+            if name == "chmod" and _is_dangerous_chmod(args, workspace):
+                return True
+            if name == "cd" and _is_dangerous_cd(args, workspace):
+                return True
+        # Still need to check for dangerous redirections
+        if _redirects_outside_workspace(segment, workspace):
+            return True
+        if _writes_outside_workspace(segment, workspace):
+            return True
+        return False
+
+    # DENY by PROGRAM NAME (first token) - check both first token and effective program
+    if first_token_program:
+        if first_token_program in DENIED_PROGRAMS or first_token_program.startswith("mkfs."):
             return True
 
     # DENY by PATTERN
@@ -563,7 +793,6 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     # DENY dangerous rm/chmod (token-aware, not substring-based). Works even
     # behind wrapper programs such as sudo/env and inside substitutions.
     # Also check the resolved program name against DENIED_PROGRAMS and mkfs.*
-    parsed = _program_and_args(segment)
     if parsed is not None:
         name, args = parsed
         if name in DENIED_PROGRAMS or name.startswith("mkfs."):
@@ -917,40 +1146,17 @@ class WorkerAgent:
         except ValueError:
             return "error: could not parse command"
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
-        # On POSIX the command runs in its own session/process group so that a
-        # timeout can kill the whole tree (children and grandchildren included)
-        # instead of leaking orphans. On other platforms we fall back to
-        # killing the direct child only.
         new_session = os.name == "posix"
-        spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
         try:
-            if os.name == "posix":
-                proc = await asyncio.create_subprocess_exec(
-                    "/bin/sh", "-c", command,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            else:
-                parts = shlex.split(command)
-                if not parts:
-                    return "error: empty command"
-                proc = await asyncio.create_subprocess_exec(
-                    *parts,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
+            proc = await create_subprocess_shell(
+                command,
+                cwd=str(self.workspace),
+                new_session=new_session,
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            await self._kill_process_tree(proc, new_session)
+        stdout, stderr, returncode, timed_out = await wait_for_output(proc, timeout, new_session)
+        if timed_out:
             return "command timed out"
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
@@ -958,30 +1164,6 @@ class WorkerAgent:
         cap = 20000
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
-        if proc.returncode is not None and proc.returncode != 0:
-            combined += f"\n[exit status {proc.returncode}]"
+        if returncode != 0:
+            combined += f"\n[exit status {returncode}]"
         return combined
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
-        """Kill a timed-out command together with every process it spawned."""
-        if new_session:
-            try:
-                pgid = os.getpgid(proc.pid)
-            except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()

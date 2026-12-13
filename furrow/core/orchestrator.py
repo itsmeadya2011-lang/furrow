@@ -267,22 +267,57 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
-            # A skipped run (no test runner) reports passed=True but gives the
-            # loop no verification signal, so it must trip the no-progress
-            # guard as well - otherwise the loop never stops.
-            no_signal = (not test_result.passed) or skipped
+
+            # Progress guard: stop if the orchestrator is cycling without making
+            # measurable progress. Progress is defined as:
+            # - Test suite passes (strongest signal)
+            # - Plan signature changes (new tasks or different tasks)
+            # - At least one task completes successfully in this cycle
+            # - Files are modified in this cycle
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            made_progress = False
+
+            # Check if tests passed (and weren't skipped)
+            if test_result.passed and not skipped:
+                made_progress = True
+
+            # Check if plan changed
+            if sig != self._prev_sig:
+                made_progress = True
+
+            # Check if any task completed this cycle (actually ran and succeeded, not skipped)
+            tasks_completed_this_cycle = len(self._completed_this_cycle) > 0
+            if tasks_completed_this_cycle:
+                made_progress = True
+
+            # Check if files were changed this cycle (by tasks that ran)
+            files_changed_this_cycle = any(
+                getattr(t, "files_changed", None)
+                for t in plan.tasks
+                if t.id in self._completed_this_cycle
+            )
+            if files_changed_this_cycle:
+                made_progress = True
+
+            # If tests are failing and the plan hasn't changed, that's also no progress
+            # (this preserves the original behavior where failing tests with same plan
+            # triggers the guard)
+            tests_failing_and_plan_unchanged = (not test_result.passed and not skipped and sig == self._prev_sig)
+
+            if made_progress and not tests_failing_and_plan_unchanged:
+                self._no_progress = 0
+            else:
                 self._no_progress += 1
                 if self._no_progress >= 2:
-                    self._stopped_reason = (
-                        "no test runner detected" if skipped else "no progress"
-                    )
+                    if skipped:
+                        self._stopped_reason = "no test runner detected"
+                    elif not test_result.passed:
+                        self._stopped_reason = "no progress"
+                    else:
+                        self._stopped_reason = "no progress"
                     guard_tripped = True
-            else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
-                    self._no_progress = 0
-                self._prev_sig = sig
+
+            self._prev_sig = sig
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
@@ -409,6 +444,8 @@ class Orchestrator:
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
         workers: dict[str, WorkerAgent] = {}
+        # Track tasks that actually completed in this execution (not skipped)
+        self._completed_this_cycle: set[str] = set()
 
         def worker_for(task: TaskModel) -> WorkerAgent:
             """Return the worker for *task*, creating it once so retries reuse it."""
@@ -480,6 +517,7 @@ class Orchestrator:
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     if success:
                         task.status = "completed"
+                        self._completed_this_cycle.add(task.id)
                     elif task.attempts <= max_retries:
                         task.status = "pending"
                     else:

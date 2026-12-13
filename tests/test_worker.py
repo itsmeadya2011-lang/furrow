@@ -1323,6 +1323,7 @@ async def test_write_file_through_absolute_symlink_is_rejected(tmp_path):
 @pytest.mark.asyncio
 async def test_kill_process_tree_fallback_reaps_child():
     """Regression: the fallback path awaits proc.wait() to reap the child."""
+    from furrow.core.process import kill_process_tree
 
     class FakeProc:
         def __init__(self):
@@ -1338,7 +1339,7 @@ async def test_kill_process_tree_fallback_reaps_child():
             return 0
 
     fake = FakeProc()
-    await WorkerAgent._kill_process_tree(fake, False)
+    await kill_process_tree(fake, False)
     assert fake.killed is True
     assert fake.waited is True
 
