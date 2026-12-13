@@ -20,6 +20,9 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Sentinel object for "not yet detected"
+_UNSET_COMMAND = object()
+
 # Fallback timeout for the test command when ``Settings.test_timeout`` is not
 # available (the setting is read defensively, see ``resolve_test_timeout``).
 DEFAULT_TEST_TIMEOUT = 600.0
@@ -183,6 +186,7 @@ class TesterAgent:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
+        self._detected_command: list[str] | None | object = _UNSET_COMMAND
 
     @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
@@ -199,7 +203,7 @@ class TesterAgent:
         with contextlib.suppress(Exception):
             await proc.wait()
 
-    async def detect_command(self) -> list[str] | None:
+    def _detect_command_sync(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
@@ -286,6 +290,23 @@ class TesterAgent:
                         return ["make", "test"]
 
         return None
+
+    async def detect_command(self) -> list[str] | None:
+        """Async version that returns cached result if available."""
+        if self._detected_command is not _UNSET_COMMAND:
+            return self._detected_command  # type: ignore[return-value]
+        cmd = self._detect_command_sync()
+        self._detected_command = cmd
+        return cmd
+
+    @property
+    def detected_command(self) -> list[str] | None:
+        """Sync property returning cached detected command, or detecting it if not cached."""
+        if self._detected_command is not _UNSET_COMMAND:
+            return self._detected_command  # type: ignore[return-value]
+        cmd = self._detect_command_sync()
+        self._detected_command = cmd
+        return cmd
 
     def _finalize(
         self,

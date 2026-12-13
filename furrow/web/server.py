@@ -215,8 +215,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const total = (Number(usage.input_tokens) || 0) +
       (Number(usage.output_tokens) || 0);
     const cost = Number(usage.cost_usd) || 0;
+    const totalCost = Number(usage.total_cost_usd) || Number(result && result.total_cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
-      (cost > 0 ? ', $' + cost.toFixed(6) : '');
+      (cost > 0 ? ', $' + cost.toFixed(6) : '') +
+      (totalCost > 0 ? ' (total: $' + totalCost.toFixed(6) + ')' : '');
+    // Show test command if available
+    const testCmd = (status && status.test_command) || (result && result.test_command);
+    if (testCmd) {
+      usageEl.textContent += ' | test: ' + testCmd;
+    }
   }
 
   function renderTasks(tasks) {

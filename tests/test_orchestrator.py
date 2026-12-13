@@ -52,6 +52,11 @@ class FakeTester:
     def __init__(self, passed=False, skipped=False):
         self.passed = passed
         self.skipped = skipped
+        self._detected_command = None
+
+    @property
+    def detected_command(self):
+        return self._detected_command
 
     async def run(self, goal, tasks):
         return TestResult(passed=self.passed, summary="s", failures=["fail"],

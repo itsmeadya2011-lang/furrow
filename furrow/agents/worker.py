@@ -750,6 +750,10 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "move_file":
+            return await self._move_file(
+                str(args.get("source", "")), str(args.get("destination", ""))
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -902,6 +906,28 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _move_file(self, source: str, destination: str) -> str:
+        src = resolve_in_workspace(self.workspace, source)
+        dst = resolve_in_workspace(self.workspace, destination)
+        if src is None or dst is None:
+            return "error: path escapes workspace"
+        if not src.exists():
+            return "error: source file not found"
+        if src.is_dir():
+            return "error: source is a directory"
+        if dst.exists():
+            return "error: destination already exists"
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(src.rename, dst)
+        except OSError as exc:
+            return f"error: {exc}"
+        src_rel = str(src.relative_to(self.workspace.resolve()))
+        dst_rel = str(dst.relative_to(self.workspace.resolve()))
+        self.files_changed.discard(src_rel)
+        self.files_changed.add(dst_rel)
+        return f"moved {source} -> {destination}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

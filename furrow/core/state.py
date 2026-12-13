@@ -64,6 +64,7 @@ class RunState(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     no_progress: int = 0
     prev_sig: str = ""
+    prev_files_sig: str = ""
     tests_run: int = 0
     last_passed: bool | None = None
     last_skipped: bool = False

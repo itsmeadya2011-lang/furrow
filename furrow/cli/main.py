@@ -80,6 +80,9 @@ def _print_summary(result: RunResult) -> None:
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"  LLM cost:        ${cost:.6f}")
+    total_cost = float(getattr(result, "total_cost_usd", 0.0) or 0.0)
+    if total_cost > 0:
+        click.echo(f"  Total LLM cost:  ${total_cost:.6f}")
     files_changed = getattr(result, "files_changed", None) or []
     if files_changed:
         click.echo(f"  Files changed:    {', '.join(files_changed)}")

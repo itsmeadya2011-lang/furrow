@@ -39,6 +39,7 @@ class Orchestrator:
         self._feedback = ""
         self._active_ids: set[str] = set()
         self._prev_sig: str = ""
+        self._prev_files_sig: str = ""
         self._no_progress = 0
         self._stopped_reason = ""
         self._resume = resume
@@ -81,6 +82,10 @@ class Orchestrator:
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
+                try:
+                    self._prev_files_sig = str(getattr(st, "prev_files_sig", "") or "")
+                except Exception:
+                    self._prev_files_sig = ""
             else:
                 self._resume_state_missing = True
 
@@ -110,6 +115,7 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        cmd = self.tester.detected_command
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -117,6 +123,7 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "test_command": " ".join(cmd) if cmd else None,
         }
 
     def _console(self) -> Any:
@@ -267,12 +274,16 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            # Also track files changed as a signal of progress
+            files_changed = "|".join(sorted(
+                f for t in plan.tasks for f in (getattr(t, "files_changed", None) or [])
+            ))
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if no_signal and sig == self._prev_sig and files_changed == self._prev_files_sig:
                 self._no_progress += 1
                 if self._no_progress >= 2:
                     self._stopped_reason = (
@@ -280,14 +291,16 @@ class Orchestrator:
                     )
                     guard_tripped = True
             else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
+                if sig != self._prev_sig or files_changed != self._prev_files_sig or (test_result.passed and not skipped):
                     self._no_progress = 0
                 self._prev_sig = sig
+                self._prev_files_sig = files_changed
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
                              usage=self._usage, no_progress=self._no_progress,
-                             prev_sig=self._prev_sig, tests_run=self._tests_run,
+                             prev_sig=self._prev_sig, prev_files_sig=self._prev_files_sig,
+                             tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary)
             try:
@@ -325,6 +338,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
+        cmd = self.tester.detected_command
         return RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
@@ -337,6 +351,8 @@ class Orchestrator:
             skipped=bool(self._tests_skipped),
             usage=self._usage,
             files_changed=files_changed,
+            total_cost_usd=self._usage.cost_usd,
+            test_command=" ".join(cmd) if cmd else None,
         )
 
     def _context(self) -> str:
