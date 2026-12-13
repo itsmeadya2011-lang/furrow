@@ -42,6 +42,7 @@ class FakeOrchestrator:
         resume: bool = False,
     ) -> None:
         FakeOrchestrator.instances.append(self)
+        self.client = client
         FakeOrchestrator.init_kwargs = {
             "goal": goal,
             "client": client,
