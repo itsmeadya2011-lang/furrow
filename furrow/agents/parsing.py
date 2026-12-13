@@ -186,9 +186,17 @@ def parse_plan(text: str) -> Plan:
             tasks_data = []
         tasks = []
         if isinstance(tasks_data, list):
+            seen_ids = set()
             for t in tasks_data:
                 if isinstance(t, dict):
-                    tasks.append(TaskModel(**t))
+                    task = TaskModel(**t)
+                    tid = task.id
+                    if not tid.strip():
+                        raise ValueError("task id must not be blank")
+                    if tid in seen_ids:
+                        raise ValueError(f"duplicate task id: {tid!r}")
+                    seen_ids.add(tid)
+                    tasks.append(task)
                 else:
                     raise ValueError("Each task must be an object")
         else:

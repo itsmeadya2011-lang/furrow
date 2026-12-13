@@ -136,6 +136,17 @@ def test_start_blank_goal_exits_with_error(
     assert fake_orchestrator.init_kwargs == {}
 
 
+def test_start_blank_goal_from_prompt_exits_with_error(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start"], input="\n")
+
+    assert result.exit_code == 1
+    assert "Enter your goal for Furrow" in result.output
+    assert "Goal cannot be empty." in result.output
+    assert fake_orchestrator.init_kwargs == {}
+
+
 def test_status_without_state(runner: CliRunner, tmp_path: Path) -> None:
     result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
 

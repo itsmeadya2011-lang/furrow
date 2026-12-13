@@ -362,6 +362,50 @@ def test_websocket_requires_goal(
     assert "error" in json.dumps(messages[-1]).lower()
 
 
+def test_websocket_resume_without_state_returns_error(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Resuming over WS with no saved state errors and never starts a run."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"resume": True})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert messages[0]["message"] == "no goal to resume"
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_resume_uses_saved_original_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """Resuming over WS with an empty goal falls back to the saved goal."""
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(RunState(original_goal="ship it"))
+
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"resume": True})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert messages[-1]["type"] == "done"
+
+
 def test_websocket_rejects_a_second_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -705,6 +749,23 @@ def test_api_start_resume_without_state_returns_400(
     assert body["started"] is False
     assert body["error"] == "no goal to resume"
     assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_resume_falls_back_to_state_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """Resuming via POST falls back to ``state.goal`` when ``original_goal`` is empty."""
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(RunState(goal="x", original_goal=""))
+
+    response = client.post("/api/start", json={"goal": "", "resume": True})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "x"
+    assert fake_orchestrator.init_kwargs["goal"] == "x"
+    assert fake_orchestrator.init_kwargs["resume"] is True
 
 
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:

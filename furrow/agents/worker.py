@@ -98,6 +98,18 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
+# Shell keywords that introduce or close compound command constructs
+# (``if``/``then``/``else``/``elif``/``fi``, ``for``/``while``/``do``/
+# ``done``, ``case``/``esac``). They are only treated as keywords when they
+# appear as the first token of a command text; as mere arguments they are
+# left alone.
+_SHELL_KEYWORDS = frozenset(
+    {"if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac"}
+)
+
+# Matches a standalone ``time`` keyword at the start of a command.
+_TIME_PREFIX_RE = re.compile(r"time(?=\s|$)")
+
 
 def _normalize_command(command: str) -> str:
     """Normalize a command so that it can be matched.
@@ -129,6 +141,84 @@ def _split_command_segments(command: str) -> list[str]:
         return []
     segments = _SEGMENT_SPLIT_RE.split(command)
     return [s for s in segments if s.strip()]  # Remove empty segments
+
+
+def _find_matching_delimiter(text: str, start: int, open_ch: str, close_ch: str) -> int | None:
+    """Return the index of the delimiter matching the one at ``start``.
+
+    Quoted strings and backtick substitutions are skipped, nested delimiters
+    are counted. Returns ``None`` when there is no matching delimiter.
+    """
+    depth = 0
+    quote: str | None = None
+    i = start
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                return None
+            i = end + 1
+            continue
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _strip_leading_shell_tokens(text: str) -> str:
+    """Strip leading shell constructs from a command text.
+
+    Removes shell prefixes so that the effective command is left for the
+    normal segment checks: a leading ``!`` negation, a ``time`` prefix,
+    subshell ``( ... )`` and brace group ``{ ... }`` wrappers (the inner
+    text is kept, along with anything after the wrapper), and shell
+    keywords (``if``, ``then``, ``else``, ``elif``, ``fi``, ``for``,
+    ``while``, ``do``, ``done``, ``case``, ``esac``) that appear as the
+    first token. Keywords that are mere arguments are not touched.
+    """
+    text = text.strip()
+    while text:
+        if text.startswith("!"):
+            text = text[1:].strip()
+            continue
+        if _TIME_PREFIX_RE.match(text):
+            text = text[len("time"):].lstrip()
+            continue
+        if text.startswith("(") or text.startswith("{"):
+            open_ch = text[0]
+            close_ch = ")" if open_ch == "(" else "}"
+            close = _find_matching_delimiter(text, 0, open_ch, close_ch)
+            if close is None:
+                # Unbalanced: the text was cut at a separator, so drop the
+                # stray opening delimiter and keep scanning.
+                text = text[1:].strip()
+                continue
+            inner = _strip_leading_shell_tokens(text[1:close])
+            rest = text[close + 1 :].strip()
+            text = " ".join(part for part in (inner, rest) if part)
+            continue
+        tokens = text.split(None, 1)
+        if tokens and tokens[0] in _SHELL_KEYWORDS:
+            text = tokens[1] if len(tokens) > 1 else ""
+            continue
+        break
+    return text.strip()
 
 
 def _shell_tokens(segment: str) -> list[str]:
@@ -545,6 +635,12 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
 
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
+    # A segment may still begin with a shell construct (for example the
+    # ``then rm -rf /`` part of an ``if ...; then ...; fi`` command, or a
+    # subshell that the top-level strip could not unwrap).
+    segment = _strip_leading_shell_tokens(segment)
+    if not segment.strip():
+        return False
     normalized = _normalize_command(segment)
     if not normalized:
         return False
@@ -587,6 +683,10 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
     """Check a command - or the text of a command substitution - against the policy."""
+    # Shell prefix constructs (subshells, brace groups, ``time``/``!``
+    # prefixes and compound command keywords) can hide the effective
+    # command, so strip them before the normal segment checks.
+    text = _strip_leading_shell_tokens(text)
     normalized = _normalize_command(text)
     # The whole text is checked against the pattern list as well, so that a
     # denied pattern cannot hide in an unusual position (inside quotes, in

@@ -18,6 +18,10 @@ class FakeLLMClient:
         self.models.append(model)
         if self.raises:
             raise self.raises
+        if isinstance(self.response, list):
+            if not self.response:
+                raise ValueError("No more responses in sequence")
+            return self.response.pop(0)
         return self.response
 
 
@@ -79,3 +83,37 @@ def test_uses_planner_model():
     agent = PlannerAgent(client=client, settings=s)
     run(agent.plan("g"))
     assert client.models[0] == "my-model"
+
+
+def test_retry_on_duplicate_id_then_valid():
+    """First response has duplicate IDs, second is valid -> plan() succeeds with 2 calls."""
+    dup = '{"tasks":[{"id":"t1","description":"a"},{"id":"t1","description":"b"}],"rationale":"r"}'
+    valid = (
+        '{"tasks":[{"id":"t1","description":"a"},'
+        '{"id":"t2","description":"b"}],"rationale":"r"}'
+    )
+    client = FakeLLMClient(response=[dup, valid])
+    agent = PlannerAgent(client=client, settings=Settings(_env_file=None))
+    plan = run(agent.plan("g"))
+    assert len(plan.tasks) == 2
+    assert plan.tasks[0].id == "t1"
+    assert plan.tasks[1].id == "t2"
+    assert len(client.prompts) == 2
+
+
+def test_duplicate_id_twice_raises_with_both_attempts():
+    """Both attempts return duplicate IDs -> ValueError containing both attempts."""
+    dup1 = '{"tasks":[{"id":"t1","description":"a"},{"id":"t1","description":"b"}],"rationale":"r"}'
+    dup2 = '{"tasks":[{"id":"t2","description":"c"},{"id":"t2","description":"d"}],"rationale":"r"}'
+    client = FakeLLMClient(response=[dup1, dup2])
+    agent = PlannerAgent(client=client, settings=Settings(_env_file=None))
+    try:
+        run(agent.plan("g"))
+        raised = False
+    except ValueError as e:
+        raised = True
+        msg = str(e)
+        assert "attempt 1" in msg
+        assert "attempt 2" in msg
+        assert "duplicate task id" in msg
+    assert raised

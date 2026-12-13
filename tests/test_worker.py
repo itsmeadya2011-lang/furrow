@@ -614,6 +614,36 @@ def test_new_command_guard_bypasses(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_shell_prefixes(tmp_path):
+    """Guard-level tests for shell prefix constructs that hide the effective command.
+
+    Subshells ``( ... )``, brace groups ``{ ... }`` and ``time`` prefixes run
+    the inner command, so the inner/effective command must be checked with
+    the normal rules. Keywords that are mere arguments (``echo then rm -rf /``)
+    must not trigger.
+    """
+    denied_commands = [
+        "(rm -rf /)",
+        "if true; then rm -rf /; fi",
+        "{ rm -rf /; }",
+        "time rm -rf /",
+        "(git push --force)",
+        "(tee /etc/passwd)",
+    ]
+    allowed_commands = [
+        "(ls -la)",
+        "time ls",
+        "echo then rm -rf /",
+        "(cd sub && ls)",
+        "echo hi | tee out.txt",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_checks_command_substitutions(tmp_path):
     """The text of a command substitution is checked with the same rules.
 

@@ -16,10 +16,11 @@ circular.  Token counts are therefore read by duck typing instead.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from furrow.config import Usage
@@ -36,11 +37,18 @@ class ModelPricing(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     input_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 input tokens"
+        default=0.0, ge=0, description="USD per 1,000,000 input tokens"
     )
     output_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 output tokens"
+        default=0.0, ge=0, description="USD per 1,000,000 output tokens"
     )
+
+    @field_validator("input_per_million", "output_per_million", mode="before")
+    @classmethod
+    def _check_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("pricing values must be finite")
+        return v
 
 
 # Built-in prices are a snapshot taken on this date; override them via
@@ -213,11 +221,13 @@ def price_for_model(
 
 
 def _token_count(usage: Any, field: str) -> float:
-    """Read a token count from *usage* by duck typing (never negative)."""
+    """Read a token count from *usage* by duck typing (never negative, never inf/nan)."""
     try:
         value = getattr(usage, field, 0) or 0
         count = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(count):
         return 0.0
     return max(0.0, count)
 
@@ -240,7 +250,7 @@ def estimate_cost(
             + _token_count(usage, "output_tokens") / 1_000_000.0
             * float(entry.output_per_million)
         )
-        if cost <= 0:
+        if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
     except Exception:

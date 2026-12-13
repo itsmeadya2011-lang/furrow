@@ -185,8 +185,12 @@ def start(
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
-        goal = click.prompt("Enter your goal for Furrow")
-    elif goal.strip() == "":
+        # ``default=""`` (with ``show_default=False``) is required: without a
+        # default, ``click.prompt`` re-prompts forever on a blank line and
+        # never returns, so the empty-goal check below would be unreachable
+        # for "" (only whitespace-only input, which is truthy, reaches it).
+        goal = click.prompt("Enter your goal for Furrow", default="", show_default=False)
+    if not goal or not goal.strip():
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)

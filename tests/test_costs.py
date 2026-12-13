@@ -168,6 +168,59 @@ def test_estimate_cost_never_raises() -> None:
     assert estimate_cost("gpt-4o", None) == 0.0  # type: ignore[arg-type]
 
 
+def test_estimate_cost_inf_nan_tokens_are_zero() -> None:
+    class _InfUsage:
+        input_tokens = float("inf")
+        output_tokens = 0
+
+    class _NanUsage:
+        input_tokens = float("nan")
+        output_tokens = 0
+
+    class _BadUsage:
+        input_tokens = "bad"
+        output_tokens = "bad"
+
+    class _NegUsage:
+        input_tokens = -1
+        output_tokens = -1
+
+    assert estimate_cost("gpt-4o", _InfUsage()) == 0.0
+    assert estimate_cost("gpt-4o", _NanUsage()) == 0.0
+    assert estimate_cost("gpt-4o", _BadUsage()) == 0.0
+    assert estimate_cost("gpt-4o", _NegUsage()) == 0.0
+
+
+def test_estimate_cost_inf_and_mixed_prices_bypassing_validation() -> None:
+    # Bypass pydantic validation by mutating a frozen instance
+    pricing = ModelPricing(input_per_million=1.0, output_per_million=1.0)
+    object.__setattr__(pricing, "input_per_million", float("inf"))
+    usage = Usage(input_tokens=1_000_000, output_tokens=0, calls=1)
+    assert estimate_cost("gpt-4o", usage, {"gpt-4o": pricing}) == 0.0
+
+    object.__setattr__(pricing, "input_per_million", -5.0)
+    assert estimate_cost("gpt-4o", usage, {"gpt-4o": pricing}) == 0.0
+
+    object.__setattr__(pricing, "input_per_million", 1.0)
+    object.__setattr__(pricing, "output_per_million", float("inf"))
+    usage2 = Usage(input_tokens=0, output_tokens=1_000_000, calls=1)
+    assert estimate_cost("gpt-4o", usage2, {"gpt-4o": pricing}) == 0.0
+
+
+def test_model_pricing_rejects_non_finite_and_negative() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=float("inf"), output_per_million=1.0)
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=float("nan"), output_per_million=1.0)
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=-1.0, output_per_million=1.0)
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=1.0, output_per_million=-1.0)
+
+
 def test_price_for_model_cached_default_and_override() -> None:
     # default path
     price = price_for_model("claude-sonnet-4-20250514")

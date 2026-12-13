@@ -638,7 +638,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
         )
     if not goal:
         state = _state_store().load()
-        goal = state.original_goal if state is not None else ""
+        goal = (state.original_goal or state.goal) if state is not None else ""
         if not goal:
             return JSONResponse(
                 status_code=400,
@@ -718,6 +718,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "a run is already in progress")
             return
         try:
+            if not goal and resume:
+                state = StateStore(_run_settings(request.max_cycles).state_path()).load()
+                goal = (state.original_goal or state.goal) if state is not None else ""
+                if not goal:
+                    await _send_error(websocket, "no goal to resume")
+                    return
             orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

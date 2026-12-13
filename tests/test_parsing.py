@@ -193,3 +193,31 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_duplicate_ids_raises():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a"}, '
+        '{"id": "t1", "description": "b"}], "rationale": "r"}'
+    )
+    with pytest.raises(ValueError) as exc:
+        parsing.parse_plan(text)
+    assert "duplicate task id" in str(exc.value)
+
+
+def test_parse_plan_whitespace_only_id_raises():
+    text = '{"tasks": [{"id": "   ", "description": "a"}], "rationale": "r"}'
+    with pytest.raises(ValueError) as exc:
+        parsing.parse_plan(text)
+    assert "task id must not be blank" in str(exc.value)
+
+
+def test_parse_plan_unique_ids_unchanged():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a"}, '
+        '{"id": "t2", "description": "b"}], "rationale": "r"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert len(plan.tasks) == 2
+    assert plan.tasks[0].id == "t1"
+    assert plan.tasks[1].id == "t2"
