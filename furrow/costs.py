@@ -16,6 +16,7 @@ circular.  Token counts are therefore read by duck typing instead.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -36,10 +37,10 @@ class ModelPricing(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     input_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 input tokens"
+        default=0.0, ge=0, allow_inf_nan=False, description="USD per 1,000,000 input tokens"
     )
     output_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 output tokens"
+        default=0.0, ge=0, allow_inf_nan=False, description="USD per 1,000,000 output tokens"
     )
 
 
@@ -151,6 +152,16 @@ def _candidates(model: str) -> list[str]:
     return candidates
 
 
+def _pricing_is_finite(entry: ModelPricing) -> bool:
+    """True when both prices are finite and non-negative (model_construct bypass)."""
+    return (
+        math.isfinite(entry.input_per_million)
+        and math.isfinite(entry.output_per_million)
+        and entry.input_per_million >= 0
+        and entry.output_per_million >= 0
+    )
+
+
 def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, ModelPricing]:
     """The default table with the user-supplied overrides applied on top."""
     table: dict[str, ModelPricing] = dict(DEFAULT_PRICING)
@@ -162,6 +173,8 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
                 value = ModelPricing.model_validate(value)
             except Exception:
                 continue
+        if not _pricing_is_finite(value):
+            continue
         table[str(key)] = value
     return table
 
@@ -213,11 +226,13 @@ def price_for_model(
 
 
 def _token_count(usage: Any, field: str) -> float:
-    """Read a token count from *usage* by duck typing (never negative)."""
+    """Read a token count from *usage* by duck typing (never negative, never non-finite)."""
     try:
         value = getattr(usage, field, 0) or 0
         count = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(count):
         return 0.0
     return max(0.0, count)
 
@@ -240,7 +255,7 @@ def estimate_cost(
             + _token_count(usage, "output_tokens") / 1_000_000.0
             * float(entry.output_per_million)
         )
-        if cost <= 0:
+        if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
     except Exception:

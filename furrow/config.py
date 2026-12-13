@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,37 @@ class WorkerResult(BaseModel):
     iterations: int = 0
 
 
+def _coerce_usage_int(value: Any) -> int:
+    """Coerce a usage count to a non-negative int (0 on failure / non-finite / <= 0).
+
+    Mirrors ``furrow.llm._usage_count``: ``float(value or 0)`` conversion, with
+    type/value/overflow errors and non-finite or non-positive values yielding 0,
+    and ``int()`` truncating any fractional part.
+    """
+    try:
+        count = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(count) or count <= 0:
+        return 0
+    return int(count)
+
+
+def _coerce_usage_float(value: Any) -> float:
+    """Coerce a usage cost to a non-negative finite float (0 on failure).
+
+    ``float(value or 0)`` conversion, with type/value/overflow errors and
+    non-finite or negative values yielding 0.
+    """
+    try:
+        cost = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(cost) or cost < 0:
+        return 0.0
+    return cost
+
+
 class Usage(BaseModel):
     """Token usage accumulated over one or more LLM calls."""
 
@@ -79,6 +111,16 @@ class Usage(BaseModel):
     calls: int = 0
     cost_usd: float = 0.0
 
+    @field_validator("input_tokens", "output_tokens", "calls", mode="before")
+    @classmethod
+    def _coerce_int_fields(cls, v: Any) -> int:
+        return _coerce_usage_int(v)
+
+    @field_validator("cost_usd", mode="before")
+    @classmethod
+    def _coerce_cost_field(cls, v: Any) -> float:
+        return _coerce_usage_float(v)
+
     @property
     def total_tokens(self) -> int:
         """Total tokens (input + output) across the counted calls."""
@@ -86,10 +128,14 @@ class Usage(BaseModel):
 
     def add(self, other: Usage) -> Usage:
         """Accumulate *other* into this usage and return self."""
-        self.input_tokens += other.input_tokens
-        self.output_tokens += other.output_tokens
-        self.calls += other.calls
-        self.cost_usd += other.cost_usd
+        self.input_tokens = _coerce_usage_int(self.input_tokens)
+        self.output_tokens = _coerce_usage_int(self.output_tokens)
+        self.calls = _coerce_usage_int(self.calls)
+        self.cost_usd = _coerce_usage_float(self.cost_usd)
+        self.input_tokens += _coerce_usage_int(other.input_tokens)
+        self.output_tokens += _coerce_usage_int(other.output_tokens)
+        self.calls += _coerce_usage_int(other.calls)
+        self.cost_usd += _coerce_usage_float(other.cost_usd)
         return self
 
 

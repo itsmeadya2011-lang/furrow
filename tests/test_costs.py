@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from furrow.config import Usage
 from furrow.costs import (
     DEFAULT_PRICING,
@@ -166,6 +168,55 @@ def test_estimate_cost_never_raises() -> None:
 
     assert estimate_cost("gpt-4o", _Weird()) == 0.0
     assert estimate_cost("gpt-4o", None) == 0.0  # type: ignore[arg-type]
+
+
+def test_token_count_handles_non_finite_and_huge() -> None:
+    from furrow.costs import _token_count
+
+    class _Inf:
+        input_tokens = float("inf")
+
+    class _Nan:
+        input_tokens = float("nan")
+
+    class _Huge:
+        input_tokens = 10 ** 400
+
+    class _Neg:
+        input_tokens = -5
+
+    assert _token_count(_Inf(), "input_tokens") == 0.0
+    assert _token_count(_Nan(), "input_tokens") == 0.0
+    assert _token_count(_Huge(), "input_tokens") == 0.0
+    assert _token_count(_Neg(), "input_tokens") == 0.0
+
+
+def test_model_pricing_rejects_negative_inf_nan() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=-1.0)
+    with pytest.raises(ValidationError):
+        ModelPricing(output_per_million=float("inf"))
+    with pytest.raises(ValidationError):
+        ModelPricing(input_per_million=float("nan"))
+
+
+def test_estimate_cost_model_construct_inf_pricing_is_zero() -> None:
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    bad = ModelPricing.model_construct(
+        input_per_million=float("inf"), output_per_million=float("inf")
+    )
+    # "x" only exists in overrides with bad pricing -> skipped -> 0.0
+    assert estimate_cost("x", usage, {"x": bad}) == 0.0
+
+
+def test_price_for_model_skips_bad_pricing_falls_back() -> None:
+    good = ModelPricing(input_per_million=1.0, output_per_million=2.0)
+    bad = ModelPricing.model_construct(input_per_million=float("nan"), output_per_million=1.0)
+    overrides = {"m1": good, "m2": bad}
+    assert price_for_model("m1", overrides) is good
+    assert price_for_model("m2", overrides) is None
 
 
 def test_price_for_model_cached_default_and_override() -> None:

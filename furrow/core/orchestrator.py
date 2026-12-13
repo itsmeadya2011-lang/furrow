@@ -90,10 +90,10 @@ class Orchestrator:
         if raw is None:
             return Usage()
         return Usage(
-            input_tokens=int(getattr(raw, "input_tokens", 0) or 0),
-            output_tokens=int(getattr(raw, "output_tokens", 0) or 0),
-            calls=int(getattr(raw, "calls", 0) or 0),
-            cost_usd=float(getattr(raw, "cost_usd", 0.0) or 0.0),
+            input_tokens=getattr(raw, "input_tokens", 0),
+            output_tokens=getattr(raw, "output_tokens", 0),
+            calls=getattr(raw, "calls", 0),
+            cost_usd=getattr(raw, "cost_usd", 0.0),
         )
 
     def _accumulate_usage(self) -> Usage:

@@ -307,3 +307,53 @@ def test_settings_test_command_empty_becomes_none():
 def test_settings_test_command_non_blank_preserved_verbatim():
     assert Settings(test_command="pytest -q").test_command == "pytest -q"
 
+
+def test_usage_coerces_non_finite_negative_and_strings_to_zero() -> None:
+    from furrow.config import Usage
+
+    u = Usage(
+        input_tokens=float("inf"),
+        output_tokens=float("nan"),
+        calls=-5,
+        cost_usd="abc",
+    )
+    assert u.input_tokens == 0
+    assert u.output_tokens == 0
+    assert u.calls == 0
+    assert u.cost_usd == 0.0
+
+
+def test_usage_truncates_fractional_int_fields() -> None:
+    from furrow.config import Usage
+
+    u = Usage(input_tokens=2.9, output_tokens=3.1, calls=1.9)
+    assert u.input_tokens == 2
+    assert u.output_tokens == 3
+    assert u.calls == 1
+
+
+def test_usage_negative_cost_usd_clamped_to_zero() -> None:
+    from furrow.config import Usage
+
+    u = Usage(cost_usd=-5.0)
+    assert u.cost_usd == 0.0
+
+
+def test_usage_add_coerces_inf_operand() -> None:
+    from furrow.config import Usage
+
+    a = Usage(input_tokens=10, cost_usd=0.5)
+    b = Usage(input_tokens=float("inf"), cost_usd=float("nan"))
+    result = a.add(b)
+    assert result is a
+    assert a.input_tokens == 10
+    assert a.cost_usd == 0.5
+
+
+def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
+    from furrow.config import Usage
+    from furrow.costs import estimate_cost
+
+    u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
+    assert estimate_cost("gpt-4o", u) == 0.0
+
