@@ -88,11 +88,13 @@ furrow web
 furrow web --host 127.0.0.1 --port 8000
 ```
 
-The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000). If the server cannot start, the command reports a friendly error and exits with status 1. This covers a `SystemExit` raised by uvicorn's bind-failure path as well as ordinary exceptions, so the documented `Furrow failed: ...` message is printed instead of a traceback. The status header (goal, cycle, state, stopped reason, usage) is bound correctly and is refreshed by status fetches triggered by websocket events (task started, task finished, done) plus a single fetch on page load; the client does not poll on a timer. The run summary is appended to the event log only when it changes.
+The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000). If the server cannot start, the command reports a friendly error and exits with status 1. This covers a `SystemExit` raised by uvicorn's bind-failure path as well as ordinary exceptions, so the documented `Furrow failed: ...` message is printed instead of a traceback. The status header (goal, cycle, state, stopped reason, usage) is bound correctly and is refreshed on page load, by status fetches triggered by websocket events (task started, task finished, done), and by a 5-second poll (`setInterval(loadStatus, 5000)`). Per-task panels also list the files each task changed (`files changed: ...`) when it changed any. The run summary is appended to the event log only when it changes.
 
 A task status comes from the LLM-planned task, so it is untrusted input: the UI maps it through a fixed set of known statuses (`pending`, `running`, `completed`, `failed`, `blocked`, `skipped`) with an `unknown` fallback before it is used in a CSS class name, and the status text itself is still written with `textContent`.
 
 The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
+
+The web UI's Reset button (behind a confirmation dialog) calls `POST /api/reset`, which deletes the persisted run state (`.furrow/state.json`) and returns `{"cleared": true, "path": ...}`. Reset is idempotent when there is no saved state, and the endpoint returns 409 while a run is in progress.
 
 ## Configuration
 

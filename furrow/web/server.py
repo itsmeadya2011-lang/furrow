@@ -7,6 +7,7 @@ orchestrator event to the browser:
     GET  /api/state  persisted run state
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
+    POST /api/reset  delete the persisted run state
     WS   /ws         run a goal and stream its events
 """
 
@@ -142,6 +143,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
   <button id="clearlog">Clear</button>
+  <button id="reset">Reset</button>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -258,6 +260,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      if (Array.isArray(task.files_changed) && task.files_changed.length) {
+        const files = document.createElement('span');
+        files.textContent =
+          'files changed: ' + task.files_changed.map(text).join(', ');
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -443,6 +451,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
   };
   document.getElementById('clearlog').onclick = function () {
     logEl.textContent = '';
+  };
+  document.getElementById('reset').onclick = async function () {
+    if (!window.confirm('Delete the saved run state? This cannot be undone.')) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/reset', { method: 'POST' });
+      const body = await res.json();
+      if (!res.ok || body.cleared !== true) {
+        append('! ' + (text(body.error) || 'could not reset state'));
+        return;
+      }
+      append('-- state cleared');
+      loadStatus();
+      loadState();
+    } catch (err) {
+      append('! could not reset state');
+    }
   };
 
   loadState();
@@ -679,6 +705,21 @@ async def api_stop() -> JSONResponse:
         return JSONResponse(status_code=200, content={"stopped": True})
     return JSONResponse(
         status_code=200, content={"stopped": False, "error": "no run in progress"}
+    )
+
+
+@app.post("/api/reset")
+async def api_reset() -> JSONResponse:
+    """Delete the persisted run state, unless a run is in progress."""
+    if _CURRENT.get("running"):
+        return JSONResponse(
+            status_code=409,
+            content={"cleared": False, "error": "a run is already in progress"},
+        )
+    store = _state_store()
+    store.clear()
+    return JSONResponse(
+        status_code=200, content={"cleared": True, "path": str(store.path)}
     )
 
 

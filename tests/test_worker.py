@@ -1344,6 +1344,42 @@ async def test_kill_process_tree_fallback_reaps_child():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="process-group kill is POSIX-only")
+async def test_kill_process_tree_skips_own_process_group(monkeypatch):
+    """Regression: never SIGKILL our own group when the child shares it.
+
+    If the child was not started in a new session, its process group is
+    Furrow's own group, so killpg must be skipped and only the direct
+    child killed (and reaped).
+    """
+
+    class FakeProc:
+        def __init__(self):
+            self.pid = 4242
+            self.killed = False
+            self.waited = False
+
+        def kill(self):
+            self.killed = True
+
+        async def wait(self):
+            self.waited = True
+            return 0
+
+    fake = FakeProc()
+    killpg_calls = []
+    monkeypatch.setattr("os.killpg", lambda pgid, sig: killpg_calls.append(pgid))
+    # The child's group is our own group (same value for the child and for 0).
+    monkeypatch.setattr("os.getpgid", lambda pid: 9999)
+
+    await WorkerAgent._kill_process_tree(fake, True)
+
+    assert killpg_calls == []
+    assert fake.killed is True
+    assert fake.waited is True
+
+
+@pytest.mark.asyncio
 async def test_list_files_reports_omitted_entries(tmp_path, monkeypatch):
     """When the listing is capped, a note reports how many entries were omitted."""
     from furrow.config import TaskModel

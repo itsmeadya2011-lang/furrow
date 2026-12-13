@@ -786,3 +786,65 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_api_reset_clears_state(client: TestClient) -> None:
+    """POST /api/reset deletes the state file and reports the cleared path."""
+    store = StateStore(server.settings.state_path())
+    store.save(RunState(goal="ship it", original_goal="ship it", cycles=1))
+    assert store.exists()
+
+    response = client.post("/api/reset")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cleared"] is True
+    assert body["path"] == str(store.path)
+    assert not store.exists()
+
+
+def test_api_reset_rejects_while_a_run_is_in_progress(client: TestClient) -> None:
+    """POST /api/reset is refused with 409 while a run is in progress."""
+    store = StateStore(server.settings.state_path())
+    store.save(RunState(goal="ship it", original_goal="ship it", cycles=1))
+    server._CURRENT["running"] = True
+
+    response = client.post("/api/reset")
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["cleared"] is False
+    assert body["error"] == "a run is already in progress"
+    assert store.exists(), "the state file must survive a refused reset"
+
+
+def test_api_reset_without_state_is_idempotent(client: TestClient) -> None:
+    """POST /api/reset with no saved state succeeds, and can be repeated."""
+    for _ in range(2):
+        response = client.post("/api/reset")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["cleared"] is True
+        assert body["path"] == str(server.settings.state_path())
+
+
+def test_index_contains_reset_button(client: TestClient) -> None:
+    """The served page includes a Reset button wired to POST /api/reset."""
+    html = client.get("/").text
+    script = _inline_script(client)
+
+    assert 'id="reset"' in html
+    assert "fetch('/api/reset'" in script
+    assert "method: 'POST'" in script
+
+
+def test_index_script_renders_files_changed_via_text_content(client: TestClient) -> None:
+    """renderTasks shows a task's files_changed through textContent only."""
+    script = _inline_script(client)
+
+    assert "task.files_changed" in script
+    assert "files changed: " in script
+    assert re.search(r"files\.textContent\s*=", script), (
+        "files changed must be written with textContent, never innerHTML"
+    )

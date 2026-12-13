@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -185,19 +183,15 @@ class TesterAgent:
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    async def _kill_process_tree(
+        proc: asyncio.subprocess.Process, new_session: bool = True
+    ) -> None:
         """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
+        # Deferred import: furrow.core imports the agents package, so a
+        # top-level import here would be circular.
+        from furrow.core.process import kill_process_tree
+
+        await kill_process_tree(proc, new_session=new_session)
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -386,9 +380,8 @@ class TesterAgent:
             # suite may legitimately run for minutes.
             timeout = resolve_test_timeout(self.settings)
 
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
+            new_session = os.name == "posix"
+            spawn_kwargs: dict[str, Any] = {"start_new_session": True} if new_session else {}
 
             spawn_failed = False
             spawn_error = ""
@@ -418,7 +411,7 @@ class TesterAgent:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
+                    await self._kill_process_tree(proc, new_session)
                     timed_out = True
                     returncode = 1
                     stdout = b""
