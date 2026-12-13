@@ -402,6 +402,8 @@ class TesterAgent:
                     stderr=asyncio.subprocess.PIPE,
                     **spawn_kwargs,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -443,6 +445,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +459,8 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

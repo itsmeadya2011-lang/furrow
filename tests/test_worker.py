@@ -20,7 +20,7 @@ class FakeLLMClient:
     async def chat(self, messages, tools=None, system="", model=None):
         self.calls.append({"messages": messages, "tools": tools, "system": system, "model": model})
         item = self.responses.pop(0)
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return item
 
@@ -339,6 +339,46 @@ async def test_client_exception(tmp_path):
     result = await agent.run()
     assert result.success is False
     assert "boom" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_client_cancelled_error_propagates(tmp_path):
+    client = FakeLLMClient([asyncio.CancelledError()])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="err")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run()
+
+
+@pytest.mark.asyncio
+async def test_client_exception_preserves_files_changed(tmp_path):
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "hello.py", "content": "print('hi')"},
+                )
+            ],
+        ),
+        RuntimeError("boom"),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="err")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "boom" in (result.error or "")
+    assert result.files_changed == ["hello.py"]
+    assert (tmp_path / "hello.py").read_text() == "print('hi')"
 
 
 @pytest.mark.asyncio

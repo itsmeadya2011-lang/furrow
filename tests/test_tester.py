@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -472,6 +474,26 @@ def test_green_summary_line_is_not_reported_as_a_failure(tmp_path, monkeypatch):
 
     assert res.passed is True
     assert res.failures == []
+
+
+def test_llm_cancelled_error_propagates(tmp_path, monkeypatch):
+    """Cancellation during the LLM call must propagate, not fall back to a pass."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=asyncio.CancelledError())
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
 
 
 def test_truncation_keeps_tail_with_summary_marker(tmp_path, monkeypatch):
