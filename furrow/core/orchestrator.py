@@ -369,6 +369,8 @@ class Orchestrator:
                         pt.status = "failed"
                 elif old.status == "blocked":
                     pt.status = "blocked"
+                elif old.status == "skipped":
+                    pt.status = "skipped"
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -423,6 +425,10 @@ class Orchestrator:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
+                return
+            if task.status == "skipped":
+                self.event_bus.emit(Event(type=EventType.LOG,
+                                        message=f"task {task.id} already skipped - skipping"))
                 return
             async with sem:
                 task.status = "running"
@@ -557,7 +563,7 @@ class Orchestrator:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=True):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):

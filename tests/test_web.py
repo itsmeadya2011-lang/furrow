@@ -786,3 +786,14 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_does_not_poll_on_a_timer(client: TestClient) -> None:
+    """The client does not poll on a timer; status arrives over the websocket.
+
+    Regression test for a stale setInterval that conflicted with the documented
+    behaviour ("the client does not poll on a timer").
+    """
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "setInterval" not in script

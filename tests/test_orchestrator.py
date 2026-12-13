@@ -1293,3 +1293,50 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+async def test_merge_plan_preserves_skipped_status(tmp_path, monkeypatch):
+    """A task already in ``skipped`` status stays skipped across a plan merge."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "skipped"
+    task.attempts = 1
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "skipped"
+
+
+async def test_skipped_task_is_not_executed_again(tmp_path, monkeypatch):
+    """A task already in ``skipped`` status is not executed in a later cycle."""
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    # Mark the completed task as skipped to simulate a pre-skipped terminal state.
+    task = orch.tasks[0]
+    task.status = "skipped"
+    calls.clear()
+    # Cycle 2: the same plan is produced, so the skipped task must not run again.
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    assert calls == []
+    assert task.status == "skipped"
