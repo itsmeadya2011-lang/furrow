@@ -312,6 +312,41 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="process-group kill requires POSIX")
+async def test_run_command_cancelled_kills_grandchildren(tmp_path):
+    """Regression: cancelling a command kills its whole process group too.
+
+    Mirrors the timeout test above, but the command is long-running (well
+    beyond the cancel) instead of relying on a short ``command_timeout``:
+    only the cancellation path can stop the grandchild before it touches
+    the marker file.
+    """
+    marker = tmp_path / "orphan.txt"
+    started = tmp_path / "started.txt"
+    # The subshell is a grandchild of the worker: killing only the direct child
+    # leaves it alive and it would create the marker file. The outer shell
+    # touches `started` first so the test can cancel once the command is
+    # actually running rather than racing the spawn.
+    command = f"sh -c 'touch {started}; (sleep 0.6; touch {marker}) & wait'"
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    run_task = asyncio.ensure_future(agent._run_command(command))
+    for _ in range(200):
+        if started.exists():
+            break
+        await asyncio.sleep(0.01)
+    assert started.exists()
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+    await asyncio.sleep(1.0)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")
@@ -339,6 +374,38 @@ async def test_client_exception(tmp_path):
     result = await agent.run()
     assert result.success is False
     assert "boom" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_run_cancellation_during_chat_propagates(tmp_path):
+    """Regression: cancelling while ``chat()`` is in-flight propagates.
+
+    Previously the defensive ``except Exception`` in ``WorkerAgent.run``
+    swallowed the ``CancelledError`` (an ``Exception`` subclass) and
+    returned a normal ``WorkerResult(success=False)`` instead.
+    """
+    flags = {"started": False}
+
+    class SlowChatClient(FakeLLMClient):
+        async def chat(self, messages, tools=None, system="", model=None):
+            flags["started"] = True
+            await asyncio.sleep(60)
+            return LLMResponse(text="too late")
+
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=SlowChatClient([]), settings=settings, workspace=tmp_path)
+    run_task = asyncio.ensure_future(agent.run())
+    for _ in range(200):
+        if flags["started"]:
+            break
+        await asyncio.sleep(0.01)
+    assert flags["started"]
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
 
 
 @pytest.mark.asyncio

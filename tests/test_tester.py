@@ -288,6 +288,128 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert killed["pg"] is True or killed["kill"] is True
 
 
+def test_run_cancellation_kills_process_group(tmp_path, monkeypatch):
+    """Regression: cancelling ``run()`` kills the test command, leaving no orphans.
+
+    ``CancelledError`` must propagate (the outer ``except Exception`` in
+    ``run()`` must not swallow it), the process tree must be killed first,
+    and the kill must finish even when the task is cancelled a second time
+    while cleanup is still running.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    killed = {"started": False, "pg": False, "kill": False, "waited": False}
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            killed["started"] = True
+            await asyncio.sleep(60)
+            return b"", b""
+
+        async def wait(self):
+            # Slow enough that the second cancel lands during cleanup.
+            await asyncio.sleep(0.3)
+            killed["waited"] = True
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            killed["kill"] = True
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    def fake_killpg(pgid, sig):
+        killed["pg"] = True
+        raise OSError("no pg")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+
+    async def scenario():
+        agent = TesterAgent(
+            client=FakeLLMClient(),
+            settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+            workspace=tmp_path,
+        )
+        task = asyncio.ensure_future(agent.run("goal", []))
+        for _ in range(200):
+            if killed["started"]:
+                break
+            await asyncio.sleep(0.01)
+        assert killed["started"]
+        task.cancel()
+        # Cancel again while the shielded kill is still reaping the child:
+        # cleanup must still run to completion before CancelledError escapes.
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return task.cancelled()
+        return False
+
+    cancelled = run(scenario())
+
+    assert cancelled is True
+    assert killed["pg"] is True or killed["kill"] is True
+    # The fake process group does not exist, so killpg raised OSError and
+    # _kill_process_tree fell back to proc.kill().
+    assert killed["kill"] is True
+    assert killed["waited"] is True
+
+
+def test_run_cancellation_during_llm_summary_propagates(tmp_path, monkeypatch):
+    """Regression: cancelling during LLM summarisation propagates.
+
+    The test command itself finishes quickly; the cancellation lands while
+    the tester is waiting on the LLM to summarise the output. Previously
+    the generic ``except Exception`` around that call swallowed the
+    ``CancelledError`` (an ``Exception`` subclass) and ``run()`` returned a
+    normal ``TestResult`` instead of propagating the cancellation.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    flags = {"started": False}
+
+    class SlowLLMClient(FakeLLMClient):
+        async def complete(self, prompt, system="", model=None):
+            flags["started"] = True
+            await asyncio.sleep(60)
+            return "{}"
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    async def scenario():
+        agent = TesterAgent(
+            client=SlowLLMClient(),
+            settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+            workspace=tmp_path,
+        )
+        task = asyncio.ensure_future(agent.run("goal", []))
+        for _ in range(200):
+            if flags["started"]:
+                break
+            await asyncio.sleep(0.01)
+        assert flags["started"]
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return task.cancelled()
+        return False
+
+    assert run(scenario()) is True
+
+
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):
     """A non-zero exit status wins over a green LLM verdict.
 

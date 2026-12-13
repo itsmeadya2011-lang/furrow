@@ -199,6 +199,33 @@ class TesterAgent:
         with contextlib.suppress(Exception):
             await proc.wait()
 
+    @staticmethod
+    async def _await_kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+        """Run ``_kill_process_tree`` to completion even if cancelled again.
+
+        The kill runs in its own task, shielded from cancellation of the
+        caller: a plain ``await asyncio.shield(coro)`` would let the outer
+        await raise ``CancelledError`` immediately without waiting, so here
+        the shielded task is awaited in a loop and further cancellations are
+        caught and the wait resumed until the kill task is done. This avoids
+        ``Task.uncancel()`` (3.11+): the caller of this helper re-raises its
+        original ``CancelledError`` once cleanup has finished. Errors raised
+        by the kill itself are suppressed so they can never mask that
+        cancellation.
+        """
+        kill_task = asyncio.ensure_future(TesterAgent._kill_process_tree(proc))
+        while not kill_task.done():
+            try:
+                await asyncio.shield(kill_task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if kill_task.done() and not kill_task.cancelled():
+            # Retrieve (and discard) any kill error so it is neither lost as
+            # "exception never retrieved" nor allowed to mask cancellation.
+            kill_task.exception()
+
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
@@ -402,6 +429,10 @@ class TesterAgent:
                     stderr=asyncio.subprocess.PIPE,
                     **spawn_kwargs,
                 )
+            except asyncio.CancelledError:
+                # Cancellation must propagate, not become a spawn failure
+                # (CancelledError derives from Exception, see ``run``).
+                raise
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -423,6 +454,13 @@ class TesterAgent:
                     returncode = 1
                     stdout = b""
                     stderr = f"Test command timed out after {timeout:g}s.".encode()
+                except asyncio.CancelledError:
+                    # Cancelled externally (e.g. a web stop): kill the whole
+                    # process tree first, then re-raise. (The outer handler
+                    # in ``run`` re-raises ``CancelledError`` explicitly so
+                    # its generic ``except Exception`` cannot swallow it.)
+                    await self._await_kill_process_tree(proc)
+                    raise
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 
@@ -443,6 +481,11 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    # Cancellation must propagate, not fall back to the local
+                    # classification below (CancelledError derives from
+                    # Exception, see ``run``).
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +498,12 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            # ``asyncio.CancelledError`` derives from ``Exception`` (not
+            # ``BaseException``), so without this arm the generic handler
+            # below would swallow a cancellation and report it as a tester
+            # error instead of letting it propagate.
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

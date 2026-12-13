@@ -651,6 +651,12 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            # Cancellation must propagate (any subprocess tree is already
+            # killed in ``_run_command``); ``CancelledError`` derives from
+            # ``Exception`` on py310, so without this arm the generic
+            # handler below would swallow it as a normal task failure.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
@@ -952,6 +958,11 @@ class WorkerAgent:
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
+        except asyncio.CancelledError:
+            # The command was cancelled externally (e.g. a web stop): kill the
+            # whole process tree first, then let the cancellation propagate.
+            await self._await_kill_process_tree(proc, new_session)
+            raise
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
@@ -985,3 +996,34 @@ class WorkerAgent:
         # Reap the killed child so it does not linger as a zombie.
         with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
+
+    @staticmethod
+    async def _await_kill_process_tree(
+        proc: asyncio.subprocess.Process, new_session: bool
+    ) -> None:
+        """Run ``_kill_process_tree`` to completion even if cancelled again.
+
+        The kill runs in its own task, shielded from cancellation of the
+        caller: a plain ``await asyncio.shield(coro)`` would let the outer
+        await raise ``CancelledError`` immediately without waiting, so here
+        the shielded task is awaited in a loop and further cancellations are
+        caught and the wait resumed until the kill task is done. This avoids
+        ``Task.uncancel()`` (3.11+): the caller of this helper re-raises its
+        original ``CancelledError`` once cleanup has finished. Errors raised
+        by the kill itself are suppressed so they can never mask that
+        cancellation.
+        """
+        kill_task = asyncio.ensure_future(
+            WorkerAgent._kill_process_tree(proc, new_session)
+        )
+        while not kill_task.done():
+            try:
+                await asyncio.shield(kill_task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if kill_task.done() and not kill_task.cancelled():
+            # Retrieve (and discard) any kill error so it is neither lost as
+            # "exception never retrieved" nor allowed to mask cancellation.
+            kill_task.exception()
