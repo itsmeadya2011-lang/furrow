@@ -647,12 +647,21 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._current_iterations = 0
 
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                error=str(exc),
+                iterations=self._current_iterations,
+                files_changed=sorted(self.files_changed),
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -665,6 +674,7 @@ class WorkerAgent:
         iterations = 0
         for i in range(max_iters):
             iterations = i + 1
+            self._current_iterations = iterations
             response: LLMResponse = await self.client.chat(
                 messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
@@ -952,6 +962,9 @@ class WorkerAgent:
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
+        except asyncio.CancelledError:
+            await self._kill_process_tree(proc, new_session)
+            raise
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out

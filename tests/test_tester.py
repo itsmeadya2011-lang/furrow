@@ -634,3 +634,86 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_cancelled_llm_propagates(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=asyncio.CancelledError())
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    propagated = False
+    try:
+        run(agent.run("goal", []))
+    except asyncio.CancelledError:
+        propagated = True
+    assert propagated, "CancelledError from LLM call did not propagate"
+
+
+def test_cancelled_during_command_propagates(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    command_started = asyncio.Event()
+
+    class FakeProc:
+        pid = 12345
+        returncode = None
+
+        async def communicate(self):
+            command_started.set()
+            await asyncio.sleep(10)
+            return b"", b""
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    killed = {"pg": False}
+
+    def fake_killpg(pgid, sig):
+        killed["pg"] = True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=30)
+    agent = TesterAgent(
+        client=FakeLLMClient(response='{"passed": true, "summary": "all green"}'),
+        settings=settings,
+        workspace=tmp_path,
+    )
+
+    propagated = False
+
+    async def run_and_cancel():
+        nonlocal propagated
+        # Cancel for real while communicate() is in flight.  The real
+        # asyncio.wait_for inside TesterAgent owns and cancels the
+        # communicate() coroutine, so nothing is left un-awaited.
+        task = asyncio.create_task(agent.run("goal", []))
+        await asyncio.wait_for(command_started.wait(), timeout=5)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            propagated = True
+
+    run(run_and_cancel())
+    assert propagated, "CancelledError during command did not propagate"
+    assert killed["pg"] is True

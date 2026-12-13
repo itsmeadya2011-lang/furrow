@@ -8,7 +8,7 @@ import pytest
 
 from furrow.agents.prompts import WORKER_TOOLS
 from furrow.agents.worker import WorkerAgent, is_command_denied, resolve_in_workspace
-from furrow.config import Settings
+from furrow.config import Settings, TaskModel
 from furrow.llm import LLMResponse, ToolCall
 
 
@@ -1534,3 +1534,78 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+class HangingLLMClient(FakeLLMClient):
+    """Fake client whose chat() never resolves, simulating a hung LLM call."""
+
+    def __init__(self):
+        super().__init__([])
+
+    async def chat(self, messages, tools=None, system="", model=None):
+        self.calls.append({"messages": messages, "tools": tools, "system": system, "model": model})
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_propagates_out_of_run(tmp_path):
+    """Cancellation during the LLM wait must propagate as CancelledError out of
+    run(), not be swallowed into a failed WorkerResult."""
+    client = HangingLLMClient()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+
+    runner = asyncio.create_task(agent.run())
+    await asyncio.sleep(0.1)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+
+@pytest.mark.asyncio
+async def test_generic_exception_preserves_files_changed(tmp_path):
+    """A generic exception mid-run keeps files written in earlier iterations
+    (and the iteration count) in the returned WorkerResult."""
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "a.txt", "content": "x"},
+                )
+            ],
+        ),
+        RuntimeError("boom"),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "boom" in (result.error or "")
+    assert result.files_changed == ["a.txt"]
+    # The exception was raised by chat() of the second iteration.
+    assert result.iterations == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="process group kill requires POSIX")
+async def test_run_command_cancellation_kills_process(tmp_path):
+    """Cancelling run_command kills the process group and raises CancelledError
+    instead of hanging."""
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 300.0})
+    agent = WorkerAgent(
+        task=TaskModel(id="1", description="cmd"),
+        client=FakeLLMClient([]),
+        settings=settings,
+        workspace=tmp_path,
+    )
+    runner = asyncio.create_task(agent._run_command("sleep 30"))
+    await asyncio.sleep(0.2)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(runner, timeout=8.0)

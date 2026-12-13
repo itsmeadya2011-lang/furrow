@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import math
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
 from furrow.config import Usage
 from furrow.costs import (
     DEFAULT_PRICING,
     PRICING_SNAPSHOT_DATE,
     ModelPricing,
+    _token_count,
     estimate_cost,
     price_for_model,
 )
@@ -190,3 +197,130 @@ def test_price_for_model_cached_default_and_override() -> None:
     assert overridden is not None
     assert overridden.input_per_million == 9.0
     assert overridden.output_per_million == 99.0
+
+
+# Malformed token counts follow furrow.llm._usage_count semantics: float()
+# conversion (True -> 1), type/value/overflow errors and non-finite values
+# yield 0, values are clamped at 0, and int() truncates any fractional part.
+_MALFORMED_TOKEN_CASES = [
+    ("abc", 0.0),
+    ([1], 0.0),
+    (2.9, 2.0),
+    (-5, 0.0),
+    (-1000.5, 0.0),
+    (None, 0.0),
+    (float("inf"), 0.0),
+    (float("-inf"), 0.0),
+    (float("nan"), 0.0),
+    ("inf", 0.0),
+    ("nan", 0.0),
+    (10**400, 0.0),
+    ("12", 12.0),
+    (7, 7.0),
+    (True, 1.0),
+    (False, 0.0),
+]
+
+
+@pytest.mark.parametrize("raw,expected", _MALFORMED_TOKEN_CASES)
+def test_token_count_malformed_values_match_llm_semantics(raw, expected) -> None:
+    usage = SimpleNamespace(input_tokens=raw, output_tokens=raw)
+    count = _token_count(usage, "input_tokens")
+    assert count == expected
+    assert math.isfinite(count)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        -5,
+        -1000.5,
+        10**400,
+        "inf",
+        "nan",
+    ],
+)
+def test_estimate_cost_nonfinite_negative_and_huge_tokens_is_zero(raw) -> None:
+    usage = SimpleNamespace(input_tokens=raw, output_tokens=raw)
+    cost = estimate_cost("gpt-4o-mini", usage)  # type: ignore[arg-type]
+    assert cost == 0.0
+    assert math.isfinite(cost)
+
+
+def test_estimate_cost_clamps_each_malformed_field_independently() -> None:
+    # A malformed input count becomes 0 (as in llm._usage_count) while a
+    # well-formed output count still prices normally.
+    usage = SimpleNamespace(input_tokens=float("inf"), output_tokens=1_000_000)
+    assert estimate_cost("gpt-4o-mini", usage) == 0.6  # type: ignore[arg-type]
+
+    usage = SimpleNamespace(input_tokens=1_000_000, output_tokens=float("nan"))
+    assert estimate_cost("gpt-4o-mini", usage) == 0.15  # type: ignore[arg-type]
+
+
+def test_estimate_cost_truncates_fractional_tokens_like_llm() -> None:
+    # 1_999_999.9 truncates to 1_999_999 tokens (not 2.0 after rounding).
+    usage = SimpleNamespace(input_tokens=1_999_999.9, output_tokens=0)
+    overrides = {"my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)}
+    cost = estimate_cost("my-model", usage, overrides)  # type: ignore[arg-type]
+    assert cost == 1.999999
+    assert math.isfinite(cost)
+
+
+def test_estimate_cost_huge_finite_tokens_stay_finite() -> None:
+    usage = SimpleNamespace(input_tokens=1e308, output_tokens=1e308)
+    cost = estimate_cost("gpt-4o-mini", usage)  # type: ignore[arg-type]
+    assert math.isfinite(cost)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("input_per_million", -1.0),
+        ("input_per_million", float("inf")),
+        ("input_per_million", float("-inf")),
+        ("input_per_million", float("nan")),
+        ("output_per_million", -1.0),
+        ("output_per_million", float("inf")),
+        ("output_per_million", float("-inf")),
+        ("output_per_million", float("nan")),
+    ],
+)
+def test_model_pricing_rejects_negative_and_nonfinite_prices(field, value) -> None:
+    with pytest.raises(ValidationError):
+        ModelPricing(**{field: value})
+
+
+def test_model_pricing_accepts_zero_and_positive_prices() -> None:
+    pricing = ModelPricing(input_per_million=0.0, output_per_million=2.5)
+    assert pricing.input_per_million == 0.0
+    assert pricing.output_per_million == 2.5
+    # Normal pricing still computes correctly.
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    assert estimate_cost("my-model", usage, {"my-model": pricing}) == 2.5
+
+
+@pytest.mark.parametrize(
+    "bad_price",
+    [float("inf"), float("-inf"), float("nan"), -1.0],
+)
+def test_estimate_cost_nonfinite_price_bypassing_validation_is_zero(bad_price) -> None:
+    # model_construct skips validation; estimate_cost must still never
+    # return a non-finite (or negative) amount.
+    entry = ModelPricing.model_construct(
+        input_per_million=bad_price, output_per_million=bad_price
+    )
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    cost = estimate_cost("my-model", usage, {"my-model": entry})
+    assert cost == 0.0
+    assert math.isfinite(cost)
+
+
+def test_estimate_cost_overflowing_product_bypassing_validation_is_zero() -> None:
+    entry = ModelPricing.model_construct(input_per_million=1e308, output_per_million=0.0)
+    usage = SimpleNamespace(input_tokens=1e308, output_tokens=0)
+    cost = estimate_cost("my-model", usage, {"my-model": entry})  # type: ignore[arg-type]
+    assert cost == 0.0
+    assert math.isfinite(cost)

@@ -16,6 +16,7 @@ circular.  Token counts are therefore read by duck typing instead.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -36,10 +37,16 @@ class ModelPricing(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     input_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 input tokens"
+        default=0.0,
+        ge=0,
+        allow_inf_nan=False,
+        description="USD per 1,000,000 input tokens",
     )
     output_per_million: float = Field(
-        default=0.0, description="USD per 1,000,000 output tokens"
+        default=0.0,
+        ge=0,
+        allow_inf_nan=False,
+        description="USD per 1,000,000 output tokens",
     )
 
 
@@ -213,13 +220,25 @@ def price_for_model(
 
 
 def _token_count(usage: Any, field: str) -> float:
-    """Read a token count from *usage* by duck typing (never negative)."""
+    """Read a token count from *usage* by duck typing (never negative).
+
+    Mirrors :func:`furrow.llm._usage_count`: ``float()`` conversion (so
+    ``True`` becomes 1), with type/value/overflow errors and non-finite
+    values yielding 0, values clamped at 0, and ``int()`` truncating any
+    fractional part (so ``2.9`` becomes 2).  A malformed count must never
+    fail -- or poison with ``inf``/``nan`` -- the cost estimate.
+    """
     try:
         value = getattr(usage, field, 0) or 0
         count = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    return max(0.0, count)
+    if not math.isfinite(count) or count <= 0:
+        return 0.0
+    try:
+        return float(int(count))
+    except (OverflowError, ValueError):
+        return 0.0
 
 
 def estimate_cost(
@@ -240,7 +259,7 @@ def estimate_cost(
             + _token_count(usage, "output_tokens") / 1_000_000.0
             * float(entry.output_per_million)
         )
-        if cost <= 0:
+        if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
     except Exception:

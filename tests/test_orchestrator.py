@@ -1293,3 +1293,49 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     assert isinstance(result, RunResult)
     assert orch.tasks[0].status == "failed"
     assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_stale_passed_cleared_on_planner_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    class TwoCyclePlanner:
+        def __init__(self):
+            self.calls = 0
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+            raise ValueError("boom")
+    orch.planner = TwoCyclePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.passed is False
+
+
+@pytest.mark.asyncio
+async def test_stale_passed_cleared_on_tester_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    class TwoCyclePlanner:
+        def __init__(self):
+            self.calls = 0
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+    orch.planner = TwoCyclePlanner()
+    class FlakyTester:
+        def __init__(self):
+            self.calls = 0
+        async def run(self, goal, tasks):
+            self.calls += 1
+            if self.calls == 1:
+                return TestResult(passed=True, summary="s", failures=[], skipped=False)
+            raise RuntimeError("boom")
+    orch.tester = FlakyTester()
+    result = await orch.run()
+    assert result.passed is False

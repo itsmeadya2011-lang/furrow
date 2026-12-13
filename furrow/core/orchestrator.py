@@ -186,6 +186,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self.cycles -= 1
+                self._last_test_passed = None
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
@@ -208,6 +209,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
                 self.cycles -= 1
+                self._last_test_passed = None
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
@@ -219,6 +221,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
                 self.cycles -= 1
+                self._last_test_passed = None
                 self._accumulate_usage()
                 break
             skipped = bool(getattr(test_result, "skipped", False))

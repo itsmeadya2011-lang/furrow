@@ -417,6 +417,9 @@ class TesterAgent:
             else:
                 try:
                     stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.CancelledError:
+                    await self._kill_process_tree(proc)
+                    raise
                 except asyncio.TimeoutError:
                     await self._kill_process_tree(proc)
                     timed_out = True
@@ -443,6 +446,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +460,8 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(
