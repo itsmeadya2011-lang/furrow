@@ -766,6 +766,72 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_copy_destinations_outside_workspace(tmp_path):
+    denied_commands = [
+        "cp a.txt /tmp/x",
+        "cp -r build /etc/x",
+        "mv a.txt ~/a.txt",
+        "sudo mv a.txt $HOME/a.txt",
+        "install -m 644 a.txt /usr/local/bin/a.txt",
+        "cp --target-directory=/tmp/d a.txt",
+        "cp --target-directory /tmp/d a.txt",
+        "cp -t /tmp/d a.txt",
+        "cp -t/tmp/d a.txt",
+        "cp -rt /tmp/d a.txt",
+        "timeout 5 cp a.txt /tmp/x",
+        "cp a.txt ../outside.txt",
+        "install -d /tmp/newdir",
+        "install -dm 755 /tmp/newdir2",
+        "ln -s a.txt /tmp/link.txt",
+        "cp -S .bak a.txt /tmp/x",
+    ]
+    allowed_commands = [
+        "cp a.txt b.txt",
+        "cp -r src dst/",
+        "mv old new",
+        "install -m644 a.txt out/a.txt",
+        "install -m 644 a.txt out/a.txt",
+        "install -o root a.txt out/a.txt",
+        "cp -t out a.txt b.txt",
+        "ln -s a.txt link.txt",
+        "cp --help",
+        "cp a.txt /dev/null",
+        "cp a.txt sub/dir/b.txt",
+        "install -d out/newdir",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_more_wrappers(tmp_path):
+    denied_commands = [
+        "timeout 5 rm -rf /",
+        "timeout --signal=9 5 dd if=/dev/zero of=/dev/sda",
+        "nice fdisk /dev/sda",
+        "nice -n 10 chmod -R 777 /",
+        "nice -n10 fdisk /dev/sda",
+        "stdbuf -oL tee /etc/passwd",
+        "timeout 5 tee /etc/passwd",
+        "timeout -k 5 10 rm -rf /",
+        "timeout -k5 10 rm -rf /",
+    ]
+    allowed_commands = [
+        "timeout 5 pytest -q",
+        "nice make test",
+        "echo timeout",
+        "timeout --help",
+        "nice --help",
+        "timeout 5 cp a.txt b.txt",
+        "stdbuf -oL cat file.txt",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
     """A shell ``-c`` script is inspected and a ``cd`` outside the workspace is denied.
 

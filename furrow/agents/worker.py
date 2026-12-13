@@ -86,7 +86,8 @@ _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
+_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec",
+                              "timeout", "nice", "stdbuf"})
 
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
@@ -166,6 +167,9 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "env": {"-u", "--unset", "-C", "--chdir"},
+        "timeout": {"-k", "--kill-after", "-s", "--signal"},
+        "nice": {"-n", "--adjustment"},
+        "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
     }
     i = 0
     while i < len(tokens):
@@ -177,6 +181,7 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         if base in _WRAPPER_PROGRAMS:
             i += 1
             value_opts = VALUE_OPTS.get(base, set())
+            consumed_duration = False
             while i < len(tokens):
                 t = tokens[i]
                 if t == "--":
@@ -198,6 +203,16 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
                     if t in value_opts:
                         i += 2
                         continue
+                    # attached short value forms, e.g. -k5, -s9, -n10
+                    if len(t) > 2 and t[1] in "ksn" and base in ("timeout", "nice"):
+                        # best-effort: skip attached value
+                        i += 1
+                        continue
+                    i += 1
+                    continue
+                # timeout consumes a leading duration token before the real command
+                if base == "timeout" and not consumed_duration:
+                    consumed_duration = True
                     i += 1
                     continue
                 break
@@ -460,6 +475,7 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee"})
+_COPY_PROGRAMS = frozenset({"cp", "mv", "install", "ln"})
 
 
 def _git_subcommand(args: list[str]) -> str | None:
@@ -526,12 +542,106 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     if parsed is None:
         return False
     name, args = parsed
-    if name not in _WRITE_PATH_PROGRAMS:
+    if name in _WRITE_PATH_PROGRAMS:
+        targets = []
+        for token in args:
+            if token.startswith("-"):
+                continue
+            target = token.strip().strip("\"'")
+            if target:
+                targets.append(target)
+    elif name in _COPY_PROGRAMS:
+        targets = []
+        td = None
+        positionals = []
+        i = 0
+        n = len(args)
+        while i < n:
+            t = args[i]
+            if t == "--":
+                i += 1
+                while i < n:
+                    positionals.append(args[i])
+                    i += 1
+                break
+            if t.startswith("--"):
+                if "=" in t:
+                    key, val = t.split("=", 1)
+                    if key == "--target-directory":
+                        td = val
+                    i += 1
+                    continue
+                if t in ("-t", "--target-directory"):
+                    if i + 1 < n:
+                        td = args[i + 1]
+                        i += 2
+                        continue
+                    i += 1
+                    continue
+                if t in ("-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix"):
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if t.startswith("-") and not t.startswith("--"):
+                # short option cluster
+                if t == "-t":
+                    if i + 1 < n:
+                        td = args[i + 1]
+                        i += 2
+                        continue
+                    i += 1
+                        continue
+                # cluster containing t
+                if "t" in t[1:]:
+                    idx = t.find("t", 1)
+                    rest = t[idx + 1:]
+                    if rest:
+                        td = rest
+                        i += 1
+                        continue
+                    else:
+                        if i + 1 < n:
+                            td = args[i + 1]
+                        i += 2
+                        continue
+                        i += 1
+                        continue
+                # -m/-o/-g/-S separate or attached
+                if t in ("-m", "-o", "-g", "-S"):
+                    if i + 1 < n:
+                        i += 2
+                    continue
+                    i += 1
+                        continue
+                if len(t) > 2 and t[-1] in "mogS":
+                    if i + 1 < n:
+                        i += 2
+                    continue
+                    i += 1
+                        continue
+                if len(t) > 2 and t[1] in "mogS":
+                    i += 1
+                        continue
+                i += 1
+                        continue
+            positionals.append(t)
+            i += 1
+        if td is not None:
+            targets = [td.strip().strip("\"'")]
+        elif name == "install" and any(
+            a == "--directory" or a.startswith("--directory=") or
+            (a.startswith("-") and not a.startswith("--") and "d" in a[1:])
+            for a in args):
+            targets = [p.strip().strip("\"'") for p in positionals]
+        else:
+            if len(positionals) >= 2:
+                targets = [positionals[-1].strip().strip("\"'")]
+            else:
+                targets = []
+    else:
         return False
-    for token in args:
-        if token.startswith("-"):
-            continue
-        target = token.strip().strip("\"'")
+    for target in targets:
         if not target:
             continue
         if target in _SPECIAL_WRITE_TARGETS:
