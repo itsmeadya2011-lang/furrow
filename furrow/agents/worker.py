@@ -462,8 +462,14 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 _WRITE_PATH_PROGRAMS = frozenset({"tee"})
 
 
-def _git_subcommand(args: list[str]) -> str | None:
-    """Return the git subcommand, skipping global options that take a value."""
+def _git_subcommand_index(args: list[str]) -> int | None:
+    """Return the index of the git subcommand, skipping global options.
+
+    Global options that take a separate value (``-C <path>``, ``-c <k=v>``,
+    ``--git-dir <path>``, ...) are skipped together with their value, so the
+    returned index points at the subcommand token itself and any tokens
+    before it are not mistaken for subcommand arguments.
+    """
     VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
                   "--exec-path"}
     i = 0
@@ -487,8 +493,14 @@ def _git_subcommand(args: list[str]) -> str | None:
                 continue
             i += 1
             continue
-        return t
+        return i
     return None
+
+
+def _git_subcommand(args: list[str]) -> str | None:
+    """Return the git subcommand, skipping global options that take a value."""
+    index = _git_subcommand_index(args)
+    return args[index] if index is not None else None
 
 
 def _is_force_push(segment: str, normalized: str) -> bool:
@@ -499,15 +511,25 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     name, args = parsed
     if name != "git":
         return False
-    sub = _git_subcommand(args)
-    if sub != "push":
+    sub_index = _git_subcommand_index(args)
+    if sub_index is None or args[sub_index] != "push":
         return False
-    push_args = args
-    # find push args after subcommand? use all args; flags may appear anywhere
+    # Only arguments after the ``push`` subcommand are push arguments:
+    # tokens before it belong to git itself, so e.g. ``git -C <path> push``
+    # must not be flagged for a flag-like global-option value.
+    push_args = args[sub_index + 1 :]
+    # Flag tokens end at ``--``; anything after it is a positional argument.
+    flag_args: list[str] = []
+    for token in push_args:
+        if token == "--":
+            break
+        flag_args.append(token)
     # Covers --force, --force-with-lease and --force-with-lease=<ref>.
-    if any(a.lower().startswith("--force") for a in push_args):
+    if any(a.lower().startswith("--force") for a in flag_args):
         return True
-    if any(a.lower() == "-f" for a in push_args):
+    # A short-flag cluster containing ``f`` covers ``-f`` as well as
+    # combined spellings such as ``-fu`` and ``-uf``.
+    if any(_short_cluster_has(a, "f") for a in flag_args):
         return True
     # A "+" refspec forces the update on the remote
     return any(a.startswith("+") or ":+" in a for a in push_args)

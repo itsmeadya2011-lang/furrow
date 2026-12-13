@@ -707,6 +707,30 @@ def test_api_start_resume_without_state_returns_400(
     assert fake_orchestrator.instances == [], "no run may be started"
 
 
+def test_websocket_resume_without_state_returns_error(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Resuming with a blank goal and no saved state sends an error and starts no run.
+
+    Mirrors test_api_start_resume_without_state_returns_400 on the websocket path:
+    blank goal + resume=True + no saved goal must not start a run.
+    """
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "", "resume": True})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert messages[0]["message"] == "no goal to resume"
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False, "nothing may be left running"
+
+
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:
     """POST /api/stop with no run in progress returns 200 with stopped False."""
     response = client.post("/api/stop")

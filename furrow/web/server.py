@@ -712,6 +712,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if not goal and not resume:
             await _send_error(websocket, "goal is required")
             return
+        if not goal and resume:
+            # Blank goal with resume=True: fall back to the saved goal, if any.
+            state = _state_store().load()
+            goal = state.original_goal if state is not None else ""
+            if not goal:
+                await _send_error(websocket, "no goal to resume")
+                return
         if _CURRENT.get("running"):
             # A run is already in flight: refuse to start a second one instead
             # of overwriting the registry entry of the running one.

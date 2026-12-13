@@ -193,3 +193,21 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_rejects_blank_id():
+    with pytest.raises(ValueError):
+        parsing.parse_plan('{"tasks": [{"id": "   ", "description": "d"}], "rationale": "r"}')
+
+
+def test_parse_plan_rejects_blank_description():
+    with pytest.raises(ValueError):
+        parsing.parse_plan('{"tasks": [{"id": "t1", "description": "   "}], "rationale": "r"}')
+
+
+def test_parse_plan_rejects_duplicate_ids():
+    with pytest.raises(ValueError):
+        parsing.parse_plan(
+            '{"tasks": [{"id": "t1", "description": "a"}, '
+            '{"id": "t1", "description": "b"}], "rationale": "r"}'
+        )

@@ -751,6 +751,8 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "command tee /etc/passwd",
         "sudo -n tee /etc/passwd",
         "git -C repo push --force",
+        "git push -fu origin main",
+        "git push -uf origin main",
     ]
     allowed_commands = [
         "echo hi | sudo tee out.txt",
@@ -758,6 +760,7 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "grep -f push-notes git-log",
         "git status",
         "git push origin main",
+        "git -C repo push origin main",
     ]
 
     for cmd in denied_commands:
