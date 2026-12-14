@@ -712,6 +712,37 @@ def test_is_command_denied_allows_special_write_targets(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_redirect_operator_forms(tmp_path):
+    """Every redirect spelling is checked; fd dups/closes are not file writes."""
+    denied_commands = [
+        "echo hi >& /etc/passwd",
+        "echo hi >&/etc/passwd",
+        "echo hi &> /etc/passwd",
+        "echo hi &>/etc/passwd",
+        "echo hi &>> /etc/passwd",
+        "echo hi 2> /etc/passwd",
+        "echo hi 2>> /etc/passwd",
+        "echo hi 1> /etc/passwd",
+        "echo hi 2>&1 > /etc/passwd",
+        "echo hi >& ../../etc/passwd",
+        "echo hi & echo bye > /etc/passwd",
+    ]
+    allowed_commands = [
+        "echo hi >& out.txt",
+        "echo hi &> out.txt",
+        "echo hi &>> out.txt",
+        "echo hi 2>&1",
+        "echo hi >&2",
+        "echo hi 2>&-",
+        "echo hi > out.txt 2>&1",
+        "echo hi & echo bye > out.txt",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_wrapper_bypass(tmp_path):
     """Guard-level tests for wrapper program bypasses (sudo, command, env, nohup)."""
     denied_commands = [

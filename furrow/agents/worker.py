@@ -66,7 +66,7 @@ MAX_SEARCH_FILE_BYTES = 2_000_000
 
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
+_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|(?<!>)(?!>)&|(?<!>)\||\n|\r)+")
 
 # Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
 # friends untouched.
@@ -76,9 +76,12 @@ _HOME_VAR_RE = re.compile(
     re.IGNORECASE,
 )
 
-# The target of a redirection: ">> file", ">| file" (clobber override) or
-# "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
+# The operator and target of a redirection: ``&>>``/``&>`` redirect both
+# streams to a file, ``>&`` with a file target (``>&file``) likewise writes
+# a file while ``n>&digits``/``>&-`` duplicates or closes a file descriptor,
+# and ``n>>``/``n>``/``>|`` are the plain append/truncate forms. FD
+# duplications and closes are skipped in ``_redirects_outside_workspace``.
+_REDIRECT_RE = re.compile(r"(&>>|&>|\d*>&|\d*>>|\d*>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
@@ -625,8 +628,14 @@ def _target_inside_workspace(target: str, workspace: Path) -> bool:
 def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment redirects output outside of the workspace."""
     for match in _REDIRECT_RE.finditer(segment):
-        target = match.group(1).strip().strip("\"'")
+        operator = match.group(1)
+        target = match.group(2).strip().strip("\"'")
         if not target:
+            continue
+        # ``2>&1`` / ``>&-`` and friends duplicate or close a file
+        # descriptor rather than writing a file, so they are not checked
+        # as paths. A ``>&`` whose target is not a descriptor is a file.
+        if operator.endswith(">&") and (target.isdigit() or target == "-"):
             continue
         # /dev/null, /dev/stdout and /dev/stderr discard output rather than
         # write a real file, so they are never a policy violation.
