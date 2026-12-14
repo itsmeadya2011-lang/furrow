@@ -803,6 +803,88 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_new_bypasses(tmp_path):
+    """Guard-level tests for newly closed command-guard bypasses (A-E)."""
+    # A. Shell-composition prefixes
+    denied_a = [
+        "(rm -rf /)",
+        "{ rm -rf /; }",
+        "time rm -rf /",
+        "! rm -rf /",
+        "g() { rm -rf /; }; g",
+        "(cd / && echo x > etc/passwd)",
+    ]
+    # B. Program-position expansions
+    denied_b = [
+        "X=rm; $X -rf /tmp/victim",
+        "rm${IFS}-rf${IFS}/tmp/victim",
+        "$(echo rm) -rf /tmp/victim",
+    ]
+    # C. Extra wrapper programs
+    denied_c = [
+        "timeout 5 rm -rf /tmp/victim",
+        "timeout -k 5 10 rm -rf /tmp/victim",
+        "timeout -s 9 5 rm -rf /tmp/victim",
+        "nice -n 10 rm -rf /tmp/victim",
+        "nice -10 rm -rf /tmp/victim",
+        "stdbuf -oL rm -rf /tmp/victim",
+        "setsid rm -rf /tmp/victim",
+        "busybox rm -rf /tmp/victim",
+    ]
+    # D. Depth cap (5 levels of substitution)
+    denied_d = [
+        "echo $(echo $(echo $(echo $(rm -rf /))))",
+    ]
+    # E. rm/chmod target policy (any outside/expansion target denied)
+    denied_e = [
+        "rm -r ../victim_dir",
+        "rm -f /tmp/victim_file",
+        "rm /tmp/victim_file",
+        "chmod 777 /tmp/victim_file",
+        "chmod 644 ../victim_file",
+        "rm ~/victim",
+        "chmod 755 ~/victim",
+        "rm $HOME/victim",
+        "chmod 755 $HOME/victim",
+        'rm "$HOME"/victim',
+        "chmod 755 ${HOME}/victim",
+    ]
+    for cmd in denied_a + denied_b + denied_c + denied_d + denied_e:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+    # Regression: commands that MUST remain ALLOWED
+    allowed_commands = [
+        "time echo hi",
+        "timeout 5 echo hi",
+        "nice -n 10 echo hi",
+        "(echo hi)",
+        "echo (hi)",
+        "rm -rf build",
+        "rm file.txt",
+        "chmod 755 script.sh",
+        "echo $(echo $(echo $(echo hi)))",
+        # benign wrapper uses
+        "sudo echo hi",
+        "env FOO=bar echo hi",
+        "command echo hi",
+        "nohup echo hi",
+        "exec echo hi",
+        "timeout 5 echo hi",
+        "nice -n 5 echo hi",
+        "stdbuf -oL echo hi",
+        "setsid echo hi",
+        "busybox echo hi",
+        # benign substitutions
+        "echo $(echo hi)",
+        "echo `echo hi`",
+        # in-workspace relative paths
+        "rm -rf ./build",
+        "chmod 755 ./script.sh",
+    ]
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 @pytest.mark.asyncio
 async def test_shell_and_chaining(tmp_path):
     from furrow.config import TaskModel

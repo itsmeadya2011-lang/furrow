@@ -82,11 +82,25 @@ _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
-_MAX_SUBSTITUTION_DEPTH = 3
+_MAX_SUBSTITUTION_DEPTH = 16
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
-_WRAPPER_PROGRAMS = frozenset({"sudo", "doas", "command", "env", "nohup", "exec"})
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "command",
+        "env",
+        "nohup",
+        "exec",
+        "timeout",
+        "nice",
+        "stdbuf",
+        "setsid",
+        "busybox",
+    }
+)
 
 # Shell interpreters that run an arbitrary script passed to ``-c``. The script
 # is not a separate shell segment, so it is inspected recursively.
@@ -151,10 +165,58 @@ def _get_program_basename(segment: str) -> str | None:
     return os.path.basename(tokens[0])
 
 
+def _strip_shell_prefixes(tokens: list[str], start: int) -> int:
+    """Strip leading shell-composition prefixes and return new start index.
+
+    Handles: standalone tokens `(`, `{`, `!`, `time` (and `time -p`),
+    function definitions `name()` / `name ()`, and attached forms like `(rm`.
+    """
+    i = start
+    while i < len(tokens):
+        token = tokens[i]
+        # Strip leading attached prefix characters: ( { !
+        while token and token[0] in "({!":
+            token = token[1:]
+            if not token:
+                # Token became empty, drop it and move to next
+                i += 1
+                if i >= len(tokens):
+                    return i
+                token = tokens[i]
+            else:
+                # Update the token in place (we'll use the stripped version)
+                tokens[i] = token
+                break
+        else:
+            # No leading prefix chars to strip
+            pass
+
+        # Check for standalone prefix tokens
+        if token == "(" or token == "{" or token == "!":
+            i += 1
+            continue
+        if token == "time":
+            i += 1
+            # Skip optional `-p` argument
+            if i < len(tokens) and tokens[i] == "-p":
+                i += 1
+            continue
+        # Function definition: name() or name () -- the `;` split already
+        # exposes the body as a separate segment, so we just skip the definer.
+        if token.endswith("()") or (i + 1 < len(tokens) and tokens[i + 1] == "()"):
+            i += 1
+            if i < len(tokens) and tokens[i] == "()":
+                i += 1
+            continue
+        break
+    return i
+
+
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     """Split a segment into the effective program and its argument tokens.
 
-    Leading variable assignments (``FOO=1``) and wrapper program names
+    Leading variable assignments (``FOO=1``), shell-composition prefixes
+    (``(``, ``{``, ``!``, ``time``, function defs), and wrapper program names
     (``sudo``, ``env``, ``nohup``, ...) are skipped so that the real program
     that runs is reported, together with the remaining argument tokens.
     Wrapper option flags are skipped too.
@@ -162,12 +224,21 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     tokens = _shell_tokens(segment.strip())
     if not tokens:
         return None
+
     VALUE_OPTS = {
         "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
         "env": {"-u", "--unset", "-C", "--chdir"},
+        "timeout": {"-k", "--kill-after", "-s", "--signal"},
+        "nice": {"-n", "--adjustment"},
+        "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+        "setsid": {"-w", "--wait", "-f", "--fork", "-c", "--ctty"},
     }
+
     i = 0
+    # First, strip shell-composition prefixes
+    i = _strip_shell_prefixes(tokens, i)
+
     while i < len(tokens):
         token = tokens[i]
         if _ASSIGNMENT_RE.match(token):
@@ -177,34 +248,156 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         if base in _WRAPPER_PROGRAMS:
             i += 1
             value_opts = VALUE_OPTS.get(base, set())
-            while i < len(tokens):
-                t = tokens[i]
-                if t == "--":
-                    i += 1
-                    break
-                if base == "env" and _ASSIGNMENT_RE.match(t):
-                    i += 1
-                    continue
-                if t.startswith("--"):
-                    if "=" in t:
+            # For timeout: after options, skip ONE positional operand (duration)
+            if base == "timeout":
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if t.startswith("--"):
+                        if "=" in t:
+                            i += 1
+                            continue
+                        if t in value_opts:
+                            i += 2
+                            continue
                         i += 1
                         continue
-                    if t in value_opts:
-                        i += 2
+                    if t.startswith("-"):
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        i += 1
                         continue
+                    # This is the duration operand - skip it
                     i += 1
-                    continue
-                if t.startswith("-"):
-                    if t in value_opts:
-                        i += 2
+                    break
+            # For nice: handle -n/--adjustment and -10 style
+            elif base == "nice":
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if t.startswith("--"):
+                        if "=" in t:
+                            i += 1
+                            continue
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        i += 1
                         continue
-                    i += 1
-                    continue
-                break
+                    if t.startswith("-"):
+                        # -n10 or -10 style
+                        if t == "-n" or t in value_opts:
+                            i += 2
+                            continue
+                        # -10 attached form
+                        if len(t) > 1 and t[1:].isdigit():
+                            i += 1
+                            continue
+                        i += 1
+                        continue
+                    break
+            # For stdbuf: handle -i/-o/-e with values
+            elif base == "stdbuf":
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if t.startswith("--"):
+                        if "=" in t:
+                            i += 1
+                            continue
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        i += 1
+                        continue
+                    if t.startswith("-"):
+                        # -iL or -o L style
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        if len(t) == 2 and t[1] in "ioe":
+                            i += 2
+                            continue
+                        i += 1
+                        continue
+                    break
+            # For setsid: boolean flags only
+            elif base == "setsid":
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if t.startswith("--"):
+                        if t in value_opts:
+                            i += 1
+                            continue
+                        i += 1
+                        continue
+                    if t.startswith("-"):
+                        if t in value_opts:
+                            i += 1
+                            continue
+                        i += 1
+                        continue
+                    break
+            # For busybox: next token is the applet
+            elif base == "busybox":
+                # Skip any options (busybox doesn't really have value-taking ones)
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if t.startswith("-"):
+                        i += 1
+                        continue
+                    break
+            else:
+                # Generic wrapper handling (sudo, doas, env, command, nohup, exec)
+                while i < len(tokens):
+                    t = tokens[i]
+                    if t == "--":
+                        i += 1
+                        break
+                    if base == "env" and _ASSIGNMENT_RE.match(t):
+                        i += 1
+                        continue
+                    if t.startswith("--"):
+                        if "=" in t:
+                            i += 1
+                            continue
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        i += 1
+                        continue
+                    if t.startswith("-"):
+                        if t in value_opts:
+                            i += 2
+                            continue
+                        i += 1
+                        continue
+                    break
             continue
         break
     if i >= len(tokens):
         return None
+
+    # Program-position expansion denial: if the resolved program token
+    # (after prefix/wrapper stripping, before basename) contains $ or backtick,
+    # deny the segment (handled by caller checking for $ in the token)
+    prog_token = tokens[i]
+    if "$" in prog_token or "`" in prog_token:
+        return "__DENIED_EXPANSION__", []
+
     return os.path.basename(tokens[i]).lower(), tokens[i + 1 :]
 
 
@@ -227,14 +420,14 @@ def _short_cluster_has(token: str, letters: str) -> bool:
 
 
 def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+    """Report whether an ``rm`` invocation targets outside the workspace or
+    contains an unexpanded shell expansion.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    Any ``rm`` with a target operand that resolves outside the workspace or
+    contains ``$``/backtick/``~``/``$HOME`` expansion is denied. In-workspace
+    targets (e.g. ``rm -rf build``, ``rm file.txt``) stay allowed; no-target
+    ``rm`` stays allowed; ``--`` and option-value handling preserved.
     """
-    recursive = False
-    force = False
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -244,33 +437,28 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
         if token.startswith("--"):
             continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
         targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
+    for target in targets:
+        if "$" in target or "`" in target or "~" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
     return False
 
 
 def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
-    """Report whether a recursive ``chmod`` targets outside the workspace."""
-    recursive = False
+    """Report whether a ``chmod`` invocation targets outside the workspace or
+    contains an unexpanded shell expansion.
+
+    Any ``chmod`` with a target operand that resolves outside the workspace or
+    contains ``$``/backtick/``~``/``$HOME`` expansion is denied. In-workspace
+    targets (e.g. ``chmod 755 file.sh``) stay allowed; no-target ``chmod``
+    stays allowed; ``--`` and ``--reference=`` value skipping preserved.
+    """
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -280,22 +468,19 @@ def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
+        if token.startswith("--reference="):
+            # --reference=FILE uses FILE's mode; FILE is not a target to modify.
             continue
         if token.startswith("--"):
             continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
             continue
         targets.append(token)
-    if recursive:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
+    for target in targets:
+        if "$" in target or "`" in target or "~" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
     return False
 
 
@@ -340,6 +525,8 @@ def _shell_script_argument(segment: str) -> str | None:
     if parsed is None:
         return None
     name, args = parsed
+    if name == "__DENIED_EXPANSION__":
+        return None
     if name not in _SHELL_PROGRAMS:
         return None
     for index, token in enumerate(args):
@@ -497,6 +684,8 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     if parsed is None:
         return False
     name, args = parsed
+    if name == "__DENIED_EXPANSION__":
+        return False
     if name != "git":
         return False
     sub = _git_subcommand(args)
@@ -526,6 +715,8 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     if parsed is None:
         return False
     name, args = parsed
+    if name == "__DENIED_EXPANSION__":
+        return False
     if name not in _WRITE_PATH_PROGRAMS:
         return False
     for token in args:
@@ -566,6 +757,10 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     parsed = _program_and_args(segment)
     if parsed is not None:
         name, args = parsed
+        # Program-position expansion ($ or backtick in resolved program token):
+        # deny the segment immediately.
+        if name == "__DENIED_EXPANSION__":
+            return True
         if name in DENIED_PROGRAMS or name.startswith("mkfs."):
             return True
         if name == "rm" and _is_dangerous_rm(args, workspace):
