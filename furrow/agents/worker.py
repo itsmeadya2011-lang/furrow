@@ -645,8 +645,13 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 
 
-def _git_subcommand(args: list[str]) -> str | None:
-    """Return the git subcommand, skipping global options that take a value."""
+def _git_subcommand_and_index(args: list[str]) -> tuple[str | None, int]:
+    """Return the git subcommand and its index in ``args``.
+
+    Global options that take a value are skipped, so a global option value
+    (for example the repository named by ``-C``) is never mistaken for the
+    subcommand. When no subcommand is present, the index is ``len(args)``.
+    """
     VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
                   "--exec-path"}
     i = 0
@@ -670,30 +675,94 @@ def _git_subcommand(args: list[str]) -> str | None:
                 continue
             i += 1
             continue
-        return t
-    return None
+        return t, i
+    return None, len(args)
+
+
+def _git_subcommand(args: list[str]) -> str | None:
+    """Return the git subcommand, skipping global options that take a value."""
+    subcommand, _index = _git_subcommand_and_index(args)
+    return subcommand
 
 
 def _is_force_push(segment: str, normalized: str) -> bool:
-    """Report whether a segment is a git force push."""
+    """Report whether a segment is a git force push.
+
+    Only arguments after the ``push`` subcommand are scanned, so tokens
+    before it (git global options and their values) never trigger. Short
+    flag clusters are scanned case-sensitively: any ``f`` in a cluster
+    (``-f``, ``-vf``, ``-fu``, ...) is a force flag, while ``-F`` is not a
+    git push flag. Long ``--force*`` options (``--force``,
+    ``--force-with-lease`` and ``--force-with-lease=<ref>``) are denied too.
+
+    Option values are not scanned, so an ``f`` inside a value is not a
+    false positive. Only these value-taking options are needed to avoid
+    that: the short ``-o``/``--push-option`` option, where the rest of the
+    cluster after ``o`` (optionally after ``=``) is the value, or the next
+    token when ``o`` is last in its cluster; and the long ``--repo``,
+    ``--push-option``, ``--receive-pack`` and ``--exec`` options in
+    separate-token form (the ``--opt=value`` form takes no next token).
+
+    After a ``--`` terminator, tokens are operands rather than flags, so
+    a ``-f`` there is not flagged as a flag check; force refspecs there
+    (``+ref``, ``HEAD:+ref``) are still denied, as they are for any push
+    operand.
+    """
     parsed = _program_and_args(segment)
     if parsed is None:
         return False
     name, args = parsed
     if name != "git":
         return False
-    sub = _git_subcommand(args)
+    sub, sub_index = _git_subcommand_and_index(args)
     if sub != "push":
         return False
-    push_args = args
-    # find push args after subcommand? use all args; flags may appear anywhere
-    # Covers --force, --force-with-lease and --force-with-lease=<ref>.
-    if any(a.lower().startswith("--force") for a in push_args):
-        return True
-    if any(a.lower() == "-f" for a in push_args):
-        return True
-    # A "+" refspec forces the update on the remote
-    return any(a.startswith("+") or ":+" in a for a in push_args)
+    push_args = args[sub_index + 1 :]
+    long_value_opts = {"--repo", "--push-option", "--receive-pack", "--exec"}
+    options_done = False
+    i = 0
+    while i < len(push_args):
+        token = push_args[i]
+        if options_done:
+            # Operands after ``--``: only a force refspec is denied here.
+            if token.startswith("+") or ":+" in token:
+                return True
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            # Covers --force, --force-with-lease and --force-with-lease=<ref>.
+            if token.lower().startswith("--force"):
+                return True
+            if "=" in token:
+                i += 1
+                continue
+            if token.lower() in long_value_opts:
+                i += 2
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            consumed_next = False
+            for pos, ch in enumerate(token[1:]):
+                if ch == "f":
+                    return True
+                if ch == "o":
+                    # The rest of this token (after an optional ``=``) is
+                    # ``-o``'s value; at the end of the cluster, the next
+                    # token is its value instead.
+                    consumed_next = pos == len(token) - 2
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        # A "+" refspec forces the update on the remote.
+        if token.startswith("+") or ":+" in token:
+            return True
+        i += 1
+    return False
 
 
 def _copy_path_arguments(name: str, args: list[str]) -> tuple[list[str], list[str]]:
