@@ -651,8 +651,16 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                files_changed=sorted(self.files_changed),
+                error=str(exc),
+                iterations=0,
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -721,6 +729,29 @@ class WorkerAgent:
         parts.append(f"Task: {self.task.description}")
         parts.append(f"Files to touch: {', '.join(self.task.files) if self.task.files else 'any'}")
         parts.append(f"Workspace: {self.workspace}")
+        # Surface prior-attempt context on retries so a retried worker does
+        # not repeat the same blind attempt. First attempts (attempts == 0,
+        # no error, no prior files) get exactly the prompt above.
+        attempts = getattr(self.task, "attempts", 0) or 0
+        try:
+            attempts = int(attempts)
+        except (TypeError, ValueError):
+            attempts = 0
+        if attempts > 0:
+            parts.append(
+                f"This is a retry: attempt {attempts + 1} "
+                f"({attempts} previous attempt{'s' if attempts != 1 else ''})."
+            )
+        prior_error = getattr(self.task, "error", None)
+        if prior_error:
+            parts.append(f"Previous attempt failed with error: {prior_error}")
+        prior_files = sorted(
+            {str(p) for p in (getattr(self.task, "files_changed", None) or []) if p}
+        )
+        if prior_files:
+            parts.append(
+                f"Files already changed in previous attempts: {', '.join(prior_files)}"
+            )
         return "\n".join(parts)
 
     async def _execute_tool(self, tc: ToolCall) -> str:

@@ -342,6 +342,109 @@ async def test_client_exception(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_retry_prompt_includes_prior_error_attempt_and_files(tmp_path):
+    """A retried task's first prompt carries the previous failure context."""
+    from furrow.config import TaskModel
+
+    responses = [LLMResponse(text="done", tool_calls=[])]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(
+        id="1",
+        description="do the thing",
+        attempts=2,
+        error="ValueError: previous blowup",
+        files_changed=["prior.py"],
+    )
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    assert client.calls
+    first_messages = client.calls[0]["messages"]
+    prompt = "\n".join(
+        m["content"] for m in first_messages if isinstance(m.get("content"), str)
+    )
+    assert "ValueError: previous blowup" in prompt
+    assert "2" in prompt
+    assert "prior.py" in prompt
+
+
+@pytest.mark.asyncio
+async def test_write_then_raise_preserves_files_changed(tmp_path):
+    """Files written before an exception are reported on the failure result."""
+    from furrow.config import TaskModel
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "written.py", "content": "x = 1"},
+                )
+            ],
+        ),
+        RuntimeError("boom after write"),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="write then fail")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "boom after write" in (result.error or "")
+    assert result.files_changed == ["written.py"]
+    assert (tmp_path / "written.py").read_text() == "x = 1"
+
+
+@pytest.mark.asyncio
+async def test_fresh_task_prompt_has_no_retry_language(tmp_path):
+    """Regression: a first attempt's prompt is unchanged (no retry noise)."""
+    from furrow.config import TaskModel
+
+    responses = [LLMResponse(text="done", tool_calls=[])]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="fresh task", attempts=0)
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    await agent.run()
+    assert client.calls
+    first_messages = client.calls[0]["messages"]
+    prompt = "\n".join(
+        m["content"] for m in first_messages if isinstance(m.get("content"), str)
+    )
+    lowered = prompt.lower()
+    assert "retry" not in lowered
+    assert "previous attempt" not in lowered
+    assert "previous error" not in lowered
+    # And the prompt is exactly the pre-existing shape.
+    assert prompt == "\n".join(
+        [
+            "Task: fresh task",
+            "Files to touch: any",
+            f"Workspace: {tmp_path}",
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_propagates(tmp_path):
+    """Cancellation must not be swallowed by the defensive outer handler."""
+    from furrow.config import TaskModel
+
+    class CancellingClient(FakeLLMClient):
+        async def chat(self, messages, tools=None, system="", model=None):
+            raise asyncio.CancelledError()
+
+    client = CancellingClient([])
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cancel me")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run()
+
+
+@pytest.mark.asyncio
 async def test_assistant_turn_blocks(tmp_path):
     responses = [
         LLMResponse(
