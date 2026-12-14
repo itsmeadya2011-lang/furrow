@@ -113,6 +113,76 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
 
+def _apply_unified_diff(original: str, patch: str) -> str:
+    """Apply a unified diff to the original text and return the patched text.
+
+    Supports a subset of the unified diff format sufficient for typical
+    coding-agent edits: single-file patches with one or more hunks.
+    """
+    lines = original.splitlines(keepends=True)
+    patch_lines = patch.splitlines(keepends=True)
+
+    i = 0
+    # Skip header lines (--- and +++)
+    while i < len(patch_lines) and (
+        patch_lines[i].startswith("---") or patch_lines[i].startswith("+++")
+    ):
+        i += 1
+
+    while i < len(patch_lines):
+        line = patch_lines[i]
+        if not line.startswith("@@"):
+            raise ValueError(f"expected hunk header, got: {line[:50]}")
+        # Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
+        match = re.match(r"^@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", line)
+        if not match:
+            raise ValueError(f"invalid hunk header: {line[:50]}")
+        old_start = int(match.group(1)) - 1  # Convert to 0-based
+        old_count = int(match.group(2)) if match.group(2) else 1
+        new_start = int(match.group(3)) - 1  # Convert to 0-based (unused, for validation)
+        # new_count = int(match.group(4)) if match.group(4) else 1
+
+        i += 1
+        hunk_lines = []
+        while i < len(patch_lines) and not patch_lines[i].startswith("@@"):
+            hunk_lines.append(patch_lines[i])
+            i += 1
+
+        # Apply hunk
+        old_end = old_start + old_count
+        if old_start < 0 or old_end > len(lines):
+            raise ValueError(f"hunk range out of bounds: {old_start+1}-{old_end} (file has {len(lines)} lines)")
+
+        # Verify context lines match
+        new_lines: list[str] = []
+        for hunk_line in hunk_lines:
+            if hunk_line.startswith(" "):
+                # Context line - must match
+                idx = old_start + len([l for l in new_lines if not l.startswith("+")])
+                if idx >= len(lines) or lines[idx] != hunk_line[1:]:
+                    raise ValueError(f"context mismatch at line {idx+1}: expected {lines[idx][:50]!r}, got {hunk_line[1:][:50]!r}")
+                new_lines.append(hunk_line[1:])
+            elif hunk_line.startswith("-"):
+                # Deletion - verify it matches the original
+                idx = old_start + len([l for l in new_lines if not l.startswith("+")])
+                if idx >= len(lines) or lines[idx] != hunk_line[1:]:
+                    raise ValueError(f"deletion mismatch at line {idx+1}: expected {lines[idx][:50]!r}, got {hunk_line[1:][:50]!r}")
+                # Don't add to new_lines (deleted)
+            elif hunk_line.startswith("+"):
+                # Addition
+                new_lines.append(hunk_line[1:])
+            elif hunk_line.startswith("\\"):
+                # "No newline at end of file" marker - ignore
+                pass
+            else:
+                raise ValueError(f"invalid hunk line: {hunk_line[:50]}")
+
+        # Replace the old lines with new_lines
+        lines[old_start:old_end] = new_lines
+
+    return "".join(lines)
+
+
 def _normalize_command(command: str) -> str:
     """Normalize a command so that it can be matched.
 
@@ -1033,6 +1103,8 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "apply_patch":
+            return await self._apply_patch(str(args.get("path", "")), str(args.get("patch", "")))
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -1185,6 +1257,28 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _apply_patch(self, path: str, patch: str) -> str:
+        """Apply a unified diff to a file."""
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        try:
+            original = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        try:
+            patched = _apply_unified_diff(original, patch)
+        except ValueError as exc:
+            return f"error: invalid patch: {exc}"
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            await self.client.write_file(resolved, patched)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"applied patch to {path} ({len(patched.encode('utf-8'))} bytes)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

@@ -82,6 +82,116 @@ async def test_write_file_then_finish(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_apply_patch(tmp_path):
+    (tmp_path / "hello.py").write_text("print('hi')\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="apply_patch",
+                    arguments={
+                        "path": "hello.py",
+                        "patch": "@@ -1,1 +1,2 @@\n print('hi')\n+print('bye')\n",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="patched", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch file", files=["hello.py"])
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert result.files_changed == ["hello.py"]
+    assert (tmp_path / "hello.py").read_text() == "print('hi')\nprint('bye')\n"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_invalid(tmp_path):
+    (tmp_path / "hello.py").write_text("print('hi')\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="apply_patch",
+                    arguments={
+                        "path": "hello.py",
+                        "patch": "not a valid patch",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch file", files=["hello.py"])
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    # The worker should continue and eventually complete (or fail after retries)
+    # The tool error should be reported back to the LLM
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "error" in b["content"].lower()
+                    assert "invalid patch" in b["content"].lower()
+                    found = True
+    assert found
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_mismatch(tmp_path):
+    (tmp_path / "hello.py").write_text("print('hi')\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="apply_patch",
+                    arguments={
+                        "path": "hello.py",
+                        "patch": "@@ -1,1 +1,2 @@\n print('wrong')\n+print('bye')\n",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="patch file", files=["hello.py"])
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    # Context mismatch should be reported as an error
+    second_call = client.calls[1]["messages"]
+    found = False
+    for m in second_call:
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    assert "error" in b["content"].lower()
+                    assert "mismatch" in b["content"].lower()
+                    found = True
+    assert found
+
+
+@pytest.mark.asyncio
 async def test_immediate_text(tmp_path):
     responses = [LLMResponse(text="all good", tool_calls=[])]
     client = FakeLLMClient(responses)
@@ -379,6 +489,7 @@ async def test_assistant_turn_blocks(tmp_path):
 def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
+        "apply_patch",
         "delete_file",
         "list_files",
         "read_file",
@@ -386,7 +497,7 @@ def test_worker_tools():
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -399,6 +510,25 @@ def test_worker_tools_include_search_and_delete():
     names = [t["name"] for t in WORKER_TOOLS]
     assert "search" in names
     assert "delete_file" in names
+
+
+def test_worker_tools_include_apply_patch():
+    names = [t["name"] for t in WORKER_TOOLS]
+    assert "apply_patch" in names
+    # Find the apply_patch tool definition and verify its schema
+    for t in WORKER_TOOLS:
+        if t["name"] == "apply_patch":
+            p = t["parameters"]
+            assert p["type"] == "object"
+            assert "properties" in p
+            assert "required" in p
+            assert "path" in p["properties"]
+            assert "patch" in p["properties"]
+            assert "path" in p["required"]
+            assert "patch" in p["required"]
+            break
+    else:
+        assert False, "apply_patch tool not found"
 
 
 def test_resolve_in_workspace():
