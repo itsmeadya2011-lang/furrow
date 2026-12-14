@@ -786,3 +786,14 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_does_not_poll_status_periodically(client: TestClient) -> None:
+    """The served page never schedules a status polling interval."""
+    html = client.get("/").text
+
+    assert "setInterval(loadStatus" not in html, (
+        "the page must not poll loadStatus on a timer"
+    )
+    assert "setInterval" not in html, "the page must not use setInterval at all"
+    assert "statusTimer" not in html, "the page must not declare statusTimer"
