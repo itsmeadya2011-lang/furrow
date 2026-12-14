@@ -803,6 +803,150 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_interpreter_inline_code(tmp_path):
+    """Inline-code flags for interpreters are denied outright.
+
+    ``python3 -c '...'`` (also clustered/versioned spellings and behind
+    wrappers or a shell ``-c``) runs code that is not a separate shell
+    segment, so it is denied like ``eval``/``source``; the alternative is
+    ``write_file`` plus running the script file. Running a script file or
+    a module stays allowed.
+    """
+    denied_commands = [
+        "python3 -c 'import shutil; shutil.rmtree(\"/\")'",
+        "python -c 'print(1)'",
+        "python3.11 -c 'print(1)'",
+        "python3 -uc 'print(1)'",
+        "perl -e 'print 1'",
+        "perl -ne 'print'",
+        "perl -pe 'print'",
+        "perl -E 'say 1'",
+        "ruby -e 'puts 1'",
+        "lua -e 'print(1)'",
+        "lua5.4 -e 'print(1)'",
+        "node -e 'console.log(1)'",
+        "node --eval 'console.log(1)'",
+        "node -p '1 + 1'",
+        "node --print '1 + 1'",
+        "php -r 'echo 1;'",
+        "sudo python3 -c 'print(1)'",
+        "timeout 10 python3 -c 'print(1)'",
+        "bash -c 'python3 -c \"print(1)\"'",
+        "echo $(python3 -c 'print(1)')",
+    ]
+    allowed_commands = [
+        "python3 script.py",
+        "python3 -m pytest",
+        "python3 -u script.py",
+        "python3 -m pytest -q",
+        "perl script.pl",
+        "ruby script.rb",
+        "node script.js",
+        "php script.php",
+        "lua script.lua",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_new_wrapper_programs(tmp_path):
+    """``timeout``/``nice``/``stdbuf``/``time``/``xargs`` are resolved as wrappers.
+
+    Each wrapper's options (and their separate or attached values) are
+    skipped - for ``timeout`` the DURATION operand too - so the effective
+    program behind them is checked. Benign wrapped commands stay allowed.
+    """
+    denied_commands = [
+        "timeout 10 rm -rf /",
+        "timeout 10s rm -rf /",
+        "timeout -s KILL 5 rm -rf /",
+        "timeout --signal=KILL 5 rm -rf /",
+        "timeout -k 2 5 rm -rf /",
+        "timeout --kill-after=2 5 rm -rf /",
+        "timeout -- 10 rm -rf /",
+        "nice chmod -R 777 /",
+        "nice -n 10 chmod -R 777 /",
+        "nice -n10 chmod -R 777 /",
+        "nice --adjustment=10 chmod -R 777 /",
+        "nice --adjustment 10 chmod -R 777 /",
+        "stdbuf -oL rm -rf /",
+        "stdbuf -o L rm -rf /",
+        "stdbuf --output=L rm -rf /",
+        "time rm -rf /",
+        "time -p rm -rf /",
+        "xargs rm -rf /",
+        "xargs -I{} rm -rf /",
+        "xargs -I {} rm -rf /",
+        "xargs -n 1 rm -rf /",
+        "xargs -P 4 rm -rf /",
+        "xargs -0 -r rm -rf /",
+        "timeout 10 nice rm -rf /",
+    ]
+    allowed_commands = [
+        "timeout 10 pytest -q",
+        "nice python3 script.py",
+        "nice echo hi",
+        "stdbuf -oL cat file.txt",
+        "time ls",
+        "xargs echo hi",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_cp_mv_install_write_paths(tmp_path):
+    """``cp``/``mv``/``install`` destinations must stay in the workspace.
+
+    For ``cp``/``install`` the destination (last operand, or the
+    ``-t``/``--target-directory`` value when given) is validated; for
+    ``mv`` every operand is validated because sources are deleted too.
+    Inside-to-inside copies/moves stay allowed.
+    """
+    denied_commands = [
+        "cp a.txt /tmp/x",
+        "cp a.txt ../outside",
+        "cp -r src /tmp/dest",
+        "cp -t /tmp a.txt",
+        "cp -t/tmp a.txt",
+        "cp --target-directory=/tmp a.txt",
+        "cp --target-directory /tmp a.txt",
+        "cp -rt /tmp a.txt",
+        "cp -- a.txt /tmp/x",
+        "mv a.txt ../outside",
+        "mv a.txt /tmp/x",
+        "mv ../outside.txt b.txt",
+        "mv -t /tmp a.txt",
+        "mv --target-directory=/tmp a.txt",
+        "install a.txt /tmp/x",
+        "install -m 755 a.txt /tmp/x",
+        "install -t /tmp a.txt",
+        "install --target-directory=/tmp a.txt",
+        "sudo cp a.txt /tmp/x",
+        "timeout 10 cp a.txt /tmp/x",
+        "cp a.txt $HOME/x",
+    ]
+    allowed_commands = [
+        "cp a.txt b.txt",
+        "cp -r src dst",
+        "cp -t subdir a.txt",
+        "cp --target-directory=subdir a.txt",
+        f"cp a.txt {tmp_path}/b.txt",
+        "mv a.txt b.txt",
+        "mv -t subdir a.txt",
+        "install a.txt b.txt",
+        "install -m 755 a.txt b.txt",
+        "install -t subdir a.txt",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 @pytest.mark.asyncio
 async def test_shell_and_chaining(tmp_path):
     from furrow.config import TaskModel
