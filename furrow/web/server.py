@@ -204,6 +204,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     goalDisplayEl.textContent = text(status && status.goal) || '\u2014';
     cycleEl.textContent =
       text(status && status.cycles !== undefined ? status.cycles : '\u2014');
+    const testsRun = Number(status && status.tests_run !== undefined ? status.tests_run : 0);
+    cycleEl.textContent += testsRun > 0 ? '  |  tests run: ' + testsRun : '';
     stateEl.textContent = running ? 'running' : 'stopped';
     const reason =
       text(status && status.stopped_reason) ||
@@ -258,6 +260,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesChanged = (task.files_changed || []).filter(Boolean);
+      if (filesChanged.length > 0) {
+        const filesEl = document.createElement('span');
+        filesEl.textContent = '  |  files: ' + filesChanged.join(', ');
+        meta.appendChild(filesEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);

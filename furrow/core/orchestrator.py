@@ -115,6 +115,8 @@ class Orchestrator:
             "original_goal": self.original_goal,
             "cycles": self.cycles,
             "stopped_reason": self._stopped_reason,
+            "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            "skipped": bool(getattr(self, "_tests_skipped", False)),
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
         }
@@ -198,6 +200,7 @@ class Orchestrator:
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
                 self._stopped_reason = "goal complete"
+                self.cycles -= 1
                 break
             self._merge_plan(plan)
             try:
@@ -241,6 +244,11 @@ class Orchestrator:
                 # A skipped run (e.g. no test runner detected) is not a failure:
                 # keep the original goal and drop the stale feedback so the loop
                 # does not chase a test runner that does not exist.
+                self.goal = self.original_goal
+                self._feedback = ""
+            elif test_result.passed:
+                # Tests passed: clear stale failure feedback so the next cycle
+                # re-plans from the original goal, not an amended one.
                 self.goal = self.original_goal
                 self._feedback = ""
             elif not test_result.passed:
@@ -315,6 +323,13 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        self.event_bus.emit(
+            Event(
+                type=EventType.DONE,
+                message=self._stopped_reason,
+                data={"stopped_reason": self._stopped_reason, "cycles": self.cycles},
+            )
+        )
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
@@ -384,6 +399,18 @@ class Orchestrator:
                     old.error = pt.error
                 plan.tasks[index] = old
             else:
+                # A freshly planned task has no prior state: reset it to a clean
+                # pending task so untrusted LLM-supplied fields (status,
+                # attempts, result, error, started_at, finished_at,
+                # files_changed) cannot poison a new task. The planner contract
+                # only guarantees id, description, files and dependencies.
+                pt.status = "pending"
+                pt.attempts = 0
+                pt.result = None
+                pt.error = None
+                pt.started_at = None
+                pt.finished_at = None
+                pt.files_changed = []
                 self.tasks.append(pt)
         self._active_ids = {t.id for t in plan.tasks}
 
