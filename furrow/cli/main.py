@@ -10,6 +10,8 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -200,10 +202,30 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Print the run state as JSON.")
+def status(workspace: Path | None, as_json: bool) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
+    if as_json:
+        # Keep stdout pure JSON: route any logging emitted while loading
+        # (e.g. corrupt-state warnings) to stderr instead of stdout.
+        root = logging.getLogger()
+        saved_streams: list[tuple[logging.Handler, Any]] = []
+        for handler in root.handlers:
+            if hasattr(handler, "stream"):
+                saved_streams.append((handler, handler.stream))
+                handler.stream = sys.stderr
+        try:
+            state = store.load()
+        finally:
+            for handler, stream in saved_streams:
+                handler.stream = stream  # type: ignore[attr-defined]
+        if state is None:
+            click.echo(json.dumps({"state": None}))
+        else:
+            click.echo(json.dumps(state.model_dump(mode="json")))
+        return
     state = store.load()
     if state is None:
         click.echo("No furrow run state found.")

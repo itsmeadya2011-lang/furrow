@@ -115,6 +115,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    margin: 0 0 .3rem; font-size: .85rem; color: #8a93a5;
+    white-space: pre-wrap; word-break: break-word;
+  }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -262,6 +266,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
+
+      const filesChanged = (Array.isArray(task.files_changed)
+        ? task.files_changed : [])
+        .map(function (f) { return text(f); })
+        .filter(function (f) { return f.length > 0; });
+      if (filesChanged.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        filesEl.textContent = 'Files: ' + filesChanged.join(', ');
+        panel.appendChild(filesEl);
+      }
 
       const result = text(task.result);
       const error = text(task.error);

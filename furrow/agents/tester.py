@@ -207,6 +207,15 @@ class TesterAgent:
             if parts:
                 return parts
 
+        # uv / poetry lockfiles are the strongest, most-specific signal and
+        # must precede the generic pyproject/tests detection below, otherwise
+        # they are unreachable in typical layouts (uv.lock + pyproject.toml
+        # + tests/ would otherwise return bare pytest).
+        if (self.workspace / "uv.lock").is_file():
+            return ["uv", "run", "pytest"]
+        if (self.workspace / "poetry.lock").is_file():
+            return ["poetry", "run", "pytest"]
+
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
         has_tests_dir = (self.workspace / "tests").is_dir()

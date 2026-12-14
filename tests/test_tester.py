@@ -53,6 +53,82 @@ def test_detect_pyproject(tmp_path):
     assert cmd is not None and "pytest" in cmd
 
 
+def test_detect_uv_lock(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["uv", "run", "pytest"]
+
+
+def test_detect_poetry_lock(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "poetry.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["poetry", "run", "pytest"]
+
+
+def test_detect_uv_lock_precedes_pyproject(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["uv", "run", "pytest"]
+
+
+def test_detect_uv_lock_override_wins(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command="pytest -x -v")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pytest", "-x", "-v"]
+
+
+def test_detect_uv_lock_with_tests_dir_wins_over_pyproject_shortcut(tmp_path):
+    """Regression: uv.lock must beat the tests/+pyproject bare-pytest shortcut."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["uv", "run", "pytest"]
+
+
+def test_detect_poetry_lock_with_tests_dir_wins_over_pyproject_shortcut(tmp_path):
+    """Regression: poetry.lock must beat the tests/+pyproject bare-pytest shortcut."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "poetry.lock").write_text("")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["poetry", "run", "pytest"]
+
+
+def test_detect_uv_lock_wins_over_package_json(tmp_path):
+    """uv.lock takes precedence over Node/package.json detection."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "uv.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["uv", "run", "pytest"]
+
+
+def test_detect_pyproject_with_tests_dir_without_lockfile_returns_bare_pytest(tmp_path):
+    """Generic path intact: pyproject + tests/ with no lockfile returns bare pytest."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
 def test_detect_packagejson(tmp_path):
     (tmp_path / "package.json").write_text("{}")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from furrow.config import RunResult, settings
+from furrow.config import RunResult, TaskModel, settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import RunState, StateStore
 from furrow.web import server
@@ -786,3 +786,93 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_api_state_serializes_task_files_changed(client: TestClient, tmp_path: Path) -> None:
+    """TaskModel.files_changed reaches the frontend in the /api/state payload."""
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(
+        RunState(
+            goal="ship it",
+            original_goal="ship it",
+            cycles=1,
+            tasks=[
+                TaskModel(
+                    id="1",
+                    description="do a thing",
+                    files_changed=["src/a.py", "src/b.py"],
+                )
+            ],
+        )
+    )
+
+    response = client.get("/api/state")
+
+    assert response.status_code == 200
+    tasks = response.json()["state"]["tasks"]
+    assert tasks[0]["files_changed"] == ["src/a.py", "src/b.py"]
+
+
+def test_index_script_renders_files_changed_via_text_content(client: TestClient) -> None:
+    """renderTasks displays files_changed in a panel-files line via textContent."""
+    html = client.get("/").text
+    script = _inline_script(client)
+
+    assert ".panel-files" in html
+    assert "task.files_changed" in script
+    assert "filesEl.className = 'panel-files'" in script
+    assert "filesEl.textContent = 'Files: ' + filesChanged.join(', ')" in script
+    assert "panel.appendChild(filesEl)" in script
+
+
+def test_index_script_guards_files_changed_on_non_empty(client: TestClient) -> None:
+    """Empty/missing files_changed renders nothing extra (no bare "Files:" label).
+
+    The field may be absent from older payloads, so the script must tolerate
+    a missing/non-array value and only emit the line when a non-empty list
+    remains after coercion.
+    """
+    script = _inline_script(client)
+
+    assert "Array.isArray(task.files_changed)" in script
+    match = re.search(r"if \(filesChanged\.length > 0\) \{(.*?)\n      \}", script, re.DOTALL)
+    assert match is not None, "the files line is not guarded on a non-empty list"
+    block = match.group(1)
+    assert "filesEl.textContent = 'Files: '" in block
+    assert "panel.appendChild(filesEl)" in block
+    # The label is only produced inside that guard, never unconditionally.
+    assert script.count("'Files: '") == 1
+
+
+def test_files_changed_markup_is_not_rendered_as_html(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """HTML/JS payloads in files_changed stay data and are never injected as HTML.
+
+    Filenames are LLM/attacker-controlled. They travel as JSON data in
+    /api/state and the script assigns them via textContent (there is no
+    innerHTML anywhere in the page), so markup in a filename is inert text.
+    """
+    payload = ["<script>alert(1)</script>", '"><img src=x onerror=alert(1)>']
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(
+        RunState(
+            goal="ship it",
+            original_goal="ship it",
+            cycles=1,
+            tasks=[TaskModel(id="1", description="do a thing", files_changed=payload)],
+        )
+    )
+
+    # The payload is data in the JSON payload, not baked into the served page.
+    html = client.get("/").text
+    for entry in payload:
+        assert entry not in html
+    assert client.get("/api/state").json()["state"]["tasks"][0]["files_changed"] == payload
+
+    # The only rendering path for filenames is textContent, never innerHTML.
+    script = _inline_script(client)
+    assert "innerHTML" not in script
+    assert re.search(r"filesEl\.textContent\s*=", script)
+    assert not re.search(r"filesEl\.innerHTML", script)
+    assert not re.search(r"innerHTML[^;]*filesChanged", script)

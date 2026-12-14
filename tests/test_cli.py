@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -763,3 +764,47 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_json_with_state(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(
+                id="t1",
+                description="do the thing",
+                status="completed",
+                files_changed=["furrow/core/orchestrator.py"],
+            )
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    parsed = json.loads(result.output)
+    assert parsed["goal"] == "ship it"
+    assert parsed["cycles"] == 2
+    assert parsed["tasks"][0]["id"] == "t1"
+    assert parsed["tasks"][0]["files_changed"] == ["furrow/core/orchestrator.py"]
+
+
+def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output) == {"state": None}
+
+
+def test_status_json_with_corrupt_state(runner: CliRunner, tmp_path: Path) -> None:
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{not valid json", encoding="utf-8")
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == {"state": None}
