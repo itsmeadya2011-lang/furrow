@@ -1534,3 +1534,114 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+# ---- Tool plumbing error paths (previously untested) ----
+
+@pytest.mark.asyncio
+async def test_execute_tool_unknown_tool_returns_error(tmp_path):
+    """Unknown tool name returns error result (not raise)."""
+    from furrow.config import TaskModel
+    from furrow.llm import ToolCall
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(id="t1", name="unknown_tool", arguments={})
+    out = await agent._execute_tool(tc)
+    assert out == "unknown tool: unknown_tool"
+
+
+@pytest.mark.asyncio
+async def test_search_empty_pattern_returns_error(tmp_path):
+    """Empty search pattern returns error result."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._search("", ".")
+    assert out == "error: missing pattern"
+    out = await agent._search("   ", ".")
+    assert out == "error: missing pattern"
+
+
+@pytest.mark.asyncio
+async def test_delete_file_on_directory_returns_error(tmp_path):
+    """delete_file on a directory returns error result."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "subdir").mkdir()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._delete_file("subdir")
+    assert out == "error: path is a directory"
+
+
+@pytest.mark.asyncio
+async def test_run_command_empty_returns_error(tmp_path):
+    """Empty run_command returns error result."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command("")
+    assert out == "error: empty command"
+    out = await agent._run_command("   ")
+    assert out == "error: empty command"
+
+
+@pytest.mark.asyncio
+async def test_run_command_unparseable_returns_error(tmp_path):
+    """Unparseable command (shlex.split raises) returns error result."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    # Unbalanced quotes cause shlex.split to raise ValueError
+    out = await agent._run_command('echo "unbalanced')
+    assert out == "error: could not parse command"
+    out = await agent._run_command("echo 'unbalanced")
+    assert out == "error: could not parse command"
+
+
+# ---- Guard depth boundary test ----
+
+def test_is_command_denied_substitution_depth_limit(tmp_path):
+    """
+    Guard depth boundary: _MAX_SUBSTITUTION_DEPTH=3.
+
+    A 4-deep nested $(...) containing a dangerous command:
+    - If the guard is enforced, the innermost dangerous command is NOT checked
+      and the command is ALLOWED (false negative).
+    - If the guard is not enforced (or depth is higher), it is DENIED.
+
+    This test PINS the current behavior. If the behavior changes (e.g. depth
+    increased or recursion made unlimited), update this test accordingly.
+    """
+    # 4 levels deep: $( $( $( $(rm -rf /) ) ) )
+    # Depth 0: outer command "echo $(...)"
+    # Depth 1: first $(...)
+    # Depth 2: second $(...)
+    # Depth 3: third $(...)
+    # Depth 4: fourth $(rm -rf /) - this is at depth 4, exceeds _MAX_SUBSTITUTION_DEPTH=3
+    cmd_4_deep = "echo $(echo $(echo $(echo $(rm -rf /))))"
+
+    # Fail-closed: nesting beyond the inspection depth cannot be verified, so
+    # the 4-deep command is now DENIED instead of escaping detection.
+    result = is_command_denied(cmd_4_deep, tmp_path)
+    assert result is True, (
+        "4-deep nested command must be denied (fail-closed beyond depth limit)."
+    )
+
+    # Benign content beyond the depth boundary is also denied by design.
+    benign_deep = "echo $(echo $(echo $(echo $(echo hello))))"
+    assert is_command_denied(benign_deep, tmp_path) is True
+
+    # For comparison, 3-deep should still be caught
+    cmd_3_deep = "echo $(echo $(echo $(rm -rf /)))"
+    result_3 = is_command_denied(cmd_3_deep, tmp_path)
+    assert result_3 is True, "3-deep nested dangerous command should be denied"

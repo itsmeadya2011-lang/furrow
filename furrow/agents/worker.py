@@ -81,7 +81,9 @@ _HOME_VAR_RE = re.compile(
 _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
-# another substitution.
+# another substitution. Exceeding this depth FAILS CLOSED (denied): the guard
+# cannot safely inspect deeper nesting, so an uninspectable command is
+# treated as dangerous rather than allowed.
 _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
@@ -599,15 +601,27 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
             return True
         # A shell invoked with ``-c`` runs its script argument, which is not a
         # separate segment: inspect it recursively with the same rules.
-        if depth < _MAX_SUBSTITUTION_DEPTH:
-            script = _shell_script_argument(segment)
-            if script is not None and _text_is_denied(script, workspace, depth + 1):
-                return True
+        script = _shell_script_argument(segment)
+        if script is not None:
+            if depth < _MAX_SUBSTITUTION_DEPTH:
+                if _text_is_denied(script, workspace, depth + 1):
+                    return True
+            else:
+                # Fail closed: beyond the inspection depth we cannot verify
+                # the script, so deny rather than allow it uninspected.
+                if script.strip():
+                    return True
     # The shell runs the substituted text, so it is checked as well.
-    if depth < _MAX_SUBSTITUTION_DEPTH:
-        for substitution in _extract_command_substitutions(text):
-            if _text_is_denied(substitution, workspace, depth + 1):
-                return True
+    substitutions = _extract_command_substitutions(text)
+    if substitutions:
+        if depth < _MAX_SUBSTITUTION_DEPTH:
+            for substitution in substitutions:
+                if _text_is_denied(substitution, workspace, depth + 1):
+                    return True
+        else:
+            # Fail closed: nesting beyond the inspection depth cannot be
+            # verified, so deny rather than allow it uninspected.
+            return True
     return False
 
 

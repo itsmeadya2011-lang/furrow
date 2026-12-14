@@ -1270,16 +1270,23 @@ async def test_usage_recorded_when_planner_raises(tmp_path, monkeypatch):
     assert result.usage.output_tokens == 20
 
 
-@pytest.mark.asyncio
-async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
-    """A non-cancellation BaseException escaping run_one is reported, not dropped."""
+class _SyntheticInterrupt(BaseException):
+    """Stand-in for a hard interrupt: a BaseException that is not an error.
 
-    class WeirdError(BaseException):
-        pass
+    A literal KeyboardInterrupt or SystemExit is not raised in-test because
+    pytest intercepts them (KeyboardInterrupt aborts the session; SystemExit is
+    converted into a failed test outcome), so this synthetic BaseException
+    subclass proves the same propagation path without disturbing the suite run.
+    """
+
+
+@pytest.mark.asyncio
+async def test_synthetic_interrupt_propagates_from_task(tmp_path, monkeypatch):
+    """A BaseException raised in a task propagates out of run(), not swallowed as failure."""
 
     class FW(FakeWorker):
         async def run(self):
-            raise WeirdError("weird")
+            raise _SyntheticInterrupt("synthetic")
 
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
     settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
@@ -1287,12 +1294,83 @@ async def test_unexpected_base_exception_is_surfaced(tmp_path, monkeypatch):
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
     orch.planner = FakePlanner()
     orch.tester = FakeTester(passed=True)
+    with pytest.raises(_SyntheticInterrupt, match="synthetic"):
+        await orch.run()
+
+
+@pytest.mark.asyncio
+async def test_execute_failed_branch(tmp_path, monkeypatch):
+    """_execute raising an exception triggers the execute-failed branch in run()."""
+
+    class FW(FakeWorker):
+        async def run(self):
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    class FailingExecutePlanner(FakePlanner):
+        async def plan(self, goal, context=""):
+            # Return a valid plan first
+            plan = await super().plan(goal, context)
+            # Then make _execute fail by patching it
+            return plan
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FailingExecutePlanner()
+    orch.tester = FakeTester(passed=True)
+
+    # Patch _execute to raise an exception on first call
+    original_execute = orch._execute
+    call_count = {"n": 0}
+
+    async def failing_execute(plan):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RuntimeError("execute boom")
+        return await original_execute(plan)
+
+    monkeypatch.setattr(orch, "_execute", failing_execute)
+
     q = orch.event_bus.subscribe()
     result = await orch.run()
     events = drain(q)
-    assert isinstance(result, RunResult)
-    assert orch.tasks[0].status == "failed"
-    assert any(e.type == EventType.ERROR and "weird" in e.message for e in events)
+
+    # Should stop after first cycle with execute-failed reason
+    assert result.stopped_reason.startswith("execute failed")
+    # cycles is decremented back on the failure branch (consistent with planner/tester branches)
+    assert result.cycles == 0
+    assert any(e.type == EventType.ERROR and "execute boom" in e.message for e in events)
+
+
+@pytest.mark.asyncio
+async def test_tester_failed_branch(tmp_path, monkeypatch):
+    """Tester raising an exception triggers the tester-failed branch in run()."""
+
+    class FW(FakeWorker):
+        async def run(self):
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    class FailingTester(FakeTester):
+        async def run(self, goal, tasks):
+            raise RuntimeError("tester boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FailingTester()
+
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    events = drain(q)
+
+    # Should stop after first cycle with tester-failed reason
+    assert result.stopped_reason.startswith("tester failed")
+    # cycles is decremented back on the failure branch (consistent with planner/tester branches)
+    assert result.cycles == 0
+    assert any(e.type == EventType.ERROR and "tester boom" in e.message for e in events)
 
 
 @pytest.mark.asyncio

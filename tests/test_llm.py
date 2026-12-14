@@ -18,6 +18,7 @@ from furrow.llm import (
     _is_retryable,
     _usage_count,
     parse_tool_arguments,
+    release_client,
     to_anthropic_messages,
     to_anthropic_tools,
     to_openai_messages,
@@ -1388,4 +1389,84 @@ def test_list_files_returns_sorted_relative_paths(tmp_path):
 def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
+
+
+async def test_release_client_none_is_noop():
+    await release_client(None)  # must not raise
+
+
+async def test_release_client_with_sync_close():
+    closed = {"n": 0}
+
+    class SyncClient:
+        def close(self) -> None:
+            closed["n"] += 1
+
+    client = SyncClient()
+    await release_client(client)
+    assert closed["n"] == 1
+
+
+async def test_release_client_with_async_close():
+    closed = {"n": 0}
+
+    class AsyncClient:
+        async def close(self) -> None:
+            closed["n"] += 1
+
+    client = AsyncClient()
+    await release_client(client)
+    assert closed["n"] == 1
+
+
+async def test_release_client_with_async_aclose():
+    closed = {"n": 0}
+
+    class AsyncClient:
+        async def aclose(self) -> None:
+            closed["n"] += 1
+
+    client = AsyncClient()
+    await release_client(client)
+    assert closed["n"] == 1
+
+
+async def test_release_client_close_raises_is_contained():
+    """A failing close must not propagate; release_client swallows exceptions."""
+
+    class BadClient:
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    client = BadClient()
+    await release_client(client)  # must not raise
+
+
+async def test_release_client_async_close_raises_is_contained():
+    """A failing async close must not propagate."""
+
+    class BadAsyncClient:
+        async def aclose(self) -> None:
+            raise RuntimeError("async close failed")
+
+    client = BadAsyncClient()
+    await release_client(client)  # must not raise
+
+
+async def test_release_client_logs_warning_on_close_error(monkeypatch):
+    warnings: list[tuple] = []
+
+    def fake_warning(*args, **kwargs):
+        warnings.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.llm.logger.warning", fake_warning)
+
+    class BadClient:
+        def close(self) -> None:
+            raise RuntimeError("boom")
+
+    client = BadClient()
+    await release_client(client)  # must not raise
+    assert warnings, "expected a warning to be logged"
+    assert any("boom" in str(w) for w in warnings)
 

@@ -548,17 +548,22 @@ class Orchestrator:
             """Run tasks concurrently, never swallowing a cancellation.
 
             Exceptions raised inside `run_one` are converted into task failures
-            there. A ``BaseException`` that is not a cancellation (a bug, or a
-            signal the event loop did not re-raise) must still be surfaced
-            rather than dropped: it is reported as an ERROR event and the task
-            is marked failed so it is never reported as still running.
+            there. A ``BaseException`` that is not an error
+            (KeyboardInterrupt, SystemExit, custom BaseException subclasses)
+            must not be recorded as a task failure: it is re-raised so the run
+            stops. Cancellation is re-raised as well.
             """
             if not tasks:
                 return
             results = await asyncio.gather(*[run_one(t) for t in tasks],
                                            return_exceptions=True)
-            for task, res in zip(tasks, results):
+            for task, res in zip(tasks, results, strict=False):
                 if isinstance(res, asyncio.CancelledError):
+                    raise res  # cancellation is not a task failure
+                if isinstance(res, BaseException) and not isinstance(res, Exception):
+                    # KeyboardInterrupt, SystemExit, and custom BaseException
+                    # subclasses are not task failures: re-raise so the run
+                    # stops instead of reporting a hard-killed task as failed.
                     raise res
                 if isinstance(res, BaseException):
                     task.status = "failed"

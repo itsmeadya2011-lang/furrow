@@ -360,9 +360,12 @@ class LLMClient:
                 if attempt_index + 1 >= max_attempts or not _is_retryable(exc):
                     raise
                 await asyncio.sleep(min(20.0, float(2 ** attempt_index)))
+        # All attempts exhausted with retryable errors; re-raise the last one.
+        # The loop always raises on the final iteration, so this is a safeguard.
         if last_exc is not None:
             raise last_exc
-        raise RuntimeError("LLM retry loop exited unexpectedly")
+        # Should never be reached: max_attempts >= 1 ensures loop runs and raises.
+        raise RuntimeError("Retry loop exited without returning or raising")
 
     async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
         model = model or self.settings.model
@@ -623,15 +626,18 @@ class LLMClient:
 async def release_client(client: Any) -> None:
     """Release the HTTP resources of an LLM client, when it supports closing.
 
-    ``LLMClient.aclose()`` may not exist yet and may be a plain or an async
-    method, so it is looked up defensively and only awaited when the result
-    is awaitable.  A failing close is logged and ignored: closing must never
-    turn a successful run into a failed one.
+    Prefers ``aclose`` when present and callable, falling back to ``close``
+    when present and callable; with neither (including a ``None`` client)
+    this is a no-op.  The chosen method may be plain or async, so it is
+    only awaited when the result is awaitable.  A failing close is logged
+    and ignored: closing must never turn a successful run into a failed one.
     """
-    closer = getattr(client, "aclose", None)
-    if closer is None:
-        return
     try:
+        closer = getattr(client, "aclose", None)
+        if not callable(closer):
+            closer = getattr(client, "close", None)
+        if not callable(closer):
+            return
         outcome = closer()
         if inspect.isawaitable(outcome):
             await outcome

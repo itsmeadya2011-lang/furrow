@@ -203,7 +203,10 @@ class TesterAgent:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
-            parts = shlex.split(override)
+            try:
+                parts = shlex.split(override)
+            except ValueError:
+                parts = []
             if parts:
                 return parts
 

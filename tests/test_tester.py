@@ -3,7 +3,12 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
+from furrow.agents.tester import (
+    TesterAgent,
+    _looks_like_failure,
+    parse_test_output,
+    resolve_test_timeout,
+)
 from furrow.config import Settings, TestResult
 
 
@@ -634,3 +639,68 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_detect_command_override_unbalanced_quotes_falls_through(tmp_path):
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command='pytest "unterminated')
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None and "pytest" in cmd
+
+
+def test_detect_go_mod(tmp_path):
+    (tmp_path / "go.mod").write_text("module x\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["go", "test", "./..."]
+
+
+def test_detect_yarn_lock(tmp_path):
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "yarn.lock").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
+
+
+def test_detect_pnpm_lock(tmp_path):
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_resolve_test_timeout_non_numeric_and_nonpositive(tmp_path):
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)
+    settings = settings.model_copy(update={"test_timeout": "abc"})
+    assert resolve_test_timeout(settings) == 600.0
+    settings2 = settings.model_copy(update={"test_timeout": 0})
+    assert resolve_test_timeout(settings2) == 600.0
+    settings3 = settings.model_copy(update={"test_timeout": -5})
+    assert resolve_test_timeout(settings3) == 600.0
+
+
+def test_parse_test_output_success_empty():
+    assert parse_test_output("5 passed in 0.12s\n") == []
+
+
+def test_parse_test_output_pytest_failure():
+    out = "FAILED tests/test_x.py::test_y - AssertionError: expected 1 got 2\n"
+    res = parse_test_output(out)
+    assert res and res[0]["test"] == "test_y"
+    assert res[0]["file"] == "tests/test_x.py"
+
+
+def test_parse_test_output_dedup():
+    out = "tests/test_x.py:10:5\n" + "tests/test_x.py:10\n"
+    res = parse_test_output(out)
+    locs = [ (f.get("file"), f.get("line")) for f in res]
+    assert locs.count(("tests/test_x.py", 10)) == 1
+
+
+def test_parse_test_output_exception_only():
+    out = "ValueError: boom\n"
+    res = parse_test_output(out)
+    assert res and "ValueError: boom" in res[0]["error"]

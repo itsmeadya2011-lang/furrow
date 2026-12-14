@@ -27,7 +27,15 @@ class PlannerAgent:
                 + "\n\nYour previous reply could not be parsed. Reply with ONLY a JSON object "
                 + "matching the required shape, no prose, no markdown fences."
             )
-            response2 = await self.client.complete(stricter, system=PLANNER_SYSTEM, model=model)
+            try:
+                response2 = await self.client.complete(
+                    stricter, system=PLANNER_SYSTEM, model=model
+                )
+            except Exception as exc:
+                raise ValueError(
+                    "Planner output could not be parsed. "
+                    f"attempt 1: {first}. attempt 2: the retry complete() call failed: {exc}"
+                ) from exc
             try:
                 return parse_plan(response2)
             except ValueError as second:

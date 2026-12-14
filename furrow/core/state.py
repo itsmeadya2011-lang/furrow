@@ -118,12 +118,57 @@ class StateStore:
         """True when the state file is present on disk."""
         return self.path.is_file()
 
+    def _cleanup_stale_temps(self) -> None:
+        """Best-effort removal of temp files left behind by a crashed ``save()``.
+
+        ``save()`` writes via ``NamedTemporaryFile(prefix="<name>.",
+        suffix=".tmp", delete=False)`` and then ``os.replace``es it over the
+        real state file. A crash between the fsync and the replace leaves
+        that uniquely-named ``<name>.*.tmp`` file behind forever. Sweeping
+        here only matches that exact prefix/suffix pair in the state
+        directory and explicitly skips the real state file, so unrelated
+        files (and the state file itself) are never touched.
+
+        Race safety: Furrow runs a single orchestrator process per
+        workspace, so no concurrent writer for this state path can be in
+        flight at the two sweep points -- on ``load()`` entry no save is
+        active in this process, and in ``save()`` the sweep runs only
+        after our own temp file has already been renamed away by
+        ``os.replace``. ``NamedTemporaryFile`` names are unique, so any
+        remaining match is a leftover from a previous (crashed) process,
+        not a live writer's temp file.
+
+        Best-effort by contract: a missing directory, an unreadable
+        directory, or a file that cannot be unlinked must never fail a
+        save/load, so every ``OSError`` here is swallowed (debug-logged).
+        """
+        parent = self.path.parent
+        prefix = f"{self.path.name}."
+        suffix = ".tmp"
+        try:
+            if not parent.is_dir():
+                return
+            entries = list(parent.iterdir())
+        except OSError as exc:
+            logger.debug("Could not list %s for stale temp cleanup: %s", parent, exc)
+            return
+        for entry in entries:
+            if entry.name == self.path.name:
+                continue
+            if not (entry.name.startswith(prefix) and entry.name.endswith(suffix)):
+                continue
+            try:
+                entry.unlink()
+            except OSError as exc:
+                logger.debug("Could not remove stale temporary file %s: %s", entry, exc)
+
     def load(self) -> RunState | None:
         """Return the saved RunState, or None when the file is missing or corrupt.
 
         A corrupt file must NOT raise - log a warning via the `logging` module and
         return None so a run can start fresh instead of crashing.
         """
+        self._cleanup_stale_temps()
         if not self.path.is_file():
             return None
         try:
@@ -177,6 +222,9 @@ class StateStore:
             os.replace(tmp_name, self.path)
             tmp_name = None
             _fsync_directory(self.path.parent)
+            # Our own temp file is gone (renamed above), so any remaining
+            # "<name>.*.tmp" files are crash leftovers from earlier saves.
+            self._cleanup_stale_temps()
         finally:
             if tmp_name is not None:
                 try:

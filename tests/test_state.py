@@ -99,6 +99,88 @@ def test_save_leaves_no_stray_files(tmp_path: Path) -> None:
     assert sorted(p.name for p in state_dir.iterdir()) == ["s.json"]
 
 
+def test_save_removes_stale_temp_files_and_preserves_other_files(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    store = StateStore(state_dir / "s.json")
+    # Simulate a crash between fsync and os.replace in a previous save():
+    # a leftover from NamedTemporaryFile(prefix="s.json.", suffix=".tmp").
+    stale = state_dir / "s.json.abc12345.tmp"
+    stale.write_text("partial payload", encoding="utf-8")
+    unrelated = state_dir / "keep.txt"
+    unrelated.write_text("keep me", encoding="utf-8")
+    other_temp = state_dir / "other.json.abc12345.tmp"
+    other_temp.write_text("not this store's temp", encoding="utf-8")
+    backup = state_dir / "s.json.bak"
+    backup.write_text("not a temp file", encoding="utf-8")
+
+    store.save(RunState(goal="g"))
+
+    assert stale.exists() is False
+    assert unrelated.read_text(encoding="utf-8") == "keep me"
+    assert other_temp.exists() is True
+    assert backup.exists() is True
+    # The real state file itself is preserved and loadable after cleanup.
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.goal == "g"
+
+
+def test_load_removes_stale_temp_files_and_preserves_state(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    store = StateStore(state_dir / "s.json")
+    store.save(RunState(goal="g"))
+    stale = state_dir / "s.json.deadbeef.tmp"
+    stale.write_text("partial payload", encoding="utf-8")
+    unrelated = state_dir / "keep.txt"
+    unrelated.write_text("keep me", encoding="utf-8")
+
+    loaded = store.load()
+
+    assert stale.exists() is False
+    assert unrelated.exists() is True
+    assert store.exists() is True
+    assert loaded is not None
+    assert loaded.goal == "g"
+
+
+def test_load_without_state_file_removes_stale_temp_files(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    store = StateStore(state_dir / "s.json")
+    stale = state_dir / "s.json.abc12345.tmp"
+    stale.write_text("partial payload", encoding="utf-8")
+
+    assert store.load() is None
+    assert stale.exists() is False
+
+
+def test_load_with_missing_directory_returns_none_and_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    missing_dir = tmp_path / "nope"
+    store = StateStore(missing_dir / "s.json")
+
+    assert store.load() is None
+    assert missing_dir.exists() is False
+
+
+def test_stale_cleanup_failure_does_not_fail_save_or_load(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    store = StateStore(state_dir / "s.json")
+    # A directory matching the temp pattern cannot be unlinked as a file;
+    # cleanup must swallow that OSError instead of failing save/load.
+    undeletable = state_dir / "s.json.abc12345.tmp"
+    undeletable.mkdir()
+
+    store.save(RunState(goal="g"))
+
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.goal == "g"
+
+
 def test_load_returns_none_for_corrupt_file(tmp_path: Path) -> None:
     path = tmp_path / "s.json"
     path.write_text("not json {{{", encoding="utf-8")
