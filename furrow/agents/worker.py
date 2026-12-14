@@ -226,6 +226,19 @@ def _short_cluster_has(token: str, letters: str) -> bool:
     return any(ch in letters for ch in token[1:])
 
 
+def _long_flag_matches(token: str, canonical: str) -> bool:
+    """True when *token* is a (possibly abbreviated) GNU long option.
+
+    ``rm --rec --for /`` is the same command as ``rm --recursive --force /``:
+    getopt_long accepts any unambiguous prefix. ``name`` is split on ``=``
+    so ``--force=x`` style tokens are covered too (fail-closed).
+    """
+    if not token.startswith("--") or token == "--":
+        return False
+    name = token[2:].partition("=")[0]
+    return bool(name) and canonical.startswith(name)
+
+
 def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
     """Report whether an ``rm`` invocation recursively forces outside the workspace.
 
@@ -244,10 +257,10 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
+        if _long_flag_matches(token, "recursive"):
             recursive = True
             continue
-        if token == "--force":
+        if _long_flag_matches(token, "force"):
             force = True
             continue
         if token.startswith("--"):
@@ -280,7 +293,7 @@ def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
+        if _long_flag_matches(token, "recursive"):
             recursive = True
             continue
         if token.startswith("--"):
@@ -462,8 +475,8 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 _WRITE_PATH_PROGRAMS = frozenset({"tee"})
 
 
-def _git_subcommand(args: list[str]) -> str | None:
-    """Return the git subcommand, skipping global options that take a value."""
+def _git_subcommand(args: list[str]) -> tuple[str | None, int]:
+    """Return the git subcommand and its index, skipping global options that take a value."""
     VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
                   "--exec-path"}
     i = 0
@@ -487,8 +500,8 @@ def _git_subcommand(args: list[str]) -> str | None:
                 continue
             i += 1
             continue
-        return t
-    return None
+        return t, i
+    return None, -1
 
 
 def _is_force_push(segment: str, normalized: str) -> bool:
@@ -499,18 +512,51 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     name, args = parsed
     if name != "git":
         return False
-    sub = _git_subcommand(args)
+    sub, sub_idx = _git_subcommand(args)
     if sub != "push":
         return False
-    push_args = args
-    # find push args after subcommand? use all args; flags may appear anywhere
-    # Covers --force, --force-with-lease and --force-with-lease=<ref>.
+    # Only scan arguments after the "push" subcommand.
+    push_args = args[sub_idx + 1 :]
+
+    # Long options: --force, --force-with-lease, --force-with-lease=<ref>
     if any(a.lower().startswith("--force") for a in push_args):
         return True
-    if any(a.lower() == "-f" for a in push_args):
-        return True
-    # A "+" refspec forces the update on the remote
-    return any(a.startswith("+") or ":+" in a for a in push_args)
+
+    # Short options: scan clusters, respect -o (its value is not a flag).
+    i = 0
+    while i < len(push_args):
+        token = push_args[i]
+        if token == "--":
+            # Option terminator: remaining args are not flags.
+            break
+        if token.startswith("--"):
+            i += 1
+            continue
+        if token == "-":
+            i += 1
+            continue
+        if token.startswith("-"):
+            # Short flag cluster, e.g. -vf, -fv, -uf, -oforce, -o force
+            if token == "-o":
+                # -o takes a value; skip the next token.
+                i += 2
+                continue
+            # Token like -oforce: the 'o' consumes the rest as its value.
+            # Scan characters after the leading '-'.
+            for ch in token[1:]:
+                if ch == "f":
+                    return True
+                if ch == "o":
+                    # Rest of this token is the -o value; stop scanning it.
+                    break
+            i += 1
+            continue
+        # Non-flag token (refspec, remote, branch).
+        # A "+" refspec or ":+" in a refspec forces the update.
+        if token.startswith("+") or ":+" in token:
+            return True
+        i += 1
+    return False
 
 
 def _writes_outside_workspace(segment: str, workspace: Path) -> bool:

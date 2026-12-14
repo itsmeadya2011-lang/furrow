@@ -672,12 +672,21 @@ def test_is_command_denied_rm_token_aware(tmp_path):
         "rm -Rf /",
         "rm -rf -- /",
         "sudo rm -rf /",
+        # Abbreviated long options (GNU getopt_long unambiguous prefixes)
+        "rm --rec --force /",
+        "rm --recursive --for /",
+        "rm --r --f /",
+        "sudo rm --rec --force /",
     ]
     allowed_commands = [
         "rm -rf build",
         f"rm -rf {tmp_path}/build",
         # no targets at all: nothing to recursively force-delete
         "rm -rf --",
+        # Abbreviated long options without force, or inside workspace
+        "rm --rec build",
+        "rm --recursive build",
+        "rm --verbose build",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
@@ -691,9 +700,15 @@ def test_is_command_denied_chmod_token_aware(tmp_path):
         "chmod 777 -R /",
         "chmod -R 777 /*",
         "sudo chmod -R 777 /",
+        # Abbreviated long options (GNU getopt_long unambiguous prefixes)
+        "chmod --rec 777 /",
+        "chmod --recurs 777 /*",
     ]
     allowed_commands = [
         "chmod -R 777 ./sub",
+        # Abbreviated long options inside workspace, and --reference (must not match --recursive)
+        "chmod --rec 777 ./sub",
+        "chmod --reference=ref.txt ./sub",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
@@ -751,6 +766,11 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "command tee /etc/passwd",
         "sudo -n tee /etc/passwd",
         "git -C repo push --force",
+        # Clustered short force flags (e.g. -vf, -fv, -uf)
+        "git push -vf origin main",
+        "git push -fv origin main",
+        "git push -uf origin main",
+        "git -C repo push -vf",
     ]
     allowed_commands = [
         "echo hi | sudo tee out.txt",
@@ -758,6 +778,10 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "grep -f push-notes git-log",
         "git status",
         "git push origin main",
+        # -vn (verbose, dry-run) no force; -o flag with value
+        "git push -vn origin main",
+        "git push -oforce origin main",
+        "git push -o force origin main",
     ]
 
     for cmd in denied_commands:
