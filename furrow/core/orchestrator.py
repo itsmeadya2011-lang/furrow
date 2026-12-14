@@ -254,6 +254,30 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            elif test_result.passed and not skipped:
+                # A pass clears any stale failure feedback/goal from an
+                # earlier cycle and instead tells the planner what the
+                # previous cycle completed, so it can plan remaining work
+                # (or return an empty plan) rather than chase old failures.
+                self.goal = self.original_goal
+                completed_tasks = [t for t in plan.tasks if t.status == "completed"]
+                if completed_tasks:
+                    lines = [
+                        "The previous cycle completed these tasks and all tests "
+                        f"passed ({self._one_line(test_result.summary)}):"
+                    ]
+                    for t in completed_tasks:
+                        line = f"- {t.id}: {self._clip(t.description, 60)}"
+                        files_changed = list(getattr(t, "files_changed", None) or [])
+                        if files_changed:
+                            line += f" (files: {', '.join(files_changed)})"
+                        lines.append(line)
+                    self._feedback = "\n".join(lines)
+                else:
+                    self._feedback = (
+                        "The previous cycle's tests passed "
+                        f"({self._one_line(test_result.summary)})."
+                    )
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
@@ -305,7 +329,26 @@ class Orchestrator:
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
+            repeated_completed = (
+                bool(plan.tasks)
+                and test_result.passed
+                and not skipped
+                and all(t.id in self._skip_ids for t in plan.tasks)
+            )
+            if repeated_completed:
+                self._stopped_reason = "goal complete"
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.LOG,
+                        message=(
+                            "all planned tasks were already completed and tests "
+                            "passed - goal complete"
+                        ),
+                    )
+                )
             if guard_tripped:
+                break
+            if repeated_completed:
                 break
 
         if not self._stopped_reason:

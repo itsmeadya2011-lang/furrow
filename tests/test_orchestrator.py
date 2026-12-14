@@ -1319,3 +1319,260 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_passing_run_with_repeated_completed_plan_terminates_goal_complete(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary=f"did {self.task.id}", success=True, files_changed=[]
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.passed is True
+    assert result.stopped_reason == "goal complete"
+    assert calls == ["t1"]
+    assert orch.planner.calls == 2
+    assert result.cycles == 2
+
+
+@pytest.mark.asyncio
+async def test_pass_after_failure_clears_stale_feedback_for_planner(tmp_path, monkeypatch):
+    class SeqPlanner:
+        def __init__(self, plans):
+            self._plans = [list(p) for p in plans]
+            self.calls = 0
+            self.seen = []
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            self.seen.append((goal, context))
+            tasks = self._plans.pop(0) if self._plans else []
+            return Plan(
+                tasks=[
+                    TaskModel(
+                        id=t.id,
+                        description=t.description,
+                        files=list(t.files),
+                        dependencies=list(t.dependencies),
+                    )
+                    for t in tasks
+                ],
+                rationale="r",
+            )
+
+    class SeqTester:
+        def __init__(self, results):
+            self._results = list(results)
+            self.calls = 0
+
+        async def run(self, goal, tasks):
+            self.calls += 1
+            return self._results.pop(0)
+
+    class CW(FakeWorker):
+        async def run(self):
+            files = ["b.py"] if self.task.id == "t2" else []
+            return WorkerResult(
+                summary=f"did {self.task.id}", success=True, files_changed=files
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = SeqPlanner(
+        [
+            [TaskModel(id="t1", description="do t1")],
+            [TaskModel(id="t2", description="do t2")],
+            [],
+        ]
+    )
+    orch.tester = SeqTester(
+        [
+            TestResult(passed=False, summary="failed summary", failures=["OLD_FAILURE"]),
+            TestResult(passed=True, summary="all good", failures=[]),
+        ]
+    )
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.passed is True
+    assert orch.planner.calls == 3
+    # Sanity: the planner call after the failure did see the failure.
+    assert "OLD_FAILURE" in orch.planner.seen[1][0]
+    assert "OLD_FAILURE" in orch.planner.seen[1][1]
+    # The planner call after the pass must not see the stale failure, but
+    # must get completion context mentioning the task that just passed.
+    goal_after_pass, context_after_pass = orch.planner.seen[2]
+    assert "OLD_FAILURE" not in goal_after_pass
+    assert "OLD_FAILURE" not in context_after_pass
+    assert "all tests passed" in context_after_pass
+    assert "all good" in context_after_pass
+    assert "t2" in context_after_pass
+    assert "do t2" in context_after_pass
+    assert "(files: b.py)" in context_after_pass
+    assert orch.goal == orch.original_goal == "ORIG"
+
+
+@pytest.mark.asyncio
+async def test_passing_new_tasks_do_not_stop_loop_until_empty_plan(tmp_path, monkeypatch):
+    calls = []
+
+    class SeqPlanner:
+        def __init__(self, plans):
+            self._plans = [list(p) for p in plans]
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            tasks = self._plans.pop(0) if self._plans else []
+            return Plan(
+                tasks=[
+                    TaskModel(
+                        id=t.id,
+                        description=t.description,
+                        files=list(t.files),
+                        dependencies=list(t.dependencies),
+                    )
+                    for t in tasks
+                ],
+                rationale="r",
+            )
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(
+                summary=f"did {self.task.id}", success=True, files_changed=[]
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SeqPlanner(
+        [
+            [TaskModel(id="t1", description="do t1")],
+            [TaskModel(id="t2", description="do t2")],
+            [],
+        ]
+    )
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.passed is True
+    assert result.stopped_reason == "goal complete"
+    assert calls == ["t1", "t2"]
+    assert orch.planner.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_skipped_tests_do_not_terminate_as_goal_complete_on_repeated_plan(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.stopped_reason == "no test runner detected"
+    assert result.stopped_reason != "goal complete"
+    assert result.cycles == 3
+    assert orch.planner.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_pass_context_lists_only_completed_tasks(tmp_path, monkeypatch):
+    class SeqPlanner:
+        def __init__(self, plans):
+            self._plans = [list(p) for p in plans]
+            self.calls = 0
+            self.seen = []
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            self.seen.append((goal, context))
+            tasks = self._plans.pop(0) if self._plans else []
+            return Plan(
+                tasks=[
+                    TaskModel(
+                        id=t.id,
+                        description=t.description,
+                        files=list(t.files),
+                        dependencies=list(t.dependencies),
+                    )
+                    for t in tasks
+                ],
+                rationale="r",
+            )
+
+    class SeqTester:
+        def __init__(self, results):
+            self._results = list(results)
+            self.calls = 0
+
+        async def run(self, goal, tasks):
+            self.calls += 1
+            return self._results.pop(0)
+
+    class CW(FakeWorker):
+        async def run(self):
+            if self.task.id.startswith("bad"):
+                return WorkerResult(
+                    summary="fail", success=False, files_changed=[], error="boom"
+                )
+            return WorkerResult(
+                summary=f"did {self.task.id}", success=True, files_changed=[]
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = SeqPlanner(
+        [
+            [
+                TaskModel(id="bad1", description="do bad1"),
+                TaskModel(id="good1", description="do good1"),
+            ],
+            [TaskModel(id="bad2", description="do bad2")],
+            [],
+        ]
+    )
+    orch.tester = SeqTester(
+        [
+            TestResult(passed=True, summary="pass-one", failures=[]),
+            TestResult(passed=True, summary="pass-two", failures=[]),
+        ]
+    )
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.passed is True
+    assert orch.planner.calls == 3
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert by_id["bad1"] == "failed"
+    assert by_id["good1"] == "completed"
+    assert by_id["bad2"] == "failed"
+    # After a mixed pass cycle, only the completed task is listed.
+    context_after_mixed = orch.planner.seen[1][1]
+    assert "good1" in context_after_mixed
+    assert "do good1" in context_after_mixed
+    assert "bad1" not in context_after_mixed
+    assert "do bad1" not in context_after_mixed
+    # After a pass with no completed plan tasks, feedback is a short passed
+    # note with no task list and no claim that tasks completed.
+    context_after_no_completed = orch.planner.seen[2][1]
+    assert context_after_no_completed == "The previous cycle's tests passed (pass-two)."
+    assert "bad2" not in context_after_no_completed
+    assert orch.goal == orch.original_goal == "ORIG"

@@ -20,6 +20,11 @@ Return JSON only (no markdown, no explanation) with this shape:
   "rationale": "Brief explanation of the plan"
 }
 
+An empty task list (`{"tasks": [], "rationale": ...}`) means the goal is
+already complete. When the context shows the listed tasks already completed
+with passing tests and no remaining work, return an empty task list instead
+of repeating completed tasks.
+
 If the goal is too large for one cycle, say so in rationale and break it
 into the most critical first slice."""
 
