@@ -1319,3 +1319,22 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_empty_plan_is_planner_failure_not_goal_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert result.stopped_reason.startswith("planner failed")
+    assert "empty plan" in result.stopped_reason
+    assert result.stopped_reason != "goal complete"
+    assert result.cycles == 0
+    assert result.tests_run == 0
+    events = drain(q)
+    assert any(e.type == EventType.ERROR and "empty plan" in e.message for e in events)

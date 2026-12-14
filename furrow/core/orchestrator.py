@@ -194,10 +194,11 @@ class Orchestrator:
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
             if not plan.tasks:
-                self.event_bus.emit(
-                    Event(type=EventType.LOG, message="no tasks planned - goal complete")
-                )
-                self._stopped_reason = "goal complete"
+                msg = "planner returned an empty plan"
+                self.event_bus.emit(Event(type=EventType.ERROR, message=msg))
+                self._stopped_reason = f"planner failed: {msg}"
+                self.cycles -= 1
+                self._accumulate_usage()
                 break
             self._merge_plan(plan)
             try:
