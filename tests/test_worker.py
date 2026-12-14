@@ -20,7 +20,10 @@ class FakeLLMClient:
     async def chat(self, messages, tools=None, system="", model=None):
         self.calls.append({"messages": messages, "tools": tools, "system": system, "model": model})
         item = self.responses.pop(0)
-        if isinstance(item, Exception):
+        # BaseException (not just Exception) so that a queued
+        # ``asyncio.CancelledError`` is raised rather than returned as a
+        # response: on Python 3.13 it inherits directly from BaseException.
+        if isinstance(item, BaseException):
             raise item
         return item
 
@@ -339,6 +342,24 @@ async def test_client_exception(tmp_path):
     result = await agent.run()
     assert result.success is False
     assert "boom" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_run_propagates_cancellation(tmp_path):
+    """Cancellation must propagate out of ``run()``, not become a failure result.
+
+    The orchestrator relies on ``asyncio.CancelledError`` escaping the worker;
+    the broad ``except Exception`` in ``run()`` must not convert it into a
+    failure ``WorkerResult``.
+    """
+    client = FakeLLMClient([asyncio.CancelledError()])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="err")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run()
 
 
 @pytest.mark.asyncio
@@ -844,6 +865,88 @@ def test_is_command_denied_interpreter_inline_code(tmp_path):
         "node script.js",
         "php script.php",
         "lua script.lua",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_stdin_interpreter_and_shell(tmp_path):
+    """Interpreters and shells reading their program from stdin are denied.
+
+    ``python3 - <<< 'code'``, a bare ``python3`` at the end of a pipeline and
+    ``echo 'code' | bash`` run code that is not a separate shell segment and
+    is not a script file on disk, so they are denied like the inline-code
+    flags; the alternative is ``write_file`` plus running the written script.
+    Running a script file or a module, and version/help invocations (which
+    print information and exit), stay allowed. Note ``php -c`` takes an ini
+    file (php's inline-code flag is ``-r``, covered above), so it stays
+    allowed when a script file follows it.
+    """
+    denied_commands = [
+        "python3 - <<< 'print(1)'",
+        "echo 'print(1)' | python3 -",
+        "python3 <<< 'print(1)'",
+        "echo 'print(1)' | python3",
+        "python3",
+        "python3 -u",
+        "python3 -u -",
+        "python3 -X utf8 -",
+        "perl - <<< 'print 1'",
+        "ruby - <<< 'puts 1'",
+        "node - <<< 'console.log(1)'",
+        "php - <<< '<?php echo 1;'",
+        "lua - <<< 'print(1)'",
+        "php -d display_errors=1 -",
+        "node --input-type module -",
+        "echo 'echo hacked' | bash",
+        "bash",
+        "bash -s",
+        "bash -s <<< 'echo hi'",
+        "sh <<< 'echo hi'",
+        "bash < script.sh",
+        "sudo python3 -",
+        "timeout 5 python3 -",
+        "nice ruby -",
+        "bash -c 'python3 - <<< \"print(1)\"'",
+        "bash -c 'python3 -'",
+    ]
+    allowed_commands = [
+        "python3 script.py",
+        "python3 -u script.py",
+        "python3 -m pytest",
+        "python3 -m pytest -q",
+        "python3 -X utf8 script.py",
+        "python3 -W ignore script.py",
+        "perl script.pl",
+        "ruby script.rb",
+        "ruby -I lib script.rb",
+        "node script.js",
+        "node --require ./setup.js script.js",
+        "php script.php",
+        "php -f script.php",
+        "php -d display_errors=1 script.php",
+        "php -c php.ini script.php",
+        "lua script.lua",
+        "bash script.sh",
+        "bash -c 'echo hi'",
+        "python3 --version",
+        "python3 -V",
+        "python3 --help",
+        "python3 -h",
+        "node --version",
+        "node -v",
+        "node --help",
+        "perl -v",
+        "perl -hv",
+        "php -v",
+        "php --version",
+        "ruby -v",
+        "ruby --version",
+        "lua -v",
+        "bash --version",
+        "bash --help",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"

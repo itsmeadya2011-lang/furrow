@@ -197,6 +197,7 @@ class Orchestrator:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
+                self._accumulate_usage()
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
@@ -254,6 +255,10 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            else:
+                self.goal = self.original_goal
+                self._feedback = ""
+
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,

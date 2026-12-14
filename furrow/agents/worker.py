@@ -535,6 +535,211 @@ def _has_inline_code_flag(name: str, args: list[str]) -> bool:
     return False
 
 
+# Redirection operators, optionally preceded by a file-descriptor number.
+# ``_redirect_token_width`` distinguishes a separate operator plus its target
+# token from an attached target; process substitutions are not redirections.
+_REDIRECT_OPERATOR = r"(?:<<<|<<-|<<|>>|>\||&>>|&>|>&|<&|<>|>|<)"
+_REDIRECT_SEPARATE_RE = re.compile(rf"^\d*{_REDIRECT_OPERATOR}$")
+_REDIRECT_ATTACHED_RE = re.compile(rf"^\d*{_REDIRECT_OPERATOR}(.+)$")
+
+
+def _redirect_token_width(token: str) -> int:
+    """Return how many tokens a redirection occupies, or 0 if it is not one.
+
+    A separate operator (``>``, ``<<<``, ``2>``, ...) occupies its own token
+    plus the target token (width 2); an attached one (``>out``, ``2>&1``,
+    ``<<<code``) occupies one token. Process substitutions (``<(...)`` /
+    ``>(...)``) are not redirections and report 0.
+    """
+    if token.startswith(("<(", ">(")):
+        return 0
+    if _REDIRECT_SEPARATE_RE.match(token):
+        return 2
+    attached = _REDIRECT_ATTACHED_RE.match(token)
+    if attached is not None and not attached.group(1).startswith("("):
+        return 1
+    return 0
+
+
+def _reads_program_from_stdin(name: str, args: list[str]) -> bool:
+    """Report whether an interpreter or shell invocation reads its program from stdin.
+
+    For the interpreter kinds recognised by ``_interpreter_kind`` the program
+    comes from stdin when the script operand is a standalone ``-`` or when
+    there is no script/module operand at all (a bare interpreter, possibly
+    with value-taking options such as ``python3 -u`` or ``python3 -X utf8``).
+    For shell programs it comes from stdin when there is no ``-c`` script and
+    no script-file operand (a bare shell, or one forced to stdin by ``-s``);
+    a ``-c`` script is inspected recursively by the caller, so it is not
+    denied here, and ``bash script.sh`` stays allowed.
+
+    Version/help invocations print information and exit instead of reading
+    stdin, so they rescue the no-operand case: ``--version``/``--help`` for
+    every recognised program, plus the short spellings that actually mean
+    version/help for that program (``python`` ``-V``; ``node``/``perl``/
+    ``php``/``ruby``/``lua`` ``-v``; every interpreter's ``-h``). The short
+    letters are deliberately per-program: ``python -v`` is verbose and
+    ``bash``/``sh`` ``-v``/``-h`` are verbose/hash flags, so a bare invocation
+    using them still reads stdin and is denied. An explicit ``-`` operand is
+    denied even if an earlier flag looked like version/help. The scan mirrors
+    ``_has_inline_code_flag``: it stops at the first operand, consumes the
+    values of options that take one (separate or attached, so
+    ``python3 -m pytest``, ``python3 -X utf8 -`` and ``php -c php.ini x.php``
+    are classified by the token after the value), and skips redirections, so
+    ``python3 <<< 'code'`` and ``bash < script.sh`` count as bare while
+    ``python3 script.py`` does not.
+    """
+    kind = _interpreter_kind(name)
+    if kind is None and name not in _SHELL_PROGRAMS:
+        return False
+    long_value_opts: set[str]
+    if kind is None:
+        # A shell program: only long version/help spellings rescue it (see
+        # the docstring); ``-o``/``-O`` take an option name as their value.
+        info_letters = ""
+        value_letters = "oO"
+        inline_letters = ""
+        long_value_opts = set()
+    else:
+        info_letters = {
+            "python": "Vh",
+            "perl": "Vvh",
+            "ruby": "vh",
+            "node": "vh",
+            "php": "vh",
+            "lua": "vh",
+        }[kind]
+        # Short options that take a value (separate token, or the rest of the
+        # cluster). ``python -m`` and ``php -f`` are included because their
+        # value is the module/script operand itself, handled specially below.
+        value_letters = {
+            "python": "mWX",
+            "perl": "IMm",
+            "ruby": "Ir",
+            "lua": "l",
+            "node": "r",
+            "php": "cdf",
+        }[kind]
+        # Inline-code flags: their code operand is not read from stdin (the
+        # invocation is already denied by ``_has_inline_code_flag``).
+        inline_letters = {
+            "python": "c",
+            "perl": "eE",
+            "ruby": "e",
+            "lua": "e",
+            "node": "ep",
+            "php": "r",
+        }[kind]
+        long_value_opts = {
+            "python": {"--check-hash-based-pycs"},
+            "perl": set(),
+            "ruby": {"--require", "--load-path", "--encoding"},
+            "lua": set(),
+            "node": {
+                "--require",
+                "--import",
+                "--input-type",
+                "--loader",
+                "--experimental-loader",
+                "--conditions",
+            },
+            "php": {"--define", "--ini"},
+        }[kind]
+
+    saw_info = False
+    saw_stdin_option = False  # a shell ``-s`` flag: stdin is the program source
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        # A redirection is parsed by the outer shell wherever it appears
+        # before the script operand; it and its target are not operands.
+        redirect_width = _redirect_token_width(token)
+        if redirect_width:
+            i += redirect_width
+            continue
+        if options_done:
+            # The first token after ``--`` is the script operand, even ``-``.
+            return token == "-" or saw_stdin_option
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token == "-":
+            return True
+        if token.startswith("--"):
+            key = token.split("=", 1)[0]
+            if key in {"--version", "--help"}:
+                saw_info = True
+                i += 1
+                continue
+            if "=" not in token and key in long_value_opts:
+                i += 2
+                continue
+            i += 1
+            continue
+        if kind is None and token.startswith("+") and len(token) > 1 and token[1].isalpha():
+            # A shell option-disable cluster (``+x``, ``+o <name>``): only the
+            # value consumption of ``o``/``O`` matters here.
+            consumed_next = False
+            for pos, ch in enumerate(token[1:]):
+                if ch in value_letters:
+                    consumed_next = pos == len(token) - 2
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        if token.startswith("-") and token != "-":
+            if kind is None and token == "-login":
+                # The single-dash long spelling of a login shell; the next
+                # token (if any) is still the script operand.
+                i += 1
+                continue
+            letters = token[1:]
+            consumed_next = False
+            has_operand = False
+            for pos, ch in enumerate(letters):
+                if ch in info_letters:
+                    saw_info = True
+                    continue
+                if kind is None and ch == "c":
+                    # ``shell -c <script>``: the script is checked
+                    # recursively by the caller, not read from stdin here.
+                    return False
+                if kind is None and ch == "s":
+                    saw_stdin_option = True
+                    continue
+                if ch in inline_letters:
+                    return False
+                if ch in value_letters:
+                    if (kind == "python" and ch == "m") or (kind == "php" and ch == "f"):
+                        # ``python -m <module>`` / ``php -f <file>``: the
+                        # value (attached rest of the cluster, or the next
+                        # token) is the module/script operand itself.
+                        if pos < len(letters) - 1:
+                            operand_value = letters[pos + 1 :]
+                        elif i + 1 < len(args):
+                            operand_value = args[i + 1]
+                        else:
+                            operand_value = None
+                        if operand_value == "-":
+                            return True
+                        has_operand = operand_value is not None
+                    if pos == len(letters) - 1:
+                        consumed_next = True
+                    break
+            i += 2 if consumed_next else 1
+            if has_operand:
+                return False
+            continue
+        # The first non-option token is the script operand. Behind a shell
+        # ``-s`` it is only a positional parameter ($0), not a script file:
+        # the commands still come from stdin.
+        return saw_stdin_option
+    # No operand at all: a bare interpreter/shell reads its program from
+    # stdin, unless a version/help flag was seen or a shell ``-s`` forces it.
+    return saw_stdin_option or not saw_info
+
+
 def _extract_command_substitutions(command: str) -> list[str]:
     """Return the text of every ``$(...)``, `` `...` `` and ``<(...)/>(...)`` substitution.
 
@@ -857,6 +1062,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
             return True
         if _has_inline_code_flag(name, args):
             return True
+        if _reads_program_from_stdin(name, args):
+            return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):
@@ -934,6 +1141,8 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 

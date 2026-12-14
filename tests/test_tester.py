@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -634,3 +636,87 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_run_cancellation_from_llm_propagates(tmp_path, monkeypatch):
+    """Cancellation during LLM classification propagates out of run().
+
+    It must not be swallowed into the local fallback (``llm_result=None``)
+    and turned into an ordinary TestResult.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=asyncio.CancelledError())
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
+
+
+def test_run_cancellation_during_spawn_propagates(tmp_path, monkeypatch):
+    """Cancellation during subprocess spawn propagates out of run().
+
+    It must not be reported as a spawn (infrastructure) failure.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
+
+
+def test_run_cancellation_during_wait_propagates(tmp_path, monkeypatch):
+    """Cancellation while waiting for the test command propagates out of run().
+
+    It must not be converted into a "Tester error" TestResult by the outer
+    handler in ``run()``.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            raise asyncio.CancelledError()
+
+        async def wait(self):
+            return self.returncode
+
+        def kill(self):
+            return None
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))

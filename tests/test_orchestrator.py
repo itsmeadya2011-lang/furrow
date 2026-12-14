@@ -7,7 +7,7 @@ import pytest
 from furrow.agents.planner import Plan
 from furrow.agents.tester import TestResult
 from furrow.agents.worker import WorkerResult
-from furrow.config import RunResult, Settings, TaskModel
+from furrow.config import RunResult, Settings, TaskModel, Usage
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
@@ -23,7 +23,8 @@ class FakeWorker:
 
 
 class FakePlanner:
-    def __init__(self, tasks=None, raise_valueerror=False, raise_runtimeerror=False):
+    def __init__(self, tasks=None, raise_valueerror=False, raise_runtimeerror=False,
+                 client=None):
         self.tasks = (
             [TaskModel(id="t1", description="do t1")]
             if tasks is None
@@ -32,9 +33,21 @@ class FakePlanner:
         self.raise_valueerror = raise_valueerror
         self.raise_runtimeerror = raise_runtimeerror
         self.calls = 0
+        self.client = client
+        # (goal, context) received on every plan() call, in order.
+        self.invocations = []
 
     async def plan(self, goal, context=""):
         self.calls += 1
+        self.invocations.append((goal, context))
+        if self.client is not None:
+            u = self.client.total_usage
+            self.client.total_usage = Usage(
+                input_tokens=int(u.input_tokens) + 10,
+                output_tokens=int(u.output_tokens) + 5,
+                calls=int(u.calls) + 1,
+                cost_usd=float(u.cost_usd) + 0.01,
+            )
         if self.raise_valueerror:
             raise ValueError("boom")
         if self.raise_runtimeerror:
@@ -1319,3 +1332,80 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+class SequenceTester:
+    """Returns a canned sequence of TestResults, one run() call at a time."""
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = 0
+
+    async def run(self, goal, tasks):
+        passed, summary, failures, skipped = self.results[self.calls]
+        self.calls += 1
+        return TestResult(passed=passed, summary=summary, failures=failures,
+                          skipped=skipped)
+
+
+@pytest.mark.asyncio
+async def test_stale_feedback_cleared_after_passing_cycle(tmp_path, monkeypatch):
+    """A passing cycle resets goal/_feedback; a later planner call sees neither."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = SequenceTester([
+        (False, "s", ["fail"], False),  # cycle 1: fails -> stale feedback set
+        (True, "ok", [], False),        # cycle 2: passes -> feedback cleared
+        (True, "ok", [], False),        # cycle 3: passes -> still clear
+    ])
+    result = await orch.run()
+    assert result.cycles == 3
+    assert result.stopped_reason == "max_cycles reached"
+    assert len(orch.planner.invocations) == 3
+    # Cycle 1 plans against the pristine goal, no feedback yet.
+    assert orch.planner.invocations[0] == ("g", "")
+    # Cycle 2's planner received the stale failure feedback.
+    assert "left failing tests" in orch.planner.invocations[1][0]
+    # After the passing cycle the feedback and goal are reset, so cycle 3's
+    # planner sees neither the feedback nor "left failing tests".
+    assert orch.planner.invocations[2] == ("g", "")
+    assert "left failing tests" not in orch.planner.invocations[2][0]
+    assert orch._feedback == ""
+    assert orch.goal == orch.original_goal == "g"
+
+
+@pytest.mark.asyncio
+async def test_usage_accumulated_on_goal_complete_exit(tmp_path, monkeypatch):
+    """The empty-plan 'goal complete' exit still accumulates the last planner call's usage."""
+
+    class UsageClient:
+        def __init__(self):
+            self.total_usage = Usage(input_tokens=0, output_tokens=0, calls=0, cost_usd=0.0)
+
+    class EmptyOnSecondCall(FakePlanner):
+        """Returns a normal plan once, then an empty plan (goal complete)."""
+
+        async def plan(self, goal, context=""):
+            plan = await super().plan(goal, context)
+            return plan if self.calls == 1 else Plan(tasks=[], rationale="goal complete")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    client = UsageClient()
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = EmptyOnSecondCall(client=client)
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "goal complete"
+    assert result.cycles == 2
+    assert orch.planner.calls == 2
+    # Both planner invocations are billed: cycle 1's plan and cycle 2's empty plan.
+    assert result.usage.calls == 2
+    assert result.usage.input_tokens == 20
+    assert result.usage.output_tokens == 10
+    assert result.usage.cost_usd == 0.02
+    assert result.usage == orch._usage
