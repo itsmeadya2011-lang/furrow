@@ -14,6 +14,7 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import CorrelationContext
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -655,64 +656,86 @@ class WorkerAgent:
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
     async def _run(self) -> WorkerResult:
-        max_iters = self.settings.max_worker_iterations
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "user",
-                "content": self._initial_text(),
-            }
-        ]
-        iterations = 0
-        for i in range(max_iters):
-            iterations = i + 1
-            response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
-            )
-            if not response.tool_calls:
-                summary = response.text.strip() if response.text.strip() else "Task completed."
-                if response.stop_reason in TRUNCATED_STOP_REASONS:
+        # Use correlation context for structured logging with task_id
+        with CorrelationContext(task_id=self.task.id):
+            max_iters = self.settings.max_worker_iterations
+            messages: list[dict[str, Any]] = [
+                {
+                    "role": "user",
+                    "content": self._initial_text(),
+                }
+            ]
+            iterations = 0
+            
+            # Check if task-level timeout is configured
+            task_timeout = float(getattr(self.settings, "task_timeout", 0.0) or 0.0)
+            
+            async def _run_with_iterations() -> WorkerResult:
+                nonlocal iterations
+                for i in range(max_iters):
+                    iterations = i + 1
+                    response: LLMResponse = await self.client.chat(
+                        messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
+                    )
+                    if not response.tool_calls:
+                        summary = response.text.strip() if response.text.strip() else "Task completed."
+                        if response.stop_reason in TRUNCATED_STOP_REASONS:
+                            return WorkerResult(
+                                summary=summary,
+                                success=False,
+                                files_changed=sorted(self.files_changed),
+                                iterations=iterations,
+                                error=f"worker response truncated (stop_reason={response.stop_reason})",
+                            )
+                        return WorkerResult(
+                            summary=summary,
+                            success=True,
+                            files_changed=sorted(self.files_changed),
+                            iterations=iterations,
+                        )
+                    # append assistant turn
+                    blocks: list[dict[str, Any]] = []
+                    if response.text:
+                        blocks.append({"type": "text", "text": response.text})
+                    for tc in response.tool_calls:
+                        blocks.append(
+                            {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
+                        )
+                    messages.append({"role": "assistant", "content": blocks})
+
+                    # execute tools
+                    result_blocks: list[dict[str, Any]] = []
+                    for tc in response.tool_calls:
+                        result = await self._execute_tool(tc)
+                        result_blocks.append(
+                            {"type": "tool_result", "tool_use_id": tc.id, "content": result}
+                        )
+                    messages.append({"role": "user", "content": result_blocks})
+
+                # budget exhausted: the worker was truncated, so this is NOT a success.
+                # Reporting success here would make the orchestrator mark the task as
+                # completed instead of retrying it.
+                return WorkerResult(
+                    summary="worker iteration budget exhausted",
+                    success=False,
+                    files_changed=sorted(self.files_changed),
+                    iterations=max_iters,
+                    error="worker iteration budget exhausted",
+                )
+            
+            if task_timeout > 0:
+                try:
+                    return await asyncio.wait_for(_run_with_iterations(), timeout=task_timeout)
+                except asyncio.TimeoutError:
                     return WorkerResult(
-                        summary=summary,
+                        summary=f"task timed out after {task_timeout}s",
                         success=False,
                         files_changed=sorted(self.files_changed),
                         iterations=iterations,
-                        error=f"worker response truncated (stop_reason={response.stop_reason})",
+                        error=f"task timeout ({task_timeout}s) exceeded",
                     )
-                return WorkerResult(
-                    summary=summary,
-                    success=True,
-                    files_changed=sorted(self.files_changed),
-                    iterations=iterations,
-                )
-            # append assistant turn
-            blocks: list[dict[str, Any]] = []
-            if response.text:
-                blocks.append({"type": "text", "text": response.text})
-            for tc in response.tool_calls:
-                blocks.append(
-                    {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
-                )
-            messages.append({"role": "assistant", "content": blocks})
-
-            # execute tools
-            result_blocks: list[dict[str, Any]] = []
-            for tc in response.tool_calls:
-                result = await self._execute_tool(tc)
-                result_blocks.append(
-                    {"type": "tool_result", "tool_use_id": tc.id, "content": result}
-                )
-            messages.append({"role": "user", "content": result_blocks})
-
-        # budget exhausted: the worker was truncated, so this is NOT a success.
-        # Reporting success here would make the orchestrator mark the task as
-        # completed instead of retrying it.
-        return WorkerResult(
-            summary="worker iteration budget exhausted",
-            success=False,
-            files_changed=sorted(self.files_changed),
-            iterations=max_iters,
-            error="worker iteration budget exhausted",
-        )
+            else:
+                return await _run_with_iterations()
 
     def _initial_text(self) -> str:
         parts = []

@@ -105,8 +105,8 @@ def parse_test_output(output: str) -> list[dict]:
             )
             seen_locations.add(location_key)
 
-    # Pattern for file:line:col
-    file_line_col_pattern = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
+    # Pattern for file:line:col (Python, JS, etc.)
+    file_line_col_pattern = re.compile(r"([^\s:]+\.(?:py|js|ts|jsx|tsx|java|go|rs)):(\d+):(\d+)")
     for match in file_line_col_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -123,7 +123,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line (without col)
-    file_line_pattern = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
+    file_line_pattern = re.compile(r"([^\s:]+\.(?:py|js|ts|jsx|tsx|java|go|rs)):(\d+)(?!\d*:)")
     for match in file_line_pattern.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
@@ -137,6 +137,113 @@ def parse_test_output(output: str) -> list[dict]:
                     "line": line_num,
                     "test": None,
                     "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Jest/Vitest failure patterns
+    jest_fail_pattern = re.compile(
+        r"^\s*✕\s+(.+?)\s+\d+ms\s*$", re.MULTILINE
+    )
+    for match in jest_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        location_key = f"jest::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Jest/Vitest - FAIL pattern with file info
+    jest_fail_file_pattern = re.compile(
+        r"FAIL\s+([^\s]+\.(?:test|spec)\.(?:js|ts|jsx|tsx))", re.MULTILINE
+    )
+    for match in jest_fail_file_pattern.finditer(output):
+        file_path = match.group(1)
+        location_key = f"jest_file::{file_path}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": file_path,
+                    "line": None,
+                    "test": None,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Cargo test failure patterns
+    cargo_fail_pattern = re.compile(
+        r"^test\s+([^\s]+)\s+\.\.\.\s+FAILED\s*$", re.MULTILINE
+    )
+    for match in cargo_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        location_key = f"cargo::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Go test failure patterns
+    go_fail_pattern = re.compile(
+        r"^--- FAIL:\s+([^\s]+)\s+\([\d.]+s\)\s*$", re.MULTILINE
+    )
+    for match in go_fail_pattern.finditer(output):
+        test_name = match.group(1).strip()
+        location_key = f"go::{test_name}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": test_name,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Go test file:line pattern
+    go_file_line_pattern = re.compile(r"([^\s:]+\.go):(\d+):")
+    for match in go_file_line_pattern.finditer(output):
+        file_path = match.group(1)
+        line_num = int(match.group(2))
+        location_key = f"{file_path}:{line_num}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": file_path,
+                    "line": line_num,
+                    "test": None,
+                    "error": "",
+                }
+            )
+            seen_locations.add(location_key)
+
+    # Generic assertion failure patterns (JUnit, TestNG, etc.)
+    assertion_pattern = re.compile(
+        r"(?:AssertionError|AssertionFailedError|ComparisonFailure):\s*(.+)$", re.MULTILINE
+    )
+    for match in assertion_pattern.finditer(output):
+        exc_msg = match.group(1).strip()
+        location_key = f"assertion::{exc_msg[:50]}"
+        if location_key not in seen_locations:
+            failures.append(
+                {
+                    "file": None,
+                    "line": None,
+                    "test": None,
+                    "error": f"AssertionError: {exc_msg}",
                 }
             )
             seen_locations.add(location_key)

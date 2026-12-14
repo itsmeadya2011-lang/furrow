@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
@@ -174,6 +174,7 @@ class Settings(BaseSettings):
     request_timeout: float = Field(default=120.0, gt=0)
     command_timeout: float = Field(default=300.0, gt=0)
     test_timeout: float = Field(default=600.0, gt=0)
+    task_timeout: float = Field(default=0.0, ge=0)  # 0 = no timeout
     max_tokens: int = Field(default=4096, ge=1)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
@@ -186,6 +187,54 @@ class Settings(BaseSettings):
             return None
         return v
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            return "INFO"
+        valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        level = v.strip().upper()
+        if level in valid_levels:
+            return level
+        return "INFO"
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _validate_provider(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            return "anthropic"
+        valid_providers = {"anthropic", "openai", "ollama"}
+        provider = v.strip().lower()
+        if provider in valid_providers:
+            return provider
+        return "anthropic"
+
+    @field_validator("ollama_base_url", mode="before")
+    @classmethod
+    def _validate_ollama_url(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v.strip():
+            return "http://localhost:11434"
+        url = v.strip()
+        # Ensure URL has a scheme
+        if not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        # Remove trailing slash
+        return url.rstrip("/")
+
+    @model_validator(mode="after")
+    def _validate_provider_keys(self) -> "Settings":
+        """Validate that required API keys are present for the selected provider."""
+        if self.provider == Provider.ANTHROPIC and not self.anthropic_api_key:
+            import os
+            if not os.getenv("ANTHROPIC_API_KEY"):
+                # Don't raise here - let the LLM client handle it with a clear error
+                pass
+        elif self.provider == Provider.OPENAI and not self.openai_api_key:
+            import os
+            if not os.getenv("OPENAI_API_KEY"):
+                pass
+        return self
+
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
         base = Path(workspace) if workspace is not None else Path(self.workspace)
@@ -194,6 +243,42 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def validate_for_run(self) -> list[str]:
+        """Validate settings for a run and return list of warnings (not errors)."""
+        warnings = []
+        if self.provider == Provider.ANTHROPIC and not self.anthropic_api_key:
+            import os
+            if not os.getenv("ANTHROPIC_API_KEY"):
+                warnings.append("ANTHROPIC_API_KEY not set (required for Anthropic provider)")
+        elif self.provider == Provider.OPENAI and not self.openai_api_key:
+            import os
+            if not os.getenv("OPENAI_API_KEY"):
+                warnings.append("OPENAI_API_KEY not set (required for OpenAI provider)")
+        elif self.provider == Provider.OLLAMA:
+            # Check if Ollama URL is reachable format
+            if not self.ollama_base_url.startswith(("http://", "https://")):
+                warnings.append(f"OLLAMA_BASE_URL should start with http:// or https://: {self.ollama_base_url}")
+        
+        if self.max_cycles > 0 and self.max_cycles < 1:
+            warnings.append("max_cycles should be >= 1 when set (0 = unlimited)")
+        
+        if self.task_timeout > 0 and self.task_timeout < 10:
+            warnings.append("task_timeout is very low (< 10s), tasks may timeout prematurely")
+        
+        if self.max_worker_iterations > 50:
+            warnings.append("max_worker_iterations is very high (> 50), may cause long-running tasks")
+        
+        return warnings
+
+    def get_effective_model(self, role: str) -> str:
+        """Get the effective model for a specific role (planner, worker, tester)."""
+        role_models = {
+            "planner": self.planner_model,
+            "worker": self.worker_model,
+            "tester": self.tester_model,
+        }
+        return role_models.get(role, self.model)
 
 
 settings = Settings()

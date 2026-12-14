@@ -190,6 +190,12 @@ def start(
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    
+    # Validate settings and show warnings
+    warnings = run_settings.validate_for_run()
+    for warning in warnings:
+        click.secho(f"Warning: {warning}", fg="yellow")
+    
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 

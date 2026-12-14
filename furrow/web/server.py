@@ -65,7 +65,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     font-size: 1.3rem; letter-spacing: .14em; text-transform: uppercase;
     margin: 0 0 1rem; color: #f0f2f5;
   }
-  .bar { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .bar { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; align-items: center; }
   input {
     flex: 1 1 20rem; padding: .55rem .7rem; background: #171b23; color: inherit;
     border: 1px solid #2b3240; border-radius: 6px; font: inherit;
@@ -75,6 +75,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: #1d2430; color: inherit; font: inherit; cursor: pointer;
   }
   button:hover { border-color: #4c8dff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
   #log {
     background: #0b0e13; border: 1px solid #2b3240; border-radius: 6px;
     padding: .75rem; height: 20rem; overflow: auto;
@@ -94,6 +95,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .header .meta b { color: #d7dae0; }
   .header .reason { color: #f0b367; }
+  .connection-status {
+    display: inline-flex; align-items: center; gap: .3rem;
+    font-size: .8rem; padding: .1rem .5rem; border-radius: 3px;
+  }
+  .connection-status.connected { background: #1a3a2a; color: #57d38c; }
+  .connection-status.disconnected { background: #3a1a1a; color: #e0685f; }
+  .connection-status.connecting { background: #3a351a; color: #f0b367; }
+  .progress-bar {
+    height: 4px; background: #2b3240; border-radius: 2px; overflow: hidden; margin-top: .5rem;
+  }
+  .progress-bar .fill {
+    height: 100%; background: #4c8dff; transition: width 0.3s ease;
+  }
   .panels { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
   .panel {
     border: 1px solid #2b3240; border-radius: 8px; padding: .6rem .8rem;
@@ -132,6 +146,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  .task-progress {
+    display: flex; gap: .5rem; align-items: center; margin-top: .3rem;
+  }
+  .task-progress .bar {
+    flex: 1; height: 4px; background: #2b3240; border-radius: 2px; overflow: hidden;
+  }
+  .task-progress .fill {
+    height: 100%; background: #4c8dff; transition: width 0.3s ease;
+  }
+  .task-progress .label { font-size: .75rem; color: #8a93a5; min-width: 3rem; }
 </style>
 </head>
 <body>
@@ -142,6 +166,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
   <button id="clearlog">Clear</button>
+  <span class="connection-status" id="connection-status">
+    <span class="dot"></span>
+    <span id="connection-text">Disconnected</span>
+  </span>
 </div>
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
@@ -313,16 +341,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  function setConnectionStatus(status) {
+    const el = document.getElementById('connection-status');
+    const textEl = document.getElementById('connection-text');
+    el.className = 'connection-status ' + status;
+    if (status === 'connected') {
+      textEl.textContent = 'Connected';
+    } else if (status === 'connecting') {
+      textEl.textContent = 'Connecting...';
+    } else {
+      textEl.textContent = 'Disconnected';
+    }
+  }
+
   function connect(payload) {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (socket) { socket.close(); }
     lastPayload = payload;
     clientStarted = true;
+    setConnectionStatus('connecting');
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     socket = new WebSocket(scheme + '://' + location.host + '/ws');
     socket.onopen = function () {
       append('> connected');
       reconnectAttempts = 0;
+      setConnectionStatus('connected');
       // A new run starts: forget the previous summary so this run always
       // contributes its own summary line to the log.
       lastSummary = null;
@@ -410,6 +453,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (clientStarted) {
         // Unexpected close (not Stop and not a normal "done"): auto-reconnect
         // with backoff so an in-progress run keeps streaming.
+        setConnectionStatus('connecting');
         if (reconnectAttempts < 6) {
           reconnectAttempts += 1;
           const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 10000);
@@ -420,14 +464,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
           }, delay);
         } else {
           append('-- reconnect attempts exhausted');
+          setConnectionStatus('disconnected');
           loadStatus();
         }
       } else {
+        setConnectionStatus('disconnected');
         loadStatus();
       }
     };
     socket.onerror = function () {
       append('!! websocket error');
+      setConnectionStatus('disconnected');
     };
   }
 
