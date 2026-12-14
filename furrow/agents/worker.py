@@ -14,7 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
 
+logger = get_logger(__name__)
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
 DENIED_COMMANDS = (
@@ -158,11 +160,11 @@ def _shell_tokens(segment: str) -> list[str]:
 
 
 def _get_program_basename(segment: str) -> str | None:
-    """Get basename of first token in segment."""
+    """Get basename of first token in segment, lowercased for consistency."""
     tokens = _shell_tokens(segment.strip())
     if not tokens:
         return None
-    return os.path.basename(tokens[0])
+    return os.path.basename(tokens[0]).lower()
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
@@ -832,10 +834,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 
     # DENY by PROGRAM NAME (first token)
     program = _get_program_basename(segment)
-    if program:
-        program = program.lower()
-        if program in DENIED_PROGRAMS or program.startswith("mkfs."):
-            return True
+    if program and (program in DENIED_PROGRAMS or program.startswith("mkfs.")):
+        return True
 
     # DENY by PATTERN
     if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
@@ -935,6 +935,7 @@ class WorkerAgent:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("WorkerAgent.run failed")
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
     async def _run(self) -> WorkerResult:
@@ -1120,15 +1121,28 @@ class WorkerAgent:
             return f"error: invalid pattern: {exc}"
 
         def _scan() -> tuple[list[str], bool]:
-            if resolved.is_file():
-                files = [resolved]
-            else:
-                entries = self.client.list_files(resolved)
-                files = [
-                    Path(entry) if Path(entry).is_absolute() else resolved / entry
-                    for entry in entries
-                ]
-                files = [f for f in files if f.is_file()]
+            # Discover files, tolerating vanishing paths.
+            try:
+                if resolved.is_file():
+                    files = [resolved]
+                else:
+                    entries = self.client.list_files(resolved)
+                    files = [
+                        Path(entry) if Path(entry).is_absolute() else resolved / entry
+                        for entry in entries
+                    ]
+            except OSError:
+                # If the root path vanishes or list_files fails, treat as empty.
+                files = []
+            # Filter to regular files, skipping any that vanish or error.
+            filtered_files: list[Path] = []
+            for f in files:
+                try:
+                    if f.is_file():
+                        filtered_files.append(f)
+                except OSError:
+                    continue
+            files = filtered_files
             files.sort()
             base = self.workspace.resolve()
             matches: list[str] = []

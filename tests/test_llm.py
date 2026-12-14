@@ -213,6 +213,22 @@ def test_parse_tool_arguments_invalid_json():
     assert parse_tool_arguments(None) == {}
 
 
+def test_parse_tool_arguments_logs_debug_on_malformed_input(monkeypatch):
+    """Malformed argument payloads are dropped at debug level, not silently."""
+    debug_calls: list[tuple] = []
+
+    def fake_debug(*args, **kwargs):
+        debug_calls.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.llm.logger.debug", fake_debug)
+
+    assert parse_tool_arguments("not json") == {}
+    assert parse_tool_arguments("[1, 2]") == {}
+
+    assert any("Could not parse tool call arguments" in str(c) for c in debug_calls)
+    assert any("Discarding non-object tool call arguments" in str(c) for c in debug_calls)
+
+
 class _FakeStatusError(Exception):
     def __init__(self, status_code: int) -> None:
         self.status_code = status_code
@@ -659,9 +675,16 @@ async def test_chat_openai_choice_no_message_raises_valueerror():
         await client.chat([{"role": "user", "content": "hi"}])
 
 
-async def test_chat_openai_skips_malformed_tool_call_with_none_function():
+async def test_chat_openai_skips_malformed_tool_call_with_none_function(monkeypatch):
     """A tool call with function=None should be skipped, not raise AttributeError."""
     from furrow.config import Provider
+
+    warnings: list[tuple] = []
+
+    def fake_warning(*args, **kwargs):
+        warnings.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.llm.logger.warning", fake_warning)
 
     # Build a fake response with a malformed tool call (function=None)
     class _FakeMalformedToolCall:
@@ -712,6 +735,7 @@ async def test_chat_openai_skips_malformed_tool_call_with_none_function():
     assert result.text == "ok"
     assert result.tool_calls == []
     assert result.stop_reason == "tool_calls"
+    assert any("Skipping malformed OpenAI tool call" in str(w) for w in warnings)
 
 
 async def test_complete_anthropic_none_content_yields_empty():
@@ -1071,8 +1095,14 @@ async def test_complete_anthropic_block_without_type_does_not_raise():
     assert result == ""
 
 
-async def test_chat_anthropic_skips_malformed_tool_use_block():
+async def test_chat_anthropic_skips_malformed_tool_use_block(monkeypatch):
     """A tool_use block missing ``id``/``name`` is skipped, the text is kept."""
+    warnings: list[tuple] = []
+
+    def fake_warning(*args, **kwargs):
+        warnings.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.llm.logger.warning", fake_warning)
 
     class _TextBlock:
         type = "text"
@@ -1106,6 +1136,7 @@ async def test_chat_anthropic_skips_malformed_tool_use_block():
 
     assert result.text == "working on it"
     assert result.tool_calls == []
+    assert any("Skipping malformed Anthropic tool_use block" in str(w) for w in warnings)
 
 
 async def test_chat_openai_choice_without_finish_reason_yields_none():

@@ -265,9 +265,13 @@ def parse_tool_arguments(raw: Any) -> dict:
     if isinstance(raw, str):
         try:
             parsed = json.loads(raw)
-        except (TypeError, ValueError, RecursionError):
+        except (TypeError, ValueError, RecursionError) as exc:
+            logger.debug("Could not parse tool call arguments: %s", exc)
             return {}
-        return parsed if isinstance(parsed, dict) else {}
+        if not isinstance(parsed, dict):
+            logger.debug("Discarding non-object tool call arguments: %r", parsed)
+            return {}
+        return parsed
     return {}
 
 
@@ -495,11 +499,20 @@ class LLMClient:
                 tid = getattr(block, "id", None)
                 name = getattr(block, "name", None)
                 if not (isinstance(tid, str) and tid):
+                    logger.warning(
+                        "Skipping malformed Anthropic tool_use block with invalid id: %r", tid
+                    )
                     continue
                 if not (isinstance(name, str) and name):
+                    logger.warning(
+                        "Skipping malformed Anthropic tool_use block with invalid name: %r", name
+                    )
                     continue
                 args = getattr(block, "input", None)
                 if not isinstance(args, dict):
+                    logger.debug(
+                        "Discarding non-dict Anthropic tool_use input for %r: %r", name, args
+                    )
                     args = {}
                 tool_calls.append(
                     ToolCall(id=tid, name=name, arguments=args)
@@ -556,12 +569,15 @@ class LLMClient:
         for tc in getattr(message, "tool_calls", None) or []:
             fn = getattr(tc, "function", None)
             if fn is None:
+                logger.warning("Skipping malformed OpenAI tool call with missing function")
                 continue
             tid = getattr(tc, "id", None)
             name = getattr(fn, "name", None)
             if not (isinstance(tid, str) and tid):
+                logger.warning("Skipping malformed OpenAI tool call with invalid id: %r", tid)
                 continue
             if not (isinstance(name, str) and name):
+                logger.warning("Skipping malformed OpenAI tool call with invalid name: %r", name)
                 continue
             tool_calls.append(
                 ToolCall(

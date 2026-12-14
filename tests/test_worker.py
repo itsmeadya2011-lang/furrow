@@ -1678,3 +1678,106 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_is_command_denied_case_mixed_programs(tmp_path):
+    """Case-mixed program names are denied (e.g., SUDO, Rm, Mkfs)."""
+    denied_commands = [
+        "SUDO rm -rf /",
+        "sudo RM -rf /",
+        "SuDo fdisk /dev/sda",
+        "RM -rf /",
+        "rM -rf /",
+        "Mkfs.ext4 /dev/sda",
+        "MKFS.ext4 /dev/sda",
+        "DD if=/dev/zero of=/dev/sda",
+        "Shutdown -h now",
+        "Reboot",
+        "Env FOO=1 halt",
+        "Command shutdown -h now",
+        "Nohup reboot",
+        "Exec poweroff",
+        "Timeout 10 fdisk /dev/sda",
+        "Nice -n 10 mkfs.ext4 /dev/sda",
+        "Stdbuf -oL dd if=/dev/zero of=/dev/sda",
+        "Time parted /dev/sda",
+        "Xargs rm -rf /",
+        "Doas fdisk /dev/sda",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+
+@pytest.mark.asyncio
+async def test_worker_run_logs_exception(monkeypatch, tmp_path):
+    """WorkerAgent.run logs exception with traceback and returns failed result."""
+    from furrow.config import TaskModel
+
+    # Create a client that raises an exception in chat
+    class FailingClient:
+        async def chat(self, *args, **kwargs):
+            raise RuntimeError("boom from LLM")
+
+        async def read_file(self, path):
+            return ""
+
+        async def write_file(self, path, content):
+            pass
+
+        def list_files(self, directory):
+            return []
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="fail")
+    agent = WorkerAgent(task=task, client=FailingClient(), settings=settings, workspace=tmp_path)
+
+    calls: list[tuple] = []
+
+    def fake_exception(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.agents.worker.logger.exception", fake_exception)
+
+    result = await agent.run()
+
+    assert result.success is False
+    assert "boom from LLM" in (result.error or "")
+    assert calls, "expected an exception log to be emitted"
+    # traceback info preserved via exc_info argument (or structlog default)
+    assert any("WorkerAgent.run failed" in str(c[0]) for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_search_handles_vanishing_file(tmp_path, monkeypatch):
+    """Search gracefully handles a file that vanishes during scanning."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hello world\n")
+    (tmp_path / "b.txt").write_text("hello there\n")
+    (tmp_path / "c.txt").write_text("nothing\n")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+    # Monkeypatch os.path.getsize to raise OSError for b.txt (simulates vanishing
+    # after listing but before reading). This is inside the per-file try/except.
+    import os
+    original_getsize = os.path.getsize
+
+    def flaky_getsize(path):
+        if Path(path).name == "b.txt":
+            raise OSError("file vanished")
+        return original_getsize(path)
+
+    monkeypatch.setattr(os.path, "getsize", flaky_getsize)
+
+    out = await agent._search("hello", ".")
+    # Should still find a.txt, not crash
+    assert "a.txt" in out
+    assert "hello world" in out
+    # b.txt vanished during getsize, so it won't be in results (that's fine)
+    # c.txt doesn't match
+    assert "nothing" not in out

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
@@ -191,13 +190,29 @@ class TesterAgent:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
+                try:
                     proc.kill()
+                except ProcessLookupError as exc:
+                    logger.debug(
+                        "Process %s already gone, could not kill it: %s",
+                        getattr(proc, "pid", None),
+                        exc,
+                    )
         else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
+            try:
                 proc.kill()
-        with contextlib.suppress(Exception):
+            except ProcessLookupError as exc:
+                logger.debug(
+                    "Process %s already gone, could not kill it: %s",
+                    getattr(proc, "pid", None),
+                    exc,
+                )
+        try:
             await proc.wait()
+        except Exception as exc:
+            logger.debug(
+                "Failed to wait for killed process %s: %s", getattr(proc, "pid", None), exc
+            )
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -278,8 +293,8 @@ class TesterAgent:
         if makefile.is_file():
             try:
                 content = makefile.read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
-                pass
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read Makefile: %s", exc)
             else:
                 for line in content.splitlines():
                     if re.match(r"^test\s*:", line):
@@ -443,7 +458,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Tester LLM call failed; falling back to raw output: %s", exc)
                     llm_result = None
 
             return self._finalize(

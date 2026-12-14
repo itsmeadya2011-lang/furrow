@@ -138,6 +138,21 @@ def test_detect_makefile_without_test_target_falls_through(tmp_path):
     assert cmd is None
 
 
+def test_detect_command_unreadable_makefile_logs_warning(tmp_path, monkeypatch):
+    """An unreadable / non-UTF-8 Makefile must not crash detection silently."""
+    warnings: list[tuple] = []
+
+    def fake_warning(*args, **kwargs):
+        warnings.append((args, kwargs))
+
+    monkeypatch.setattr("furrow.agents.tester.logger.warning", fake_warning)
+    (tmp_path / "Makefile").write_bytes(b"\xff\xfe\x00")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+    assert any("Could not read Makefile" in str(w) for w in warnings)
+
+
 def test_node_project_with_tests_dir_uses_npm_not_pytest(tmp_path):
     """Node project (package.json) with tests/ dir still returns npm, not pytest."""
     (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}\n')
@@ -286,6 +301,64 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+def test_kill_process_tree_cleanup_failures_log_at_debug(monkeypatch):
+    """Cleanup failures while killing a timed-out process are debug-logged."""
+    debug_calls: list[tuple] = []
+
+    def fake_debug(*args, **kwargs):
+        debug_calls.append((args, kwargs))
+
+    def fake_killpg(pgid, sig):
+        raise OSError("no pg")
+
+    class FakeProc:
+        pid = 4242
+
+        def kill(self):
+            raise ProcessLookupError("gone")
+
+        async def wait(self):
+            raise RuntimeError("wait boom")
+
+    monkeypatch.setattr("furrow.agents.tester.logger.debug", fake_debug)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr("os.killpg", fake_killpg, raising=False)
+
+    run(TesterAgent._kill_process_tree(FakeProc()))  # must not raise
+
+    assert any("already gone" in str(c) for c in debug_calls)
+    assert any("Failed to wait" in str(c) and "wait boom" in str(c) for c in debug_calls)
+
+
+def test_run_llm_failure_logs_warning_and_falls_back(tmp_path, monkeypatch):
+    """An LLM failure during classification warns, then uses the raw output."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    warnings: list[tuple] = []
+
+    def fake_warning(*args, **kwargs):
+        warnings.append((args, kwargs))
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("furrow.agents.tester.logger.warning", fake_warning)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is True
+    assert any(
+        "Tester LLM call failed" in str(w) and "llm down" in str(w) for w in warnings
+    )
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):

@@ -110,6 +110,41 @@ def test_newest_event_survives_overfill() -> None:
     assert all(drained_event is not events[0] for drained_event in drained)
 
 
+def test_overflow_drops_oldest_delivers_newest_other_subscriber_unaffected() -> None:
+    bus = EventBus()
+    slow = bus.subscribe()
+    fast = bus.subscribe()
+
+    # subscribe() always uses MAX_QUEUE_SIZE, so fill deterministically with no
+    # consumer draining.
+    events = [Event(type=EventType.LOG, message=str(i)) for i in range(slow.maxsize)]
+    for event in events:
+        bus.emit(event)
+    assert slow.qsize() == slow.maxsize
+    assert fast.qsize() == slow.maxsize
+
+    # A healthy (draining) subscriber keeps receiving while the slow one is full.
+    while not fast.empty():
+        fast.get_nowait()
+
+    # Publishing one more event must not raise and must keep the slow queue bounded.
+    newest = Event(type=EventType.LOG, message="newest")
+    bus.emit(newest)
+
+    assert slow.qsize() == slow.maxsize
+    assert fast.qsize() == 1
+    assert bus.dropped_count == 1
+    assert bus.dropped_for(slow) == 1
+    assert bus.dropped_for(fast) == 0
+
+    drained_slow = []
+    while not slow.empty():
+        drained_slow.append(slow.get_nowait())
+    assert drained_slow[-1] is newest
+    assert all(drained is not events[0] for drained in drained_slow)
+    assert fast.get_nowait() is newest
+
+
 def test_dropped_count_is_zero_in_normal_case_and_counts_overflow_drops() -> None:
     bus = EventBus()
     queue = bus.subscribe()
