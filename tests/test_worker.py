@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 
@@ -1208,6 +1209,36 @@ async def test_run_command_exit_status_zero_no_marker(tmp_path):
     out = await agent._run_command("echo hi")
     assert "[exit status" not in out
     assert "hi" in out
+
+
+@pytest.mark.asyncio
+async def test_run_command_denied_is_logged(tmp_path, caplog):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    with caplog.at_level(logging.WARNING, logger="furrow.agents.worker"):
+        out = await agent._run_command("rm -rf /")
+    assert out == "error: command denied"
+    assert any("Denied command" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_path_escape_is_logged(tmp_path, caplog):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="read")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    with caplog.at_level(logging.WARNING, logger="furrow.agents.worker"):
+        out = await agent._read_file("../etc")
+    assert out == "error: path escapes workspace"
+    assert any("Denied path escape" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio

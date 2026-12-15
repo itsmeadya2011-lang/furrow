@@ -14,6 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -915,6 +918,12 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     return candidate
 
 
+def path_escape_error(workspace: Path, path: str) -> str:
+    """Log a workspace-escape attempt and return the standard ``read/write`` error string."""
+    logger.warning("Denied path escape in workspace %s: %r", workspace, path)
+    return "error: path escapes workspace"
+
+
 class WorkerAgent:
     def __init__(
         self,
@@ -1057,7 +1066,7 @@ class WorkerAgent:
     async def _read_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
-            return "error: path escapes workspace"
+            return path_escape_error(self.workspace, path)
         try:
             content = await self.client.read_file(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1072,7 +1081,7 @@ class WorkerAgent:
     async def _write_file(self, path: str, content: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
-            return "error: path escapes workspace"
+            return path_escape_error(self.workspace, path)
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
@@ -1085,7 +1094,7 @@ class WorkerAgent:
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
-            return "error: path escapes workspace"
+            return path_escape_error(self.workspace, path)
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1113,7 +1122,7 @@ class WorkerAgent:
             return "error: missing pattern"
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
-            return "error: path escapes workspace"
+            return path_escape_error(self.workspace, path)
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
@@ -1173,7 +1182,7 @@ class WorkerAgent:
     async def _delete_file(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
-            return "error: path escapes workspace"
+            return path_escape_error(self.workspace, path)
         if not resolved.exists():
             return "error: file not found"
         if resolved.is_dir():
@@ -1194,6 +1203,7 @@ class WorkerAgent:
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
         if is_command_denied(command, self.workspace):
+            logger.warning("Denied command in workspace %s: %r", self.workspace, command)
             return "error: command denied"
         try:
             shlex.split(command)
