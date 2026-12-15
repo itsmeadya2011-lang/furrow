@@ -312,6 +312,46 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_cancel_kills_process_tree(tmp_path):
+    """Cancellation kills the process tree and propagates CancelledError."""
+    marker = tmp_path / "marker.txt"
+    command = f"sleep 2 && touch {marker}"
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 30.0})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    coro = agent._run_command(command)
+    handle = asyncio.create_task(coro)
+    await asyncio.sleep(0.2)
+    handle.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await handle
+    await asyncio.sleep(2.5)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_worker_run_chat_cancelled_error_propagates(tmp_path):
+    """A LLM chat that raises CancelledError propagates out of WorkerAgent.run()."""
+
+    class CancelChatClient:
+        async def chat(self, messages, tools=None, system="", model=None):
+            raise asyncio.CancelledError()
+
+        async def complete(self, prompt, system="", model=None):
+            return ""
+
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=CancelChatClient(), settings=settings, workspace=tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run()
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")

@@ -185,10 +185,24 @@ def parse_plan(text: str) -> Plan:
         if tasks_data is None:
             tasks_data = []
         tasks = []
+        seen_ids: set[str] = set()
         if isinstance(tasks_data, list):
             for t in tasks_data:
                 if isinstance(t, dict):
-                    tasks.append(TaskModel(**t))
+                    task = TaskModel(**t)
+                    # TaskModel rejects a missing/non-string id, but accepts
+                    # an empty/whitespace-only one; reject it here so the
+                    # planner retries with stricter instructions.
+                    if not isinstance(task.id, str) or not task.id.strip():
+                        raise ValueError("Each task must have a non-empty string id")
+                    if task.id in seen_ids:
+                        logger.warning(
+                            "Dropping duplicate task id %s in plan; keeping the first task",
+                            task.id,
+                        )
+                        continue
+                    seen_ids.add(task.id)
+                    tasks.append(task)
                 else:
                     raise ValueError("Each task must be an object")
         else:

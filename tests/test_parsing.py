@@ -193,3 +193,29 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_drops_later_duplicate_task_id_keeping_first():
+    text = (
+        '{"tasks": ['
+        '{"id": "t1", "description": "first", "files": ["a.py"]}, '
+        '{"id": "t2", "description": "second"}, '
+        '{"id": "t1", "description": "duplicate", "files": ["b.py"]}, '
+        '{"id": "t3", "description": "third"}'
+        '], "rationale": "r"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert [t.id for t in plan.tasks] == ["t1", "t2", "t3"]
+    assert plan.tasks[0].description == "first"
+    assert plan.tasks[0].files == ["a.py"]
+    assert plan.tasks[1].description == "second"
+    assert plan.tasks[2].description == "third"
+
+
+@pytest.mark.parametrize("blank_id", ["", "   ", "\t\n"])
+def test_parse_plan_raises_on_blank_task_id(blank_id):
+    import json
+
+    text = json.dumps({"tasks": [{"id": blank_id, "description": "x"}], "rationale": "r"})
+    with pytest.raises(ValueError):
+        parsing.parse_plan(text)

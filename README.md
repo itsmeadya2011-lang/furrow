@@ -9,6 +9,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Project-aware test detection (pytest, npm/pnpm/yarn, cargo, go)
 - Event-driven progress with a console UI and FastAPI web interface (readable event log with timestamps, status header, and per-task panels)
 - Finished work is not redone: a task that already completed is skipped when the next plan describes the same work
+- Duplicate task ids in a plan are handled first-wins (later duplicates are dropped with a warning/log event, and blank ids are rejected when parsing planner output), so one id cannot run another task's work or be counted twice
 - Retried tasks report the union of files changed across attempts, so files touched by an earlier failed attempt are not lost when a retry succeeds
 - Bounded event queues: a subscriber that stops draining loses its oldest events, never the newest ones
 - Atomic state persistence with resume support

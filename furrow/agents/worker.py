@@ -934,8 +934,16 @@ class WorkerAgent:
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                error=str(exc),
+                iterations=0,
+                files_changed=sorted(self.files_changed),
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -1235,6 +1243,11 @@ class WorkerAgent:
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"
+        except asyncio.CancelledError:
+            self._signal_process_tree(proc, new_session)
+            with contextlib.suppress(Exception):
+                await asyncio.shield(asyncio.wait_for(proc.wait(), timeout=5.0))
+            raise
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
@@ -1246,25 +1259,21 @@ class WorkerAgent:
         return combined
 
     @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
-        """Kill a timed-out command together with every process it spawned."""
-        if new_session:
+    def _signal_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
+        """Synchronously SIGKILL the process tree. No await, never raises."""
+        if new_session and os.name == "posix":
             try:
-                pgid = os.getpgid(proc.pid)
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return
             except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
+                pass
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
+
+    @staticmethod
+    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
+        """Kill a timed-out command together with every process it spawned."""
+        WorkerAgent._signal_process_tree(proc, new_session)
         # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()
+        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError, OSError):
+            await asyncio.wait_for(proc.wait(), timeout=5.0)

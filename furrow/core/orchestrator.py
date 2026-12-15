@@ -346,6 +346,33 @@ class Orchestrator:
 
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
+        # Defensively dedupe pre-existing tasks (e.g. resumed/hand-edited
+        # state with duplicate ids) keeping the first entry, so duplicates
+        # cannot alias or be double-counted.
+        seen_task_ids: set[str] = set()
+        deduped_tasks: list[TaskModel] = []
+        for t in self.tasks:
+            if t.id in seen_task_ids:
+                continue
+            seen_task_ids.add(t.id)
+            deduped_tasks.append(t)
+        self.tasks[:] = deduped_tasks
+        # Defensively dedupe the incoming plan by id (keep first) even for
+        # programmatically built plans that bypass parse_plan.
+        seen_plan_ids: set[str] = set()
+        deduped_plan_tasks: list[TaskModel] = []
+        for pt in plan.tasks:
+            if pt.id in seen_plan_ids:
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.LOG,
+                        message=f"duplicate task id {pt.id} in plan - ignoring redefinition",
+                    )
+                )
+                continue
+            seen_plan_ids.add(pt.id)
+            deduped_plan_tasks.append(pt)
+        plan.tasks[:] = deduped_plan_tasks
         by_id = {t.id: t for t in self.tasks}
         max_retries = max(0, self.settings.max_task_retries)
         for index, pt in enumerate(plan.tasks):
@@ -401,7 +428,8 @@ class Orchestrator:
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            wave_object_ids = {id(t) for t in wave}
+            remaining = [t for t in remaining if id(t) not in wave_object_ids]
         return waves
 
     async def _execute(self, plan: Plan) -> None:

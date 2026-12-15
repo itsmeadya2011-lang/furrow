@@ -185,17 +185,21 @@ class TesterAgent:
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
+    def _signal_process_tree(proc: asyncio.subprocess.Process) -> None:
+        """Synchronously SIGKILL the process tree. No await, never raises."""
         if os.name == "posix":
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return
             except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+                pass
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+
+    @staticmethod
+    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+        """Kill the test command and any grandchildren it spawned."""
+        TesterAgent._signal_process_tree(proc)
         with contextlib.suppress(Exception):
             await proc.wait()
 
@@ -402,6 +406,8 @@ class TesterAgent:
                     stderr=asyncio.subprocess.PIPE,
                     **spawn_kwargs,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
@@ -423,6 +429,11 @@ class TesterAgent:
                     returncode = 1
                     stdout = b""
                     stderr = f"Test command timed out after {timeout:g}s.".encode()
+                except asyncio.CancelledError:
+                    self._signal_process_tree(proc)
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(asyncio.wait_for(proc.wait(), timeout=5.0))
+                    raise
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 
@@ -443,6 +454,8 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     llm_result = None
 
@@ -455,6 +468,8 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

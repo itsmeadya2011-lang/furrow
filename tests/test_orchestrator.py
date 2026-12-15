@@ -1319,3 +1319,110 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_duplicate_task_id_in_plan_executes_once_with_first_description(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append((self.task.id, self.task.description))
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="first"),
+        TaskModel(id="t1", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == [("t1", "first")]
+    assert result.tasks_completed == 1
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].description == "first"
+    # No same-object aliasing: every entry in orch.tasks is a distinct object.
+    assert len({id(t) for t in orch.tasks}) == len(orch.tasks)
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_duplicate_id_against_existing_task_does_not_alias(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    existing = TaskModel(id="t1", description="old")
+    orch.tasks = [existing]
+    plan = Plan(
+        tasks=[
+            TaskModel(id="t1", description="first"),
+            TaskModel(id="t1", description="duplicate"),
+        ],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert len(plan.tasks) == 1
+    assert len(orch.tasks) == 1
+    assert plan.tasks[0] is existing
+    assert orch.tasks[0] is existing
+    assert existing.description == "first"
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_dedupes_preexisting_duplicate_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    first = TaskModel(id="t1", description="first")
+    orch.tasks = [first, TaskModel(id="t1", description="duplicate")]
+    plan = Plan(tasks=[TaskModel(id="t1", description="planned")], rationale="r")
+    orch._merge_plan(plan)
+    assert orch.tasks == [first]
+    assert plan.tasks == [first]
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_emits_log_for_dropped_duplicate_id(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    q = orch.event_bus.subscribe()
+    plan = Plan(
+        tasks=[
+            TaskModel(id="t1", description="first"),
+            TaskModel(id="t1", description="duplicate"),
+        ],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    events = drain(q)
+    assert any(
+        e.type == EventType.LOG and "duplicate task id t1" in e.message for e in events
+    )
+    assert len(plan.tasks) == 1
+
+
+@pytest.mark.asyncio
+async def test_plan_waves_schedules_distinct_but_equal_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="t1", description="same", files=["a.py"])
+    t2 = TaskModel(id="t1", description="same", files=["a.py"])
+    assert t1 == t2
+    assert t1 is not t2
+    waves = orch._plan_waves([t1, t2])
+    flat = [t for wave in waves for t in wave]
+    assert len(flat) == 2
+    assert any(t is t1 for t in flat)
+    assert any(t is t2 for t in flat)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -286,6 +288,86 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+@pytest.mark.asyncio
+async def test_tester_run_cancelled_error_escapes(tmp_path, monkeypatch):
+    """Cancelling a running test command kills it and CancelledError escapes (no TestResult)."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    class FakeProc:
+        pid = 12345
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(10)
+            return b"", b""
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    killed = {"signal": False, "kill": False}
+
+    def fake_killpg(pgid, sig):
+        killed["signal"] = True
+
+    def fake_kill(pid, sig=None):
+        killed["kill"] = True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+    monkeypatch.setattr("os.kill", fake_kill)
+
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=30)
+    settings = settings.model_copy(update={"test_timeout": 1})
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+
+    task = asyncio.create_task(agent.run("goal", []))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert killed["signal"] is True or killed["kill"] is True
+
+
+def test_tester_complete_cancelled_error_propagates(tmp_path, monkeypatch):
+    """An LLM complete() that raises CancelledError propagates out of TesterAgent.run()."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    class FakeProc:
+        pid = 4242
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+        async def wait(self):
+            return self.returncode
+
+        def kill(self):
+            return None
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=asyncio.CancelledError())
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=30)
+    settings = settings.model_copy(update={"test_timeout": 1})
+    agent = TesterAgent(client=client, settings=settings, workspace=tmp_path)
+
+    with pytest.raises(asyncio.CancelledError):
+        run(agent.run("goal", []))
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):
