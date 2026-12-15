@@ -569,6 +569,16 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        # leading grouping tokens are peeled before program checks
+        "(rm -rf /)",
+        "( rm -rf / )",
+        "{ rm -rf /; }",
+        "! rm -rf /",
+        "! (rm -rf /)",
+        "( { rm -rf /; } )",
+        "(cd / && echo x > etc/passwd)",
+        "(shutdown -h now)",
+        "(cp src.py /tmp/out.py)",
     ]
     allowed_commands = [
         "pytest -q",
@@ -577,6 +587,11 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "rm -rf build",
         "echo hi > out.txt",
         "cd sub && ls",
+        "(echo hi)",
+        "(cd sub && make)",
+        "{ echo hi; }",
+        "! grep -q pattern file",
+        'echo "(rm -rf /)"',
     ]
 
     for cmd in denied_commands:

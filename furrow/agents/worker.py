@@ -157,18 +157,45 @@ def _shell_tokens(segment: str) -> list[str]:
         return segment.split()
 
 
+def _peel_leading_grouping(tokens: list[str], start: int = 0) -> int:
+    """Skip leading grouping tokens and return the effective program index.
+
+    Separate ``(``, ``{`` and ``!`` tokens (subshell, brace group and
+    negation) are skipped repeatedly, so combinations such as ``! (rm ...)``
+    or ``( { rm ...; } )`` resolve to the program the shell actually runs.
+    An attached token such as ``(rm`` has exactly one leading ``(``
+    stripped in place and is then re-evaluated at the same index. A token
+    starting with ``((`` is arithmetic-command syntax and is left alone.
+    """
+    i = start
+    while i < len(tokens):
+        token = tokens[i]
+        if token in {"(", "{", "!"}:
+            i += 1
+            continue
+        if token.startswith("(") and not token.startswith("((") and len(token) > 1:
+            tokens[i] = token[1:]
+            continue
+        break
+    return i
+
+
 def _get_program_basename(segment: str) -> str | None:
     """Get basename of first token in segment."""
     tokens = _shell_tokens(segment.strip())
     if not tokens:
         return None
-    return os.path.basename(tokens[0])
+    i = _peel_leading_grouping(tokens)
+    if i >= len(tokens):
+        return None
+    return os.path.basename(tokens[i])
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     """Split a segment into the effective program and its argument tokens.
 
-    Leading variable assignments (``FOO=1``) and wrapper program names
+    Leading grouping tokens (``(``, ``{``, ``!``) are peeled, and leading
+    variable assignments (``FOO=1``) and wrapper program names
     (``sudo``, ``env``, ``nohup``, ...) are skipped so that the real program
     that runs is reported, together with the remaining argument tokens.
     Wrapper option flags are skipped too, including the values of options
@@ -214,6 +241,9 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     }
     i = 0
     while i < len(tokens):
+        i = _peel_leading_grouping(tokens, i)
+        if i >= len(tokens):
+            break
         token = tokens[i]
         if _ASSIGNMENT_RE.match(token):
             i += 1
