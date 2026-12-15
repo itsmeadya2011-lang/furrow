@@ -471,10 +471,10 @@ class Orchestrator:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
                     return
                 try:
+                    task.attempts += 1
                     success = bool(getattr(result, "success", False))
                     task.result = getattr(result, "summary", None)
                     task.error = getattr(result, "error", None)
-                    task.attempts += 1
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
                     task.finished_at = datetime.now(timezone.utc).isoformat()
@@ -510,7 +510,6 @@ class Orchestrator:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    task.attempts += 1
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     task.status = "pending" if task.attempts <= max_retries else "failed"

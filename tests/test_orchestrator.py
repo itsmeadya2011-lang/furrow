@@ -1031,6 +1031,46 @@ async def test_worker_result_attribute_access_failure_marks_task_failed(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attr", ["files_changed", "summary", "error"])
+async def test_worker_result_processing_attribute_access_after_success_counts_once(
+    tmp_path, monkeypatch, attr
+):
+    class BadResult:
+        success = True
+
+        @property
+        def summary(self):
+            if attr == "summary":
+                raise RuntimeError("attr boom")
+            return "ok"
+
+        @property
+        def error(self):
+            if attr == "error":
+                raise RuntimeError("attr boom")
+            return None
+
+        @property
+        def files_changed(self):
+            if attr == "files_changed":
+                raise RuntimeError("attr boom")
+            return []
+
+    class FW(FakeWorker):
+        async def run(self):
+            return BadResult()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    assert task.attempts == 1
+
+@pytest.mark.asyncio
 async def test_cancelled_error_propagates_out_of_run(tmp_path, monkeypatch):
     class FW(FakeWorker):
         async def run(self):
