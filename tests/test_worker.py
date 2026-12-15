@@ -595,6 +595,13 @@ def test_new_command_guard_bypasses(tmp_path):
         "git push origin +main",
         "git push origin HEAD:+main",
         "echo hi & fdisk /dev/sda",
+        # combined-output redirections that escape the workspace
+        "echo hi >&/etc/passwd",
+        "echo hi >& /etc/passwd",
+        "echo hi 1>&/etc/passwd",
+        "echo hi 2>&../outside.txt",
+        "echo hi >&~/outside.txt",
+        "echo hi >&$HOME/x",
     ]
     allowed_commands = [
         "echo hi | tee out.txt",
@@ -606,6 +613,14 @@ def test_new_command_guard_bypasses(tmp_path):
         "echo a || echo b",
         # ordinary pipe still allowed
         "echo hi | cat",
+        # >& fd duplication/close are not file writes
+        "echo hi >&2",
+        "echo hi 2>&1",
+        "echo hi >&-",
+        # >& file inside workspace is allowed
+        "echo hi >&out.txt",
+        "echo hi >&out.txt && echo ok",
+        "echo hi 2>&1 | cat",
     ]
 
     for cmd in denied_commands:

@@ -65,8 +65,9 @@ MAX_SEARCH_LINE_CHARS = 300
 MAX_SEARCH_FILE_BYTES = 2_000_000
 
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
-# so the command on each side is checked as its own segment.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|&|(?<!>)\||\n|\r)+")
+# so the command on each side is checked as its own segment. The ``&`` in
+# ``>&`` (combined stdout+stderr redirect) is not a separator.
+_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|(?<!>)&|(?<!>)\||\n|\r)+")
 
 # Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
 # friends untouched.
@@ -76,9 +77,10 @@ _HOME_VAR_RE = re.compile(
     re.IGNORECASE,
 )
 
-# The target of a redirection: ">> file", ">| file" (clobber override) or
-# "> file". ``&>`` and ``>&`` are caught because their ``>`` is matched here.
-_REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
+# The target of a redirection: ">> file", ">| file" (clobber override),
+# "> file", or ">& file" (combined stdout+stderr). The operator is captured
+# so that fd-duplication/close targets (>&2, 2>&1, >&-) can be allowed.
+_REDIRECT_RE = re.compile(r"(?P<op>>>|>\|?|>&)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
 # another substitution.
@@ -625,12 +627,18 @@ def _target_inside_workspace(target: str, workspace: Path) -> bool:
 def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment redirects output outside of the workspace."""
     for match in _REDIRECT_RE.finditer(segment):
-        target = match.group(1).strip().strip("\"'")
+        op = match.group("op")
+        target = match.group(2).strip().strip("\"'")
         if not target:
             continue
         # /dev/null, /dev/stdout and /dev/stderr discard output rather than
         # write a real file, so they are never a policy violation.
         if target in _SPECIAL_WRITE_TARGETS:
+            continue
+        # For >& (combined stdout+stderr redirect), a target that is all digits
+        # or "-" denotes fd duplication (>&2, 2>&1) or close (>&-), not a file
+        # write. These are always allowed.
+        if op == ">&" and (target.isdigit() or target == "-"):
             continue
         # A target that still contains a shell expansion cannot be resolved
         # statically: the shell expands it before opening the file.
