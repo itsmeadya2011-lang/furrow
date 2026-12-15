@@ -236,6 +236,22 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_no_progress_guard_unlimited_cycles(tmp_path, monkeypatch):
+    """Guard must terminate the loop even when max_cycles=0 (unlimited)."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)  # unlimited
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    # Use wait_for to prove the run terminates instead of hanging infinitely
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+    # Guard triggers after 2 consecutive no-progress cycles -> stops on cycle 3
+    assert result.cycles == 3
+    assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
 async def test_state_persistence(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

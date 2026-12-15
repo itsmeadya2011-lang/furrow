@@ -634,3 +634,99 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_module_success(monkeypatch):
+    """Module-level _taskkill_process_tree spawns taskkill with correct args and returns True."""
+    from furrow.agents.tester import _taskkill_process_tree
+
+    captured = {}
+
+    class FakeProc:
+        def __init__(self):
+            self.returncode = 0
+
+        async def wait(self):
+            return 0
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["args"] = args
+        return FakeProc()
+
+    monkeypatch.setattr("furrow.agents.tester.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await _taskkill_process_tree(555)
+
+    assert result is True
+    assert captured["args"] == ("taskkill", "/PID", "555", "/T", "/F")
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_module_oserror_returns_false(monkeypatch):
+    """Module-level _taskkill_process_tree returns False when spawning fails."""
+    from furrow.agents.tester import _taskkill_process_tree
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr("furrow.agents.tester.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await _taskkill_process_tree(555)
+
+    assert result is False
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_static_success(monkeypatch):
+    """TesterAgent._taskkill_process_tree static method spawns taskkill with correct args and returns True."""
+    captured = {}
+
+    class FakeProc:
+        def __init__(self):
+            self.returncode = 0
+
+        async def wait(self):
+            return 0
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["args"] = args
+        return FakeProc()
+
+    monkeypatch.setattr("furrow.agents.tester.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await TesterAgent._taskkill_process_tree(555)
+
+    assert result is True
+    assert captured["args"] == ("taskkill", "/PID", "555", "/T", "/F")
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_static_oserror_returns_false(monkeypatch):
+    """TesterAgent._taskkill_process_tree static method returns False when spawning fails."""
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr("furrow.agents.tester.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await TesterAgent._taskkill_process_tree(555)
+
+    assert result is False
+
+
+def test_create_new_process_group_flag_default(monkeypatch):
+    """_create_new_process_group_flag returns subprocess.CREATE_NEW_PROCESS_GROUP or 0."""
+    from furrow.agents.tester import _create_new_process_group_flag
+    import subprocess
+
+    expected = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    assert _create_new_process_group_flag() == expected
+
+
+def test_create_new_process_group_flag_monkeypatched(monkeypatch):
+    """Monkeypatching subprocess.CREATE_NEW_PROCESS_GROUP is reflected."""
+    import subprocess
+    from furrow.agents.tester import _create_new_process_group_flag
+
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 520, raising=False)
+    assert _create_new_process_group_flag() == 520

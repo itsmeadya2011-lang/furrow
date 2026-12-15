@@ -297,6 +297,24 @@ def test_api_start_rejects_a_second_run(
     assert body["error"] == "a run is already in progress"
 
 
+def test_try_reserve_run_takes_and_releases_slot() -> None:
+    """``_try_reserve_run`` is a synchronous check-and-set on the registry."""
+    server._reset_registry()
+    try:
+        assert server._try_reserve_run() is True
+        assert server._CURRENT.get("running") is True
+        # A second reservation is refused while the slot is held.
+        assert server._try_reserve_run() is False
+        assert server._CURRENT.get("running") is True
+        # Releasing with no task owning the registry frees the slot again.
+        server._release_run_reservation()
+        assert server._CURRENT.get("running") is False
+        assert server._try_reserve_run() is True
+        assert server._CURRENT.get("running") is True
+    finally:
+        server._reset_registry()
+
+
 def test_api_status(client: TestClient, fake_orchestrator: type[FakeOrchestrator]) -> None:
     client.post("/api/start", json={"goal": "build it"})
 
@@ -705,6 +723,29 @@ def test_api_start_resume_without_state_returns_400(
     assert body["started"] is False
     assert body["error"] == "no goal to resume"
     assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_empty_goal_releases_reservation(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An empty goal (resume False) returns 400 and frees the reserved slot.
+
+    A second identical request must also get 400 (not 409), proving the
+    reservation was released before the early return.
+    """
+    response = client.post("/api/start", json={"goal": "", "resume": False})
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert body["error"] == "goal is required"
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False, "reservation was not released"
+
+    # The slot is free again: the same request still gets 400, not 409.
+    response = client.post("/api/start", json={"goal": "", "resume": False})
+    assert response.status_code == 400
+    assert response.json()["error"] == "goal is required"
 
 
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:

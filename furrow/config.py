@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 from enum import Enum
 from pathlib import Path
@@ -9,6 +10,18 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from furrow.costs import ModelPricing
+
+# Bounds protect prompt/state size from malformed planner output.
+MAX_TASK_ID_CHARS = 200
+MAX_TASK_DESCRIPTION_CHARS = 5000
+MAX_TASK_RESULT_CHARS = 10000
+MAX_TASK_ERROR_CHARS = 10000
+MAX_TASK_PATH_CHARS = 1000
+MAX_TASK_FILES = 100
+MAX_TASK_DEPENDENCIES = 100
+MAX_TASK_FILES_CHANGED = 500
+MAX_PLAN_TASKS = 100
+MAX_PLAN_RATIONALE_CHARS = 5000
 
 
 class Provider(str, Enum):
@@ -39,15 +52,97 @@ class TaskModel(BaseModel):
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)
 
+    @field_validator("id", mode="before")
+    @classmethod
+    def _truncate_id(cls, v: Any) -> Any:
+        if isinstance(v, str) and len(v) > MAX_TASK_ID_CHARS:
+            return v[:MAX_TASK_ID_CHARS]
+        return v
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _truncate_description(cls, v: Any) -> Any:
+        if isinstance(v, str) and len(v) > MAX_TASK_DESCRIPTION_CHARS:
+            return v[:MAX_TASK_DESCRIPTION_CHARS]
+        return v
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _truncate_result(cls, v: Any) -> Any:
+        if isinstance(v, str) and len(v) > MAX_TASK_RESULT_CHARS:
+            return v[:MAX_TASK_RESULT_CHARS]
+        return v
+
+    @field_validator("error", mode="before")
+    @classmethod
+    def _truncate_error(cls, v: Any) -> Any:
+        if isinstance(v, str) and len(v) > MAX_TASK_ERROR_CHARS:
+            return v[:MAX_TASK_ERROR_CHARS]
+        return v
+
+    @field_validator("files", mode="before")
+    @classmethod
+    def _cap_and_truncate_files(cls, v: Any) -> Any:
+        if not isinstance(v, (list, tuple)):
+            return v
+        out = []
+        for item in v[:MAX_TASK_FILES]:
+            if isinstance(item, str):
+                if len(item) > MAX_TASK_PATH_CHARS:
+                    out.append(item[:MAX_TASK_PATH_CHARS])
+                else:
+                    out.append(item)
+        return out
+
+    @field_validator("dependencies", mode="before")
+    @classmethod
+    def _cap_and_truncate_dependencies(cls, v: Any) -> Any:
+        if not isinstance(v, (list, tuple)):
+            return v
+        out = []
+        for item in v[:MAX_TASK_DEPENDENCIES]:
+            if isinstance(item, str):
+                if len(item) > MAX_TASK_PATH_CHARS:
+                    out.append(item[:MAX_TASK_PATH_CHARS])
+                else:
+                    out.append(item)
+        return out
+
+    @field_validator("files_changed", mode="before")
+    @classmethod
+    def _cap_and_truncate_files_changed(cls, v: Any) -> Any:
+        if not isinstance(v, (list, tuple)):
+            return v
+        out = []
+        for item in v[:MAX_TASK_FILES_CHANGED]:
+            if isinstance(item, str):
+                if len(item) > MAX_TASK_PATH_CHARS:
+                    out.append(item[:MAX_TASK_PATH_CHARS])
+                else:
+                    out.append(item)
+        return out
+
+    @field_validator("attempts", mode="before")
+    @classmethod
+    def _clamp_attempts(cls, v: Any) -> Any:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if v < 0:
+                return 0
+        return v
+
     @field_validator("status", mode="before")
     @classmethod
     def _normalize_status(cls, v: Any) -> str:
         if not isinstance(v, str):
+            logger = logging.getLogger(__name__)
+            logger.warning("Task status is not a string (%s), defaulting to 'pending'", type(v).__name__)
             return "pending"
         known = {"pending", "running", "completed", "failed", "blocked", "skipped"}
         s = v.strip().lower()
         if s in known:
             return s
+        logger = logging.getLogger(__name__)
+        logger.warning("Unknown task status %r, defaulting to 'pending'", v)
         return "pending"
 
 

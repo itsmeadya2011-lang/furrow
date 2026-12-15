@@ -56,6 +56,23 @@ IGNORED_DIRECTORIES = frozenset(
         "node_modules",
         "venv",
         ".furrow",
+        ".dart_tool",
+        ".eggs",
+        ".gradle",
+        ".hypothesis",
+        ".netlify",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".vercel",
+        "bower_components",
+        "coverage",
+        "htmlcov",
+        "jspm_packages",
+        "site-packages",
+        "target",
+        "vendor",
     }
 )
 

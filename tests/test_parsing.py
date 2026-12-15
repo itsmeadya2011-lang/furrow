@@ -193,3 +193,42 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_caps_tasks_at_max(caplog):
+    import json
+    import logging
+    from furrow.config import MAX_PLAN_TASKS
+
+    tasks = [{"id": f"t{i}", "description": "d"} for i in range(MAX_PLAN_TASKS + 10)]
+    data = {"rationale": "r", "tasks": tasks}
+    with caplog.at_level(logging.WARNING, logger="furrow.agents.parsing"):
+        plan = parsing.parse_plan(json.dumps(data))
+    assert len(plan.tasks) == MAX_PLAN_TASKS
+    assert any("Plan tasks capped" in r.message for r in caplog.records)
+
+
+def test_parse_plan_truncates_huge_rationale(caplog):
+    import json
+    import logging
+    from furrow.config import MAX_PLAN_RATIONALE_CHARS
+
+    long_rationale = "x" * (MAX_PLAN_RATIONALE_CHARS + 100)
+    data = {"rationale": long_rationale, "tasks": [{"id": "t1", "description": "d"}]}
+    with caplog.at_level(logging.WARNING, logger="furrow.agents.parsing"):
+        plan = parsing.parse_plan(json.dumps(data))
+    assert len(plan.rationale) == MAX_PLAN_RATIONALE_CHARS
+    assert any("Plan rationale truncated" in r.message for r in caplog.records)
+
+
+def test_parse_plan_huge_task_description_truncated_not_error():
+    import json
+    from furrow.config import MAX_TASK_DESCRIPTION_CHARS, TaskModel
+
+    long_desc = "y" * (MAX_TASK_DESCRIPTION_CHARS + 500)
+    data = {"rationale": "r", "tasks": [{"id": "t1", "description": long_desc}]}
+    plan = parsing.parse_plan(json.dumps(data))
+    assert len(plan.tasks) == 1
+    assert len(plan.tasks[0].description) == MAX_TASK_DESCRIPTION_CHARS
+    # Ensure it's a valid TaskModel
+    assert isinstance(plan.tasks[0], TaskModel)

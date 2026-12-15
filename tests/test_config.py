@@ -357,3 +357,94 @@ def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
     u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
     assert estimate_cost("gpt-4o", u) == 0.0
 
+
+def test_task_model_truncates_id():
+    from furrow.config import MAX_TASK_ID_CHARS, TaskModel
+
+    long_id = "x" * (MAX_TASK_ID_CHARS + 50)
+    t = TaskModel(id=long_id, description="d")
+    assert len(t.id) == MAX_TASK_ID_CHARS
+    assert t.id == "x" * MAX_TASK_ID_CHARS
+
+
+def test_task_model_truncates_description():
+    from furrow.config import MAX_TASK_DESCRIPTION_CHARS, TaskModel
+
+    long_desc = "y" * (MAX_TASK_DESCRIPTION_CHARS + 100)
+    t = TaskModel(id="1", description=long_desc)
+    assert len(t.description) == MAX_TASK_DESCRIPTION_CHARS
+    assert t.description == "y" * MAX_TASK_DESCRIPTION_CHARS
+
+
+def test_task_model_truncates_result_and_error():
+    from furrow.config import MAX_TASK_RESULT_CHARS, MAX_TASK_ERROR_CHARS, TaskModel
+
+    long_result = "r" * (MAX_TASK_RESULT_CHARS + 100)
+    long_error = "e" * (MAX_TASK_ERROR_CHARS + 100)
+    t = TaskModel(id="1", description="d", result=long_result, error=long_error)
+    assert len(t.result) == MAX_TASK_RESULT_CHARS
+    assert len(t.error) == MAX_TASK_ERROR_CHARS
+
+
+def test_task_model_caps_files_and_truncates_paths():
+    from furrow.config import MAX_TASK_FILES, MAX_TASK_PATH_CHARS, TaskModel
+
+    long_path = "a/" + "b/" * 200 + "file.py"  # > 1000 chars
+    files = [f"file{i}.py" for i in range(MAX_TASK_FILES + 20)]
+    files[0] = long_path
+    t = TaskModel(id="1", description="d", files=files)
+    assert len(t.files) == MAX_TASK_FILES
+    assert len(t.files[0]) == MAX_TASK_PATH_CHARS
+
+
+def test_task_model_drops_non_string_files():
+    from furrow.config import MAX_TASK_FILES, TaskModel
+
+    files = ["valid.py", 123, None, {"bad": "dict"}, "also_valid.py"]
+    t = TaskModel(id="1", description="d", files=files)
+    assert t.files == ["valid.py", "also_valid.py"]
+    assert len(t.files) == 2
+
+
+def test_task_model_caps_dependencies():
+    from furrow.config import MAX_TASK_DEPENDENCIES, TaskModel
+
+    deps = [f"t{i}" for i in range(MAX_TASK_DEPENDENCIES + 10)]
+    t = TaskModel(id="1", description="d", dependencies=deps)
+    assert len(t.dependencies) == MAX_TASK_DEPENDENCIES
+
+
+def test_task_model_caps_files_changed():
+    from furrow.config import MAX_TASK_FILES_CHANGED, TaskModel
+
+    files = [f"changed{i}.py" for i in range(MAX_TASK_FILES_CHANGED + 10)]
+    t = TaskModel(id="1", description="d", files_changed=files)
+    assert len(t.files_changed) == MAX_TASK_FILES_CHANGED
+
+
+def test_task_model_clamps_negative_attempts():
+    from furrow.config import TaskModel
+
+    t = TaskModel(id="1", description="d", attempts=-5)
+    assert t.attempts == 0
+
+
+def test_task_model_unknown_status_logs_warning(caplog):
+    import logging
+    from furrow.config import TaskModel
+
+    with caplog.at_level(logging.WARNING, logger="furrow.config"):
+        t = TaskModel(id="1", description="d", status="UNKNOWN_STATUS")
+    assert t.status == "pending"
+    assert any("Unknown task status" in r.message for r in caplog.records)
+
+
+def test_task_model_non_string_status_logs_warning(caplog):
+    import logging
+    from furrow.config import TaskModel
+
+    with caplog.at_level(logging.WARNING, logger="furrow.config"):
+        t = TaskModel(id="1", description="d", status=123)
+    assert t.status == "pending"
+    assert any("not a string" in r.message for r in caplog.records)
+

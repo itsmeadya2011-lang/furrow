@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,34 @@ _ALL_ZERO_SUMMARY_RE = re.compile(
     r"(?:\w+\s*[:=]\s*(?:0|none|zero)\s*[,;]?\s*)*\)",
     re.IGNORECASE,
 )
+
+
+def _create_new_process_group_flag() -> int:
+    """Return the Windows ``CREATE_NEW_PROCESS_GROUP`` flag, or 0 if unavailable."""
+    return getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+async def _taskkill_process_tree(pid: int) -> bool:
+    """Kill *pid* and its subtree on Windows via ``taskkill /T /F``.
+
+    Returns True if the ``taskkill`` process was spawned, False if it
+    could not be spawned. Never raises.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "taskkill",
+            "/PID",
+            str(pid),
+            "/T",
+            "/F",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return False
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(proc.wait(), timeout=5.0)
+    return True
 
 
 def resolve_test_timeout(settings: Settings) -> float:
@@ -185,6 +214,11 @@ class TesterAgent:
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
 
     @staticmethod
+    async def _taskkill_process_tree(pid: int) -> bool:
+        """Kill *pid* and its subtree on Windows via ``taskkill /T /F``."""
+        return await _taskkill_process_tree(pid)
+
+    @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
         """Kill the test command and any grandchildren it spawned."""
         if os.name == "posix":
@@ -193,6 +227,10 @@ class TesterAgent:
             except (OSError, AttributeError):
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
+        elif os.name == "nt":  # pragma: no cover - Windows-only branch
+            await TesterAgent._taskkill_process_tree(proc.pid)
+            with contextlib.suppress(Exception):
+                proc.kill()
         else:  # pragma: no cover - non-POSIX fallback
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
@@ -389,6 +427,10 @@ class TesterAgent:
             spawn_kwargs: dict[str, Any] = {}
             if os.name == "posix":
                 spawn_kwargs["start_new_session"] = True
+            elif os.name == "nt":
+                flag = _create_new_process_group_flag()
+                if flag:
+                    spawn_kwargs["creationflags"] = flag
 
             spawn_failed = False
             spawn_error = ""

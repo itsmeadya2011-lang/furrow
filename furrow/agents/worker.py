@@ -7,13 +7,14 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
-from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.llm import IGNORED_DIRECTORIES, LLMClient, LLMResponse, ToolCall
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -923,6 +924,37 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     return candidate
 
 
+def _ignored_directory_component(resolved: Path, workspace: Path) -> str | None:
+    """Return the first ignored directory component of *resolved*, or None.
+
+    Components are taken relative to the resolved workspace, so the
+    workspace root itself (no parts) is allowed even if its name happens
+    to be an ignored name. When *resolved* is a file, its final component
+    is a file name rather than a directory, so it is not checked.
+    """
+    try:
+        rel = Path(resolved).relative_to(Path(workspace).resolve())
+    except ValueError:
+        return None
+    parts = rel.parts
+    if Path(resolved).is_file():
+        parts = parts[:-1]
+    for part in parts:
+        if part in IGNORED_DIRECTORIES or part.endswith(".egg-info"):
+            return part
+    return None
+
+
+# Aliases for convenience / discoverability.
+_first_ignored_component = _ignored_directory_component
+_ignored_component = _ignored_directory_component
+
+
+def _create_new_process_group_flag() -> int:
+    """Return the Windows ``CREATE_NEW_PROCESS_GROUP`` flag, or 0 if unavailable."""
+    return getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
 class WorkerAgent:
     def __init__(
         self,
@@ -1094,6 +1126,9 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        ignored = _ignored_directory_component(resolved, self.workspace)
+        if ignored is not None:
+            return f"error: path is in ignored directory '{ignored}'"
         try:
             entries = await asyncio.to_thread(self.client.list_files, resolved)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1122,6 +1157,9 @@ class WorkerAgent:
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
+        ignored = _ignored_directory_component(resolved, self.workspace)
+        if ignored is not None:
+            return f"error: path is in ignored directory '{ignored}'"
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
@@ -1228,6 +1266,10 @@ class WorkerAgent:
                 parts = shlex.split(command)
                 if not parts:
                     return "error: empty command"
+                if os.name == "nt":
+                    flag = _create_new_process_group_flag()
+                    if flag:
+                        spawn_kwargs["creationflags"] = flag
                 proc = await asyncio.create_subprocess_exec(
                     *parts,
                     cwd=str(self.workspace),
@@ -1254,6 +1296,29 @@ class WorkerAgent:
         return combined
 
     @staticmethod
+    async def _taskkill_process_tree(pid: int) -> bool:
+        """Kill *pid* and its subtree on Windows via ``taskkill /T /F``.
+
+        Returns True if the ``taskkill`` process was spawned, False if it
+        could not be spawned. Never raises.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/PID",
+                str(pid),
+                "/T",
+                "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except (OSError, ValueError, RuntimeError):
+            return False
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        return True
+
+    @staticmethod
     async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
         """Kill a timed-out command together with every process it spawned."""
         if new_session:
@@ -1271,6 +1336,10 @@ class WorkerAgent:
                         await asyncio.wait_for(proc.wait(), timeout=5.0)
                     return
         # Fallback: no process group available (or killing it failed).
+        if os.name == "nt" and await WorkerAgent._taskkill_process_tree(proc.pid):
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            return
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         # Reap the killed child so it does not linger as a zombie.

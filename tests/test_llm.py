@@ -1389,3 +1389,26 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+def test_list_files_excludes_new_ignored_directories(tmp_path):
+    """Files under newly added ignored directories are pruned; src/ files remain."""
+    client = LLMClient()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('hello')")
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "debug" / "app").write_text("binary")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "lib.js").write_text("vendored")
+    (tmp_path / "coverage").mkdir()
+    (tmp_path / "coverage" / "report.json").write_text("{}")
+    (tmp_path / ".next").mkdir()
+    (tmp_path / ".next" / "server.js").write_text("nextjs")
+
+    files = client.list_files(tmp_path)
+
+    assert "src/main.py" in files
+    assert not any("target/" in f for f in files)
+    assert not any("vendor/" in f for f in files)
+    assert not any("coverage/" in f for f in files)
+    assert not any(".next/" in f for f in files)
+

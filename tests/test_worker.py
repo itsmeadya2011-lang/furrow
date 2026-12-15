@@ -1693,3 +1693,142 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_list_files_ignored_directory_error(tmp_path):
+    """Explicit ignored directory path returns an ignored-directory error."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("node_modules")
+    assert out == "error: path is in ignored directory 'node_modules'"
+
+
+@pytest.mark.asyncio
+async def test_list_files_excludes_ignored_includes_source(tmp_path):
+    """Listing root excludes target/vendor but includes a real source file."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('hello')")
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "debug" / "app").write_text("binary")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "lib.js").write_text("vendored")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files(".")
+    assert "src/main.py" in out
+    assert "target/debug/app" not in out
+    assert "vendor/lib.js" not in out
+
+
+@pytest.mark.asyncio
+async def test_search_ignored_directory_error(tmp_path):
+    """Search in an explicit ignored directory returns an ignored-directory error."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._search("needle", "node_modules")
+    assert out == "error: path is in ignored directory 'node_modules'"
+
+
+@pytest.mark.asyncio
+async def test_search_excludes_ignored_includes_source(tmp_path):
+    """Search root finds src match but not node_modules match."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("hello world\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "pkg.js").write_text("hello world\n")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._search("hello", ".")
+    assert "src/main.py" in out
+    assert "node_modules/pkg.js" not in out
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_success(monkeypatch):
+    """WorkerAgent._taskkill_process_tree spawns taskkill with correct args and returns True."""
+    captured = {}
+
+    class FakeProc:
+        def __init__(self):
+            self.returncode = 0
+
+        async def wait(self):
+            return 0
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["args"] = args
+        return FakeProc()
+
+    monkeypatch.setattr("furrow.agents.worker.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await WorkerAgent._taskkill_process_tree(4242)
+
+    assert result is True
+    assert captured["args"] == ("taskkill", "/PID", "4242", "/T", "/F")
+
+
+@pytest.mark.asyncio
+async def test_taskkill_process_tree_oserror_returns_false(monkeypatch):
+    """WorkerAgent._taskkill_process_tree returns False when spawning fails."""
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr("furrow.agents.worker.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+
+    result = await WorkerAgent._taskkill_process_tree(4242)
+
+    assert result is False
+
+
+def test_create_new_process_group_flag_default(monkeypatch):
+    """_create_new_process_group_flag returns subprocess.CREATE_NEW_PROCESS_GROUP or 0."""
+    from furrow.agents.worker import _create_new_process_group_flag
+    import subprocess
+
+    # Default: attribute may or may not exist; the function uses getattr with default 0
+    expected = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    assert _create_new_process_group_flag() == expected
+
+
+def test_create_new_process_group_flag_monkeypatched(monkeypatch):
+    """Monkeypatching subprocess.CREATE_NEW_PROCESS_GROUP is reflected."""
+    import subprocess
+    from furrow.agents.worker import _create_new_process_group_flag
+
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 520, raising=False)
+    assert _create_new_process_group_flag() == 520
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_invalid_args_extended(tmp_path):
+    """Additional malformed argument types return error strings, not raise."""
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    for bad in (123, True, "[1,2]", 12.5):
+        tc = ToolCall(id="t", name="read_file", arguments=bad)
+        out = await agent._execute_tool(tc)
+        assert isinstance(out, str)
+        assert out.startswith("error: ")

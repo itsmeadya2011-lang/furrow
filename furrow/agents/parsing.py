@@ -5,7 +5,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from furrow.config import Plan, TaskModel, TestResult
+from furrow.config import MAX_PLAN_RATIONALE_CHARS, MAX_PLAN_TASKS, Plan, TaskModel, TestResult
 from furrow.logging import get_logger
 
 logger = get_logger(__name__)
@@ -181,9 +181,15 @@ def parse_plan(text: str) -> Plan:
         rationale = data.get("rationale", "")
         if rationale is None:
             rationale = ""
+        if isinstance(rationale, str) and len(rationale) > MAX_PLAN_RATIONALE_CHARS:
+            logger.warning("Plan rationale truncated from %d to %d chars", len(rationale), MAX_PLAN_RATIONALE_CHARS)
+            rationale = rationale[:MAX_PLAN_RATIONALE_CHARS]
         tasks_data = data.get("tasks", [])
         if tasks_data is None:
             tasks_data = []
+        if isinstance(tasks_data, list) and len(tasks_data) > MAX_PLAN_TASKS:
+            logger.warning("Plan tasks capped from %d to %d", len(tasks_data), MAX_PLAN_TASKS)
+            tasks_data = tasks_data[:MAX_PLAN_TASKS]
         tasks = []
         if isinstance(tasks_data, list):
             for t in tasks_data:

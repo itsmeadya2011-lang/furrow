@@ -476,6 +476,33 @@ def _reset_registry() -> None:
     _CURRENT.update(DEFAULT_CURRENT)
 
 
+def _try_reserve_run() -> bool:
+    """Reserve the run slot synchronously, before any await/build work.
+
+    Returns True when the slot was free and is now marked running. Returns
+    False when a run is already in progress.
+
+    The caller must call ``_release_run_reservation()`` if it does not go on
+    to register a task (i.e. take ownership of the registry), so the slot is
+    not left stuck reserved.
+    """
+    if _CURRENT.get("running"):
+        return False
+    _CURRENT["running"] = True
+    return True
+
+
+def _release_run_reservation() -> None:
+    """Clear the reserved "running" flag when no run owns the registry yet.
+
+    Only releases the slot if no task has taken ownership of ``_CURRENT``,
+    so a reservation taken before a run starts is released, but an in-flight
+    run (which already registered its task) is never interrupted.
+    """
+    if _CURRENT.get("task") is None:
+        _CURRENT["running"] = False
+
+
 def _state_store() -> StateStore:
     """Store for the persisted run state of the current settings."""
     return StateStore(settings.state_path())
@@ -625,13 +652,14 @@ async def api_status() -> dict[str, Any]:
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
-    if _CURRENT.get("running"):
+    if not _try_reserve_run():
         return JSONResponse(
             status_code=409,
             content={"started": False, "error": "a run is already in progress"},
         )
     goal = request.goal.strip()
     if not goal and not request.resume:
+        _release_run_reservation()
         return JSONResponse(
             status_code=400,
             content={"started": False, "error": "goal is required"},
@@ -640,6 +668,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
         state = _state_store().load()
         goal = state.original_goal if state is not None else ""
         if not goal:
+            _release_run_reservation()
             return JSONResponse(
                 status_code=400,
                 content={"started": False, "error": "no goal to resume"},
@@ -650,6 +679,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
+        _release_run_reservation()
         return JSONResponse(
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
@@ -712,7 +742,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if not goal and not resume:
             await _send_error(websocket, "goal is required")
             return
-        if _CURRENT.get("running"):
+        if not _try_reserve_run():
             # A run is already in flight: refuse to start a second one instead
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
@@ -722,6 +752,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
+            _release_run_reservation()
             await _send_error(websocket, _describe_validation_error(validation_error))
             return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
