@@ -1,0 +1,44 @@
+name: Scheduled Furrow self-improvement
+
+on:
+  schedule:
+    # Daily self-improvement run at 05:30 UTC.
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+    inputs:
+      goal:
+        description: "Goal for the Furrow run"
+        required: false
+        default: "Improve the Furrow codebase itself"
+      max_cycles:
+        description: "Maximum cycles (0 = unlimited)"
+        required: false
+        default: "5"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Furrow with dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Furrow self-improvement
+        env:
+          FURROW_ANTHROPIC_API_KEY: ${{ secrets.FURROW_ANTHROPIC_API_KEY }}
+          FURROW_OPENAI_API_KEY: ${{ secrets.FURROW_OPENAI_API_KEY }}
+          FURROW_MAX_CYCLES: ${{ github.event.inputs.max_cycles || 5 }}
+          FURROW_LOG_LEVEL: INFO
+        run: |
+          GOAL="${{ github.event.inputs.goal || 'Improve the Furrow codebase itself' }}"
+          furrow start "$GOAL"
