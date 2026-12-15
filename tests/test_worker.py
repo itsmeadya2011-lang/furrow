@@ -659,6 +659,80 @@ def test_extract_command_substitutions_includes_process_substitutions():
     assert "cat" in substitutions
 
 
+def test_is_command_denied_substitution_depth_limit_fail_closed(tmp_path):
+    """Substitutions and shell scripts nested deeper than the depth cap are denied.
+
+    The guard follows substitutions and ``shell -c`` scripts up to
+    ``_MAX_SUBSTITUTION_DEPTH`` (3). Beyond that it cannot verify the inner
+    text, so it fails closed and denies the command. This prevents a dangerous
+    command hidden at depth 4+ from slipping through.
+    """
+    # 4-deep nested command substitutions with dangerous commands (exceeds cap of 3)
+    denied_deep_subs = [
+        "echo $(echo $(echo $(echo $(rm -rf /))))",   # 4 subs: rm
+        "echo $(echo $(echo $(echo $(fdisk /dev/sda))))",  # 4 subs: fdisk (DENIED_PROGRAMS)
+        "echo $(echo $(echo $(echo $(chmod -R 777 /))))",  # 4 subs: chmod
+    ]
+    for cmd in denied_deep_subs:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+    # 4-deep benign substitution: denied because we cannot verify it (fail-closed)
+    # 4 subs = 5 echo's
+    assert is_command_denied("echo $(echo $(echo $(echo $(echo ok))))", tmp_path) is True
+
+    # 3-deep benign substitution: within budget, still allowed
+    # 3 subs = 4 echo's
+    assert is_command_denied("echo $(echo $(echo $(echo ok)))", tmp_path) is False
+
+    # Process substitution nested beyond cap (4 levels) denied
+    # Each <(...) counts as a substitution level
+    denied_deep_proc_subs = [
+        "cat <(echo <(echo <(echo <(rm -rf /))))",  # 4 process subs
+        "cat <(echo <(echo <(echo <(fdisk /dev/sda))))",  # 4 process subs with fdisk
+    ]
+    for cmd in denied_deep_proc_subs:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+    # Process substitution within budget (3 levels) still allowed
+    assert is_command_denied("cat <(echo <(echo <(echo ok)))", tmp_path) is False
+
+    # Mixed command and process substitutions: total depth tracked per branch
+    # 4-deep mixed denied
+    assert is_command_denied("echo $(cat <(echo <(echo <(rm -rf /))))", tmp_path) is True
+
+    # Existing allowed cases still pass
+    assert is_command_denied("echo $(echo ok)", tmp_path) is False
+    assert is_command_denied("diff <(sort a.txt) <(sort b.txt)", tmp_path) is False
+
+
+def test_is_command_denied_shell_script_depth_limit_fail_closed(tmp_path):
+    """Shell ``-c`` scripts nested deeper than the depth cap are denied.
+
+    A ``bash -c`` script argument is inspected recursively. When the depth
+    budget is exhausted and a segment still contains a shell script, the
+    command is denied (fail-closed). Quoting makes deep nesting fragile, so
+    we test the key cases that exercise the depth path.
+    """
+    # 4-deep nested bash -c with dangerous command (exceeds cap of 3)
+    # Each bash -c increases depth by 1 when we recurse into its script
+    denied_deep_shell = [
+        "bash -c 'bash -c \"bash -c \\\"bash -c \\\\\\\"rm -rf /\\\\\\\"\\\"\"'",
+        "bash -c 'bash -c \"bash -c \\\"bash -c \\\\\\\"fdisk /dev/sda\\\\\\\"\\\"\"'",
+    ]
+    for cmd in denied_deep_shell:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+
+    # 3-deep nested bash -c with benign command: within budget, allowed
+    # This is fragile with quoting; the important thing is within-budget works
+    assert is_command_denied("bash -c 'bash -c \"bash -c \\\"echo ok\\\"\"'", tmp_path) is False
+
+    # Shell -c at max depth containing a substitution that would exceed depth
+    # is also denied because we can't verify the substitution
+    assert is_command_denied(
+        "bash -c 'bash -c \"bash -c \\\"echo \\$(rm -rf /)\\\"\"'", tmp_path
+    ) is True
+
+
 def test_is_command_denied_allows_redirect_inside_workspace(tmp_path):
     """A redirect whose target stays inside the workspace is allowed."""
     assert is_command_denied("echo hi > out.txt", tmp_path) is False

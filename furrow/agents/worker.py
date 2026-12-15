@@ -81,7 +81,8 @@ _HOME_VAR_RE = re.compile(
 _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
-# another substitution.
+# another substitution. Beyond this depth, substitutions and ``shell -c``
+# scripts are denied outright (fail-closed) because they cannot be verified.
 _MAX_SUBSTITUTION_DEPTH = 3
 
 # Leading program names that are only wrappers: they run the command that
@@ -886,11 +887,17 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
             script = _shell_script_argument(segment)
             if script is not None and _text_is_denied(script, workspace, depth + 1):
                 return True
+        elif _shell_script_argument(segment) is not None:
+            # At max depth we cannot verify the script text: fail closed.
+            return True
     # The shell runs the substituted text, so it is checked as well.
     if depth < _MAX_SUBSTITUTION_DEPTH:
         for substitution in _extract_command_substitutions(text):
             if _text_is_denied(substitution, workspace, depth + 1):
                 return True
+    elif _extract_command_substitutions(text):
+        # At max depth we cannot verify deeper substitutions: fail closed.
+        return True
     return False
 
 
