@@ -12,6 +12,9 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 _UNSET = object()
 
@@ -168,16 +171,20 @@ class Orchestrator:
             self._resume_state_missing = False
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
+            logger.info("resume_state_missing", goal=self.original_goal)
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        logger.info("run_started", goal=self.original_goal, max_cycles=self.settings.max_cycles)
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
+                logger.info("max_cycles_reached", cycles=self.cycles)
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
+            logger.info("cycle_started", cycle=self.cycles)
             try:
                 plan = await self.planner.plan(self.goal, context=self._context())
             except asyncio.CancelledError:
@@ -185,6 +192,7 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
+                logger.error("planner_failed", cycle=self.cycles, error=str(e))
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -193,11 +201,19 @@ class Orchestrator:
             planned = len(plan.tasks)
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+            rationale_preview = plan.rationale[:200]
+            logger.info(
+                "plan_created",
+                cycle=self.cycles,
+                tasks=planned,
+                rationale=rationale_preview,
+            )
             if not plan.tasks:
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
                 self._stopped_reason = "goal complete"
+                logger.info("goal_complete", cycle=self.cycles)
                 break
             self._merge_plan(plan)
             try:
@@ -207,10 +223,12 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
+                logger.error("execute_failed", cycle=self.cycles, error=str(e))
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
+            logger.info("test_started", cycle=self.cycles)
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
             except asyncio.CancelledError:
@@ -218,6 +236,7 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
+                logger.error("tester_failed", cycle=self.cycles, error=str(e))
                 self.cycles -= 1
                 self._accumulate_usage()
                 break

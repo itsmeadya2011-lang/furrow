@@ -5,6 +5,9 @@ from furrow.agents.prompts import PLANNER_PROMPT, PLANNER_SYSTEM
 from furrow.config import Plan, Settings
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class PlannerAgent:

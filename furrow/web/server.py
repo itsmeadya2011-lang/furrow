@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import uvicorn
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05
+
+SERVER_START_TIME = datetime.now(timezone.utc)
 
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
@@ -619,6 +622,17 @@ async def api_status() -> dict[str, Any]:
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+    }
+
+
+@app.get("/health")
+async def health_check() -> dict[str, Any]:
+    """Health check endpoint for load balancers and monitoring."""
+    uptime = (datetime.now(timezone.utc) - SERVER_START_TIME).total_seconds()
+    return {
+        "status": "healthy",
+        "uptime_seconds": uptime,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 

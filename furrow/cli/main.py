@@ -26,6 +26,18 @@ WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 
 
+def _validate_workspace(workspace: Path | None) -> Path:
+    """Validate and resolve the workspace path."""
+    if workspace is None:
+        workspace = Path.cwd()
+    workspace = workspace.resolve()
+    if not workspace.exists():
+        raise click.BadParameter(f"Workspace does not exist: {workspace}")
+    if not workspace.is_dir():
+        raise click.BadParameter(f"Workspace is not a directory: {workspace}")
+    return workspace
+
+
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
@@ -184,6 +196,7 @@ def start(
     resume: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
+    workspace = _validate_workspace(workspace)
     if goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
@@ -202,6 +215,7 @@ def start(
 )
 def status(workspace: Path | None) -> None:
     """Show the state of the persisted Furrow run."""
+    workspace = _validate_workspace(workspace)
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
@@ -220,6 +234,7 @@ def status(workspace: Path | None) -> None:
 )
 def reset(workspace: Path | None) -> None:
     """Delete the persisted Furrow run state."""
+    workspace = _validate_workspace(workspace)
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     if store.exists():
@@ -239,6 +254,7 @@ def reset(workspace: Path | None) -> None:
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 def resume(workspace: Path | None, max_cycles: int | None) -> None:
     """Resume the persisted Furrow run."""
+    workspace = _validate_workspace(workspace)
     run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()

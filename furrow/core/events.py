@@ -61,12 +61,15 @@ class EventBus:
     Every subscriber queue holds at most :data:`MAX_QUEUE_SIZE` events. When a
     subscriber stops draining, the oldest queued event is dropped to make room
     for the newest one, so a slow consumer still sees the most recent events.
+
+    Uses async delivery for better performance under load.
     """
 
     def __init__(self) -> None:
         self._subscribers: list[asyncio.Queue[Event]] = []
         self._dropped = 0
         self._dropped_by_queue: dict[asyncio.Queue[Event], int] = {}
+        self._lock = asyncio.Lock()
 
     def subscribe(self) -> asyncio.Queue[Event]:
         """Register and return a new bounded queue that receives every emitted event."""
@@ -105,8 +108,29 @@ class EventBus:
             queue.put_nowait(event)
 
     async def emit_async(self, event: Event) -> None:
-        """Async variant of :meth:`emit`."""
-        self.emit(event)
+        """Async variant of :meth:`emit` with concurrent delivery to all subscribers."""
+        if not self._subscribers:
+            return
+        # Deliver to all subscribers concurrently for better performance
+        await asyncio.gather(
+            *[self._deliver_async(queue, event) for queue in list(self._subscribers)]
+        )
+
+    async def _deliver_async(self, queue: asyncio.Queue[Event], event: Event) -> None:
+        """Put ``event`` on ``queue`` asynchronously, dropping the oldest event if full."""
+        try:
+            await asyncio.wait_for(queue.put(event), timeout=0.1)
+        except asyncio.TimeoutError:
+            # Queue is full and subscriber is slow: drop oldest to make room
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            else:
+                self._dropped += 1
+                self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(event)
 
     def clear(self) -> None:
         """Drop every subscriber."""

@@ -46,7 +46,7 @@ class ModelPricing(BaseModel):
 
 # Built-in prices are a snapshot taken on this date; override them via
 # FURROW_MODEL_PRICING once they go stale.
-PRICING_SNAPSHOT_DATE = "2026-11-27"
+PRICING_SNAPSHOT_DATE = "2026-12-15"
 
 # DEFAULT SNAPSHOT of published per-1,000,000-token USD prices.
 #
@@ -58,22 +58,23 @@ PRICING_SNAPSHOT_DATE = "2026-11-27"
 # Keys are family names so that dated model ids ("claude-sonnet-4-20250514",
 # "gpt-4o-mini-2024-07-18", ...) resolve through a longest-prefix match.
 DEFAULT_PRICING: dict[str, ModelPricing] = {
-    "claude-opus-4": ModelPricing(input_per_million=15.0, output_per_million=75.0),
+    # Anthropic
     "claude-opus-4-1": ModelPricing(input_per_million=15.0, output_per_million=75.0),
+    "claude-opus-4": ModelPricing(input_per_million=15.0, output_per_million=75.0),
     "claude-sonnet-4": ModelPricing(input_per_million=3.0, output_per_million=15.0),
-    "claude-haiku-4-5": ModelPricing(input_per_million=1.0, output_per_million=5.0),
     "claude-3-7-sonnet": ModelPricing(input_per_million=3.0, output_per_million=15.0),
-    "claude-3-5-opus": ModelPricing(input_per_million=15.0, output_per_million=75.0),
     "claude-3-5-sonnet": ModelPricing(input_per_million=3.0, output_per_million=15.0),
     "claude-3-5-haiku": ModelPricing(input_per_million=0.8, output_per_million=4.0),
     "claude-3-opus": ModelPricing(input_per_million=15.0, output_per_million=75.0),
     "claude-3-sonnet": ModelPricing(input_per_million=3.0, output_per_million=15.0),
     "claude-3-haiku": ModelPricing(input_per_million=0.25, output_per_million=1.25),
+    # OpenAI
     "gpt-4.1": ModelPricing(input_per_million=2.0, output_per_million=8.0),
     "gpt-4.1-mini": ModelPricing(input_per_million=0.4, output_per_million=1.6),
     "gpt-4.1-nano": ModelPricing(input_per_million=0.1, output_per_million=0.4),
     "gpt-4o": ModelPricing(input_per_million=2.5, output_per_million=10.0),
     "gpt-4o-mini": ModelPricing(input_per_million=0.15, output_per_million=0.6),
+    "gpt-4o-mini-2024-07-18": ModelPricing(input_per_million=0.15, output_per_million=0.6),
     "gpt-4": ModelPricing(input_per_million=30.0, output_per_million=60.0),
     "gpt-4-turbo": ModelPricing(input_per_million=10.0, output_per_million=30.0),
     "gpt-3.5-turbo": ModelPricing(input_per_million=0.5, output_per_million=1.5),
@@ -82,6 +83,10 @@ DEFAULT_PRICING: dict[str, ModelPricing] = {
     "o3": ModelPricing(input_per_million=2.0, output_per_million=8.0),
     "o3-mini": ModelPricing(input_per_million=1.1, output_per_million=4.4),
     "o4-mini": ModelPricing(input_per_million=1.1, output_per_million=4.4),
+    # Google
+    "gemini-1.5-pro": ModelPricing(input_per_million=3.5, output_per_million=10.5),
+    "gemini-1.5-flash": ModelPricing(input_per_million=0.075, output_per_million=0.3),
+    "gemini-2.0-flash": ModelPricing(input_per_million=0.1, output_per_million=0.4),
 }
 
 #: Provider prefixes that are stripped from a model id before it is looked up.
