@@ -361,6 +361,11 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The same task id is being re-planned with different
+                        # work: it counts as new work. Reset the recorded
+                        # files_changed so the previous cycle's changes don't
+                        # linger under the new task identity.
+                        pt.files_changed = []
                         pt.status = "pending"
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
