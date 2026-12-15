@@ -312,6 +312,52 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_denied_program_position_expansions(tmp_path):
+    """Integration test: program-position expansions are denied and file survives."""
+    from furrow.config import TaskModel
+
+    # Create a temp file to verify it survives the denied command
+    target = tmp_path / "victim.txt"
+    target.write_text("keep me")
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    # Test various program-position expansion bypasses
+    denied_commands = [
+        "rm${IFS}-rf${IFS}" + str(target),
+        "`echo rm` -rf " + str(target),
+        "CMD=rm; $CMD -rf " + str(target),
+        "${CMD:-rm} -rf " + str(target),
+        # Line continuations and ``setsid`` resolve to a plain ``rm -rf`` of
+        # this inside-workspace target, which is allowed; they are covered
+        # guard-level (with an outside target) in
+        # ``test_program_position_expansion_bypasses``.
+        "sudo $CMD -rf " + str(target),
+        "$(echo rm) -rf " + str(target),
+    ]
+
+    for cmd in denied_commands:
+        out = await agent._run_command(cmd)
+        assert out == "error: command denied", f"Command '{cmd}' should be denied, got: {out}"
+        assert target.exists(), f"File should survive denied command '{cmd}'"
+
+    # Allowed controls should execute (or at least not be denied by our guard)
+    # Note: echo $HOME will execute and print HOME, VAR=1 pytest -q will run pytest
+    # We just verify they don't get "error: command denied"
+    allowed_commands = [
+        "echo $HOME",
+        "VAR=1 echo test",
+        "setsid echo hello",
+    ]
+
+    for cmd in allowed_commands:
+        out = await agent._run_command(cmd)
+        assert out != "error: command denied", f"Command '{cmd}' should be allowed, got: {out}"
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")
@@ -449,6 +495,15 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        # shell expansions in program position (cannot be resolved statically)
+        "rm${IFS}-rf${IFS}/tmp/x",
+        "`echo rm` -rf /tmp/x",
+        "CMD=rm; $CMD -rf /tmp/x",
+        "${CMD:-rm} -rf /tmp/x",
+        "rm -rf \\\n/tmp/x",
+        "setsid rm -rf /tmp/x",
+        "sudo $CMD -rf /tmp/x",
+        "$(echo rm) -rf /tmp/x",
     ]
     from furrow.config import TaskModel
 
@@ -508,6 +563,10 @@ async def test_allowed_command_table(tmp_path):
         "npm test --silent",
         "cargo test -q",
         "echo hi > out.txt",
+        # controls for new checks: expansions in argument position are fine
+        "echo $HOME",
+        "VAR=1 pytest -q",
+        "setsid echo hello",
     ]
     from furrow.config import TaskModel
 
@@ -569,6 +628,15 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        # shell expansions in program position (cannot be resolved statically)
+        "rm${IFS}-rf${IFS}/tmp/x",
+        "`echo rm` -rf /tmp/x",
+        "CMD=rm; $CMD -rf /tmp/x",
+        "${CMD:-rm} -rf /tmp/x",
+        "rm -rf \\\n/tmp/x",
+        "setsid rm -rf /tmp/x",
+        "sudo $CMD -rf /tmp/x",
+        "$(echo rm) -rf /tmp/x",
     ]
     allowed_commands = [
         "pytest -q",
@@ -577,6 +645,10 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "rm -rf build",
         "echo hi > out.txt",
         "cd sub && ls",
+        # controls for new checks: expansions in argument position are fine
+        "echo $HOME",
+        "VAR=1 pytest -q",
+        "setsid echo hello",
     ]
 
     for cmd in denied_commands:
@@ -606,6 +678,36 @@ def test_new_command_guard_bypasses(tmp_path):
         "echo a || echo b",
         # ordinary pipe still allowed
         "echo hi | cat",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_program_position_expansion_bypasses(tmp_path):
+    """Guard-level tests for program-position shell expansion bypasses.
+
+    The command guard now denies any effective program token that contains a
+    shell expansion ($ or backtick), because such a program cannot be resolved
+    statically. This matches the precedent for targets (rm/chmod/cd/redirects).
+    """
+    denied_commands = [
+        "rm${IFS}-rf${IFS}/tmp/x",
+        "`echo rm` -rf /tmp/x",
+        "CMD=rm; $CMD -rf /tmp/x",
+        "${CMD:-rm} -rf /tmp/x",
+        "rm -rf \\\n/tmp/x",
+        "setsid rm -rf /tmp/x",
+        "sudo $CMD -rf /tmp/x",
+        "$(echo rm) -rf /tmp/x",
+    ]
+    allowed_commands = [
+        # expansions in argument position are fine
+        "echo $HOME",
+        "VAR=1 pytest -q",
+        "setsid echo hello",
     ]
 
     for cmd in denied_commands:

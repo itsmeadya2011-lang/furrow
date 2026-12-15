@@ -84,6 +84,17 @@ _REDIRECT_RE = re.compile(r"(?:>>|>\|?)\s*([^\s;|&<>]+)")
 # another substitution.
 _MAX_SUBSTITUTION_DEPTH = 3
 
+
+def _remove_line_continuations(text: str) -> str:
+    """Remove shell line continuations (backslash followed by newline).
+
+    The shell treats a backslash-newline sequence as a line continuation,
+    effectively joining the lines. This must be done before segment splitting
+    so that commands split across lines are checked as a single command.
+    """
+    # Handle backslash followed by LF, CRLF, or CR
+    return re.sub(r"\\(?:\r\n|\n|\r)", "", text)
+
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
 _WRAPPER_PROGRAMS = frozenset(
@@ -99,6 +110,7 @@ _WRAPPER_PROGRAMS = frozenset(
         "stdbuf",
         "time",
         "xargs",
+        "setsid",
     }
 )
 
@@ -211,6 +223,7 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
             "-a",
             "--arg-file",
         },
+        "setsid": set(),
     }
     i = 0
     while i < len(tokens):
@@ -273,7 +286,13 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
         break
     if i >= len(tokens):
         return None
-    return os.path.basename(tokens[i]).lower(), tokens[i + 1 :]
+    token = tokens[i]
+    if "$" in token or "`" in token:
+        # Preserve the whole token: basename() would strip everything before
+        # a "/" inside the expansion (e.g. "rm${IFS}-rf${IFS}/tmp/x" -> "x"),
+        # hiding the expansion from callers that deny unresolved programs.
+        return token.lower(), tokens[i + 1 :]
+    return os.path.basename(token).lower(), tokens[i + 1 :]
 
 
 def _is_short_flag_cluster(token: str) -> bool:
@@ -847,6 +866,11 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     parsed = _program_and_args(segment)
     if parsed is not None:
         name, args = parsed
+        # Deny if the effective program token contains a shell expansion ($ or backtick).
+        # Such a program cannot be resolved statically; the shell expands it before
+        # execution. This matches the precedent for targets (rm/chmod/cd/redirects).
+        if "$" in name or "`" in name:
+            return True
         if name in DENIED_PROGRAMS or name.startswith("mkfs."):
             return True
         if name == "rm" and _is_dangerous_rm(args, workspace):
@@ -870,6 +894,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
 
 def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
     """Check a command - or the text of a command substitution - against the policy."""
+    # Remove shell line continuations (backslash-newline) before any processing.
+    text = _remove_line_continuations(text)
     normalized = _normalize_command(text)
     # The whole text is checked against the pattern list as well, so that a
     # denied pattern cannot hide in an unusual position (inside quotes, in
