@@ -675,18 +675,82 @@ async def test_merge_plan_does_not_reset_failed_exhausted_task(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_merge_plan_preserves_blocked_status(tmp_path, monkeypatch):
+async def test_merge_plan_preserves_blocked_status_when_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.tasks = [TaskModel(id="t1", description="old", status="blocked")]
+    orch.tasks = [TaskModel(id="t1", description="do the thing", status="blocked")]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="do the thing", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_blocked_to_pending_when_description_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="old", status="blocked", attempts=3)]
     plan = Plan(
         tasks=[TaskModel(id="t1", description="new", files=[], dependencies=[])],
         rationale="r",
     )
     orch._merge_plan(plan)
-    assert orch.tasks[0].status == "blocked"
+    assert orch.tasks[0].status == "pending"
+    assert orch.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_completed_when_description_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="old", status="completed", attempts=2)]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="new", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "pending"
+    assert orch.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_failed_to_pending_when_description_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="old", status="failed", attempts=1)]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="new", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "pending"
+    assert orch.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_keeps_failed_when_unchanged_budget_exhausted(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="do the thing", status="failed", attempts=1)]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="do the thing", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "failed"
+    assert orch.tasks[0].attempts == 1
 
 
 @pytest.mark.asyncio
@@ -819,7 +883,8 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
     await orch.run()  # cycle 2
     assert len(calls) == 2
-    assert orch.tasks[0].attempts == 2
+    # Description changed: new work, fresh attempt counter; one run in cycle 2.
+    assert orch.tasks[0].attempts == 1
 
 
 @pytest.mark.asyncio

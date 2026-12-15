@@ -353,28 +353,44 @@ class Orchestrator:
             if old is not None:
                 old_desc = old.description
                 old_files = list(old.files)
-                # Preserve terminal states; only retry-eligible failed tasks may
-                # be reset to pending. Blocked tasks must remain blocked so that
-                # retry budgets and dependency outcomes are not lost across cycles.
-                if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                same_work = old_desc == pt.description and old_files == pt.files
+                # When the description or files changed, this is new work:
+                # reset to pending with a fresh attempt counter so the task
+                # gets a full retry budget. A merge never wipes a result or
+                # error already recorded for a task.
+                if same_work:
+                    # Preserve terminal states for unchanged work: only
+                    # retry-eligible failed tasks may be reset to pending.
+                    # Blocked tasks remain blocked so that retry budgets and
+                    # dependency outcomes are not lost across cycles.
+                    if old.status == "completed":
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
+                    elif old.status == "failed":
+                        if old.attempts <= max_retries:
+                            pt.status = "pending"
+                        else:
+                            pt.status = "failed"
+                    elif old.status == "blocked":
+                        pt.status = "blocked"
                     else:
                         pt.status = "pending"
-                elif old.status == "failed":
-                    if old.attempts <= max_retries:
-                        pt.status = "pending"
-                    else:
-                        pt.status = "failed"
-                elif old.status == "blocked":
-                    pt.status = "blocked"
                 else:
                     pt.status = "pending"
+                    pt.attempts = 0
+                    pt.started_at = None
+                    pt.finished_at = None
                 old.description = pt.description
                 old.files = pt.files
                 old.dependencies = pt.dependencies
                 old.status = pt.status
+                # When the description or files changed, the task counts as new
+                # work and starts with a fresh attempt counter. For unchanged
+                # work the persisted attempt counter is preserved.
+                if not same_work:
+                    old.attempts = pt.attempts
+                    old.started_at = pt.started_at
+                    old.finished_at = pt.finished_at
                 # A freshly planned task carries result=None and error=None,
                 # so never let that wipe a result or error already recorded by
                 # a previous cycle. Only adopt non-None values from the plan.
