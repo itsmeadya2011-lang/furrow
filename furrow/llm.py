@@ -589,10 +589,14 @@ class LLMClient:
             return await f.read()
 
     async def write_file(self, path: str | Path, content: str) -> None:
+        # Encode before opening: write mode truncates first, so a lone
+        # surrogate would raise UnicodeEncodeError only after any existing
+        # file was emptied. Encoding first keeps a failed write unchanged.
+        data = content.encode("utf-8")
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        async with aiofiles.open(p, "w", encoding="utf-8") as f:
-            await f.write(content)
+        async with aiofiles.open(p, "wb") as f:
+            await f.write(data)
 
     def list_files(self, directory: str | Path) -> list[str]:
         """List files under *directory*, as paths relative to it.

@@ -1020,6 +1020,25 @@ class WorkerAgent:
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
             return await self._write_file(str(args.get("path", "")), content)
+        if name == "edit_file":
+            if "path" not in args:
+                return "error: missing path"
+            if not isinstance(args["path"], str):
+                return "error: invalid path (expected a string)"
+            if "old_string" not in args:
+                return "error: missing old_string"
+            if not isinstance(args["old_string"], str):
+                return "error: invalid old_string (expected a string)"
+            if "new_string" not in args:
+                return "error: missing new_string"
+            if not isinstance(args["new_string"], str):
+                return "error: invalid new_string (expected a string)"
+            replace_all = args.get("replace_all", False)
+            if not isinstance(replace_all, bool):
+                return "error: invalid replace_all (expected a boolean)"
+            return await self._edit_file(
+                args["path"], args["old_string"], args["new_string"], replace_all
+            )
         if name == "list_files":
             return await self._list_files(
                 str(args.get("path", "")) if args.get("path") is not None else "."
@@ -1074,13 +1093,71 @@ class WorkerAgent:
         if resolved is None:
             return "error: path escapes workspace"
         try:
+            # Encode before opening the file (via the client): opening in
+            # write mode truncates first, so a lone surrogate would raise
+            # UnicodeEncodeError only after the existing file was emptied.
+            byte_count = len(content.encode("utf-8"))
             resolved.parent.mkdir(parents=True, exist_ok=True)
             await self.client.write_file(resolved, content)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
-        return f"wrote {path} ({len(content.encode('utf-8'))} bytes)"
+        return f"wrote {path} ({byte_count} bytes)"
+
+    async def _edit_file(
+        self, path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> str:
+        if not isinstance(path, str) or not path:
+            return "error: invalid path (expected a string)"
+        if not isinstance(old_string, str):
+            return "error: invalid old_string (expected a string)"
+        if not old_string:
+            return "error: old_string must not be empty"
+        if not isinstance(new_string, str):
+            return "error: invalid new_string (expected a string)"
+        if not isinstance(replace_all, bool):
+            return "error: invalid replace_all (expected a boolean)"
+        if old_string == new_string:
+            return "error: old_string and new_string are identical"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        if resolved.is_dir():
+            return "error: path is a directory"
+        try:
+            content = await asyncio.to_thread(resolved.read_text, encoding="utf-8")
+        except (OSError, ValueError, RuntimeError) as exc:
+            # UnicodeDecodeError is a ValueError: invalid UTF-8 is an error
+            # result, not a crash, and the file is left unchanged.
+            return f"error: {exc}"
+        count = content.count(old_string)
+        if count == 0:
+            return f"error: old_string not found in {path}"
+        if count > 1 and not replace_all:
+            return (
+                f"error: old_string occurs {count} times in {path} "
+                "(multiple occurrences; ambiguous without replace_all)"
+            )
+        new_content = (
+            content.replace(old_string, new_string)
+            if replace_all
+            else content.replace(old_string, new_string, 1)
+        )
+        try:
+            # Encode before opening the file: write_text truncates first, so
+            # a lone surrogate would raise UnicodeEncodeError only after the
+            # existing file was emptied, breaking "error => unchanged".
+            data = new_content.encode("utf-8")
+            await asyncio.to_thread(resolved.write_bytes, data)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        noun = "replacement" if count == 1 else "replacements"
+        return f"edited {path} ({count} {noun})"
 
     async def _list_files(self, path: str) -> str:
         resolved = resolve_in_workspace(self.workspace, path)

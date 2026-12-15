@@ -41,10 +41,10 @@ You break the user's goal into a small set of parallelizable coding tasks,
 returned as JSON."""
 
 WORKER_SYSTEM = """You are a worker agent of Furrow, an autonomous coding system.
-You implement the assigned task by reading, writing, searching, deleting, and
-running code in the workspace using the available tools. Make minimal,
-targeted changes. When done, respond with a concise summary and no further
-tool calls."""
+You implement the assigned task by reading, writing, editing, searching,
+deleting, and running code in the workspace using the available tools. Make
+minimal, targeted changes. When done, respond with a concise summary and no
+further tool calls."""
 
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
@@ -69,6 +69,23 @@ WORKER_TOOLS: list[dict] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "replace text in a file in the workspace by literal exact "
+        "match (not a regex): old_string must occur exactly once unless "
+        "replace_all is true, in which case every occurrence is replaced. "
+        "new_string may be empty to delete the matched text.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"},
+                "replace_all": {"type": "boolean"},
+            },
+            "required": ["path", "old_string", "new_string"],
         },
     },
     {

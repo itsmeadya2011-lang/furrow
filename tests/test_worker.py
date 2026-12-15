@@ -380,13 +380,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1678,3 +1679,252 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def _make_edit_agent(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    return WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+
+
+async def _call_edit_file(agent, arguments):
+    tc = ToolCall(id="t1", name="edit_file", arguments=arguments)
+    return await agent._execute_tool(tc)
+
+
+@pytest.mark.asyncio
+async def test_edit_file_single_replacement(tmp_path):
+    (tmp_path / "a.txt").write_text("hello world\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "world", "new_string": "furrow"}
+    )
+    assert out.startswith("edited a.txt")
+    assert "1 replacement" in out
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello furrow\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_multiple_matches_without_replace_all_is_error(tmp_path):
+    (tmp_path / "a.txt").write_text("foo foo foo\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "foo", "new_string": "bar"}
+    )
+    assert out.startswith("error: ")
+    assert "3" in out
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "foo foo foo\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replace_all_replaces_every_occurrence(tmp_path):
+    (tmp_path / "a.txt").write_text("foo foo foo\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent,
+        {
+            "path": "a.txt",
+            "old_string": "foo",
+            "new_string": "bar",
+            "replace_all": True,
+        },
+    )
+    assert out.startswith("edited a.txt")
+    assert "3 replacements" in out
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "bar bar bar\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_no_match_is_error_and_unchanged(tmp_path):
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "absent", "new_string": "x"}
+    )
+    assert out.startswith("error: ")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_old_string_rejected(tmp_path):
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "", "new_string": "x"}
+    )
+    assert out.startswith("error: ")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_identical_strings_rejected(tmp_path):
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "hello", "new_string": "hello"}
+    )
+    assert out.startswith("error: ")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_or_non_string_args_rejected(tmp_path):
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    bad_calls = [
+        {"old_string": "hello", "new_string": "x"},
+        {"path": "a.txt", "new_string": "x"},
+        {"path": "a.txt", "old_string": "hello"},
+        {"path": 123, "old_string": "hello", "new_string": "x"},
+        {"path": None, "old_string": "hello", "new_string": "x"},
+        {"path": "a.txt", "old_string": 123, "new_string": "x"},
+        {"path": "a.txt", "old_string": "hello", "new_string": ["x"]},
+        {
+            "path": "a.txt",
+            "old_string": "hello",
+            "new_string": "x",
+            "replace_all": "yes",
+        },
+    ]
+    for arguments in bad_calls:
+        out = await _call_edit_file(agent, arguments)
+        assert out.startswith("error: "), arguments
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escape_rejected(tmp_path):
+    agent = _make_edit_agent(tmp_path)
+    outside_name = f"edit_escape_{tmp_path.name}.txt"
+    outside = tmp_path.parent / outside_name
+    for path in (f"../{outside_name}", str(outside)):
+        out = await _call_edit_file(
+            agent, {"path": path, "old_string": "x", "new_string": "y"}
+        )
+        assert out == "error: path escapes workspace"
+    assert not outside.exists()
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_matches_literally_not_regex(tmp_path):
+    (tmp_path / "a.txt").write_text("pre .[ $HOME post\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": ".[", "new_string": "XX"}
+    )
+    assert out.startswith("edited a.txt")
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "$HOME", "new_string": "YY"}
+    )
+    assert out.startswith("edited a.txt")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "pre XX YY post\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_empty_new_string_deletes_text(tmp_path):
+    (tmp_path / "a.txt").write_text("hello brave world\n", encoding="utf-8")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "brave ", "new_string": ""}
+    )
+    assert out.startswith("edited a.txt")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "hello world\n"
+    assert agent.files_changed == {"a.txt"}
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_file_is_error(tmp_path):
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "nope.txt", "old_string": "x", "new_string": "y"}
+    )
+    assert out.startswith("error: ")
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_directory_is_error(tmp_path):
+    (tmp_path / "adir").mkdir()
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "adir", "old_string": "x", "new_string": "y"}
+    )
+    assert out.startswith("error: ")
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_invalid_utf8_is_error_and_unchanged(tmp_path):
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"\xff\xfe hello\n")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "hello", "new_string": "x"}
+    )
+    assert out.startswith("error: ")
+    assert target.read_bytes() == b"\xff\xfe hello\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_edit_file_surrogate_new_string_leaves_file_unchanged(tmp_path):
+    """A lone surrogate must fail before the file is truncated.
+
+    Encoding first keeps the "error => file unchanged" invariant: write_text
+    would truncate the file before raising UnicodeEncodeError.
+    """
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"hello world\n")
+    agent = _make_edit_agent(tmp_path)
+    out = await _call_edit_file(
+        agent, {"path": "a.txt", "old_string": "world", "new_string": "\ud800"}
+    )
+    assert out.startswith("error: ")
+    assert target.read_bytes() == b"hello world\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_write_file_surrogate_content_leaves_file_unchanged(tmp_path):
+    """Write-side analogue: surrogate content errors and preserves the file."""
+    from furrow.config import TaskModel
+
+    target = tmp_path / "keep.txt"
+    target.write_bytes(b"original\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    tc = ToolCall(
+        id="t1",
+        name="write_file",
+        arguments={"path": str(target), "content": "\ud800"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out.startswith("error: ")
+    assert target.read_bytes() == b"original\n"
+    assert agent.files_changed == set()
+
+
+@pytest.mark.asyncio
+async def test_llm_write_file_surrogate_leaves_file_unchanged(tmp_path):
+    """The LLMClient.write_file helper encodes before opening the file."""
+    from furrow.llm import LLMClient
+
+    target = tmp_path / "keep.txt"
+    target.write_bytes(b"original\n")
+    client = LLMClient()
+    with pytest.raises(UnicodeEncodeError):
+        await client.write_file(target, "\ud800")
+    assert target.read_bytes() == b"original\n"
