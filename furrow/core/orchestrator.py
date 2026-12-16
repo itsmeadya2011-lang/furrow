@@ -363,7 +363,12 @@ class Orchestrator:
                     else:
                         pt.status = "pending"
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
+                    # The planner re-planned the same task id with a different
+                    # description or files: it counts as new work, so reset to
+                    # pending regardless of whether the retry budget was spent.
+                    if old_desc != pt.description or old_files != pt.files:
+                        pt.status = "pending"
+                    elif old.attempts <= max_retries:
                         pt.status = "pending"
                     else:
                         pt.status = "failed"
