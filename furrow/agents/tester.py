@@ -444,6 +444,7 @@ class TesterAgent:
                     )
                     llm_result = parse_test_result(response)
                 except Exception:
+                    logger.warning("LLM verdict unavailable; falling back to raw output analysis")
                     llm_result = None
 
             return self._finalize(

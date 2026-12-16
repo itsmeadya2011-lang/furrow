@@ -763,3 +763,46 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_doctor_prints_environment_diagnostics(runner: CliRunner, tmp_path: Path) -> None:
+    """The doctor command prints diagnostics without crashing."""
+    result = runner.invoke(main, ["doctor", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Furrow doctor" in result.output
+    assert "Python:" in result.output
+    assert "Workspace:" in result.output
+    assert "Provider:" in result.output
+    assert "Model:" in result.output
+    assert "Anthropic key:" in result.output
+    assert "OpenAI key:" in result.output
+    assert "pyproject.toml:" in result.output
+    assert "tests/ dir:" in result.output
+    assert "Test command:" in result.output
+
+
+def test_doctor_prints_key_absence(runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The doctor command reports missing API keys without printing secrets."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    result = runner.invoke(main, ["doctor", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "not set" in result.output
+    # No secret material may be echoed.
+    assert "sk-" not in result.output
+    assert "sk-proj-" not in result.output
+
+
+def test_doctor_detects_pytest_for_pyproject_workspace(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """A workspace with pyproject.toml detects pytest as the test command."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    result = runner.invoke(main, ["doctor", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "pytest" in result.output

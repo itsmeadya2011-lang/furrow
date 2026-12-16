@@ -269,5 +269,75 @@ def web(host: str, port: int) -> None:
         sys.exit(1)
 
 
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def doctor(workspace: Path | None) -> None:
+    """Print environment diagnostics for troubleshooting Furrow.
+
+    Checks Python version, package importability, API key presence,
+    workspace layout, and resolved settings. No secrets are printed.
+    """
+    import sys as _sys
+    import os as _os
+
+    ws = Path(workspace) if workspace is not None else Path.cwd()
+    run_settings = _run_settings(workspace=ws)
+
+    click.echo("Furrow doctor")
+    click.echo(f"  Python:        {_sys.version.split()[0]}")
+    click.echo(f"  Workspace:     {ws.resolve()}")
+
+    try:
+        import furrow  # noqa: F401
+
+        _version = getattr(furrow, "__version__", "unknown")
+        click.echo(f"  Package:       furrow importable (version {_version})")
+    except ImportError:
+        click.secho("  Package:       furrow NOT importable", fg="red")
+
+    click.echo(f"  Provider:      {run_settings.provider}")
+    click.echo(f"  Model:         {run_settings.model}")
+    click.echo(f"  Planner model: {run_settings.planner_model}")
+    click.echo(f"  Worker model:  {run_settings.worker_model}")
+    click.echo(f"  Tester model:  {run_settings.tester_model}")
+    click.echo(f"  Max cycles:    {run_settings.max_cycles} (0 = unlimited)")
+    click.echo(f"  Max parallel:  {run_settings.max_parallel_tasks}")
+    click.echo(f"  Command timeout: {run_settings.command_timeout}s")
+    click.echo(f"  Test timeout:  {run_settings.test_timeout}s")
+
+    anthropic_key = bool(run_settings.anthropic_api_key or _os.getenv("ANTHROPIC_API_KEY"))
+    openai_key = bool(run_settings.openai_api_key or _os.getenv("OPENAI_API_KEY"))
+    click.echo(f"  Anthropic key: {'set' if anthropic_key else 'not set'}")
+    click.echo(f"  OpenAI key:    {'set' if openai_key else 'not set'}")
+
+    env_file = ws / ".env"
+    click.echo(f"  .env file:     {'present' if env_file.is_file() else 'absent'}")
+
+    pyproject = ws / "pyproject.toml"
+    click.echo(f"  pyproject.toml: {'present' if pyproject.is_file() else 'absent'}")
+
+    tests_dir = ws / "tests"
+    click.echo(f"  tests/ dir:    {'present' if tests_dir.is_dir() else 'absent'}")
+
+    try:
+        from furrow.agents.tester import TesterAgent
+
+        agent = TesterAgent(settings=run_settings, workspace=ws)
+        import asyncio
+
+        cmd = asyncio.run(agent.detect_command())
+        if cmd is None:
+            click.echo(f"  Test command:  none detected")
+        else:
+            click.echo(f"  Test command:  {' '.join(cmd)}")
+    except Exception as exc:  # pragma: no cover - diagnostics must not crash
+        click.secho(f"  Test command:  error detecting: {exc}", fg="red")
+
+
 if __name__ == "__main__":
     main()

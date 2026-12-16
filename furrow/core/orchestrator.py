@@ -363,7 +363,7 @@ class Orchestrator:
                     else:
                         pt.status = "pending"
                 elif old.status == "failed":
-                    if old.attempts <= max_retries:
+                    if (getattr(old, "attempts", 0) or 0) <= max_retries:
                         pt.status = "pending"
                     else:
                         pt.status = "failed"
