@@ -899,6 +899,15 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
         for substitution in _extract_command_substitutions(text):
             if _text_is_denied(substitution, workspace, depth + 1):
                 return True
+    else:
+        # At max depth, stop recursing (CPU protection) but fail closed:
+        # anything that still runs another substitution or a shell script is
+        # denied, even though its inner text is no longer inspected.
+        if _extract_command_substitutions(text):
+            return True
+        for segment in _split_command_segments(text):
+            if _shell_script_argument(segment) is not None:
+                return True
     return False
 
 

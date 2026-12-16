@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -638,6 +639,66 @@ def test_is_command_denied_checks_command_substitutions(tmp_path):
     """
     assert is_command_denied("echo $(fdisk /dev/sda)", tmp_path) is True
     assert is_command_denied("echo `fdisk /dev/sda`", tmp_path) is True
+
+
+def _nest_substitutions(inner: str, depth: int) -> str:
+    """Wrap ``inner`` in ``depth`` layers of ``echo $(...)``."""
+    text = inner
+    for _ in range(depth):
+        text = f"echo $( {text} )"
+    return text
+
+
+def test_is_command_denied_denies_substitutions_beyond_max_depth(tmp_path):
+    """Nested command substitutions are denied at every depth, including beyond max.
+
+    Once ``_MAX_SUBSTITUTION_DEPTH`` is reached the recursion stops, but the
+    inner text is no longer unchecked: any remaining substitution or shell
+    script at that depth is denied instead. Without this fail-closed stop a
+    denial can hide behind 4+ nested substitutions and actually execute.
+    """
+    from furrow.agents.worker import _MAX_SUBSTITUTION_DEPTH
+
+    assert _MAX_SUBSTITUTION_DEPTH == 3
+
+    # ``rm -rf /`` targets outside the workspace and is denied at every depth.
+    for depth in range(1, 9):
+        cmd = _nest_substitutions("rm -rf /", depth)
+        assert is_command_denied(cmd, tmp_path) is True, f"depth {depth}: '{cmd}' should be denied"
+
+    # Denials hidden behind nesting stay denied: fdisk and an outside-workspace
+    # redirect at depth 5.
+    assert is_command_denied(_nest_substitutions("fdisk /dev/sda", 5), tmp_path) is True
+    assert is_command_denied(_nest_substitutions("echo hi > /etc/passwd", 5), tmp_path) is True
+
+    # Benign shallow nesting is still allowed.
+    assert is_command_denied("echo $(echo ok)", tmp_path) is False
+    assert is_command_denied("cat <(echo hi)", tmp_path) is False
+    # Nesting that bottoms out with no remaining substitution at max depth is
+    # allowed; only a substitution/script still present at max depth is denied.
+    assert is_command_denied(_nest_substitutions("echo ok", 3), tmp_path) is False
+
+
+def test_is_command_denied_denies_deep_nested_shell_c(tmp_path):
+    """Nested ``bash -c`` scripts are denied once max depth is reached.
+
+    A shell ``-c`` script is not a separate segment, so it is inspected
+    recursively. At ``_MAX_SUBSTITUTION_DEPTH`` recursion stops, but any
+    segment that still runs a shell script is denied rather than unchecked.
+    """
+
+    def nest_c(script: str, layers: int) -> str:
+        text = script
+        for _ in range(layers):
+            text = f"bash -c {shlex.quote(text)}"
+        return text
+
+    # ``rm -rf /`` inside nested ``bash -c`` is denied at every layer; the 4th
+    # layer is only denied by the fail-closed stop at max depth.
+    for layers in range(1, 5):
+        assert is_command_denied(nest_c("rm -rf /", layers), tmp_path) is True, (
+            f"{layers} bash -c layers: '{nest_c('rm -rf /', layers)}' should be denied"
+        )
 
 
 def test_is_command_denied_checks_process_substitutions(tmp_path):
