@@ -1319,3 +1319,56 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+def test_client_usage_and_accumulate_usage_track_unpriced_calls(tmp_path, monkeypatch):
+    from furrow.config import Usage
+
+    class FakeClient:
+        def __init__(self):
+            self.total_usage = Usage(
+                input_tokens=10,
+                output_tokens=20,
+                calls=2,
+                unpriced_calls=3,
+                cost_usd=0.5,
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", client=FakeClient(), settings=settings, state_store=store)
+
+    assert orch._client_usage().unpriced_calls == 3
+
+    first = orch._accumulate_usage()
+    assert first.unpriced_calls == 3
+    assert orch._usage.unpriced_calls == 3
+
+    # Same cumulative client usage again: nothing new to accumulate.
+    second = orch._accumulate_usage()
+    assert second.unpriced_calls == 0
+    assert orch._usage.unpriced_calls == 3
+
+
+def test_client_usage_without_unpriced_calls_attribute_defaults_to_zero(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    class FakeClient:
+        def __init__(self):
+            # Duck-typed legacy usage without unpriced_calls.
+            self.total_usage = SimpleNamespace(
+                input_tokens=10, output_tokens=20, calls=1, cost_usd=0.5
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", client=FakeClient(), settings=settings, state_store=store)
+
+    assert orch._client_usage().unpriced_calls == 0
+    cycle = orch._accumulate_usage()
+    assert cycle.unpriced_calls == 0
+    assert orch._usage.unpriced_calls == 0

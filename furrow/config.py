@@ -109,9 +109,10 @@ class Usage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     calls: int = 0
+    unpriced_calls: int = 0
     cost_usd: float = 0.0
 
-    @field_validator("input_tokens", "output_tokens", "calls", mode="before")
+    @field_validator("input_tokens", "output_tokens", "calls", "unpriced_calls", mode="before")
     @classmethod
     def _coerce_int_fields(cls, v: Any) -> int:
         return _coerce_usage_int(v)
@@ -131,10 +132,12 @@ class Usage(BaseModel):
         self.input_tokens = _coerce_usage_int(self.input_tokens)
         self.output_tokens = _coerce_usage_int(self.output_tokens)
         self.calls = _coerce_usage_int(self.calls)
+        self.unpriced_calls = _coerce_usage_int(getattr(self, "unpriced_calls", 0))
         self.cost_usd = _coerce_usage_float(self.cost_usd)
         self.input_tokens += _coerce_usage_int(other.input_tokens)
         self.output_tokens += _coerce_usage_int(other.output_tokens)
         self.calls += _coerce_usage_int(other.calls)
+        self.unpriced_calls += _coerce_usage_int(getattr(other, "unpriced_calls", 0))
         self.cost_usd += _coerce_usage_float(other.cost_usd)
         return self
 

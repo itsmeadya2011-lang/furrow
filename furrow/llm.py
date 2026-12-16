@@ -19,7 +19,7 @@ from openai import AsyncOpenAI
 
 from furrow.config import Provider, Settings, Usage
 from furrow.config import settings as global_settings
-from furrow.costs import estimate_cost
+from furrow.costs import estimate_cost, has_price
 from furrow.logging import get_logger
 
 logger = get_logger(__name__)
@@ -406,6 +406,20 @@ class LLMClient:
 
         return await self._retry(call)
 
+    def _apply_cost(self, usage: Usage, model: str) -> None:
+        """Set ``cost_usd`` (and ``unpriced_calls``) on *usage* for *model*.
+
+        Never raises: on any failure (e.g. fake settings without
+        ``pricing_overrides``) ``cost_usd`` is 0.0 and ``unpriced_calls``
+        is left at its default.
+        """
+        try:
+            overrides = self.settings.pricing_overrides()
+            usage.cost_usd = estimate_cost(model, usage, overrides)
+            usage.unpriced_calls = 0 if has_price(model, overrides) else 1
+        except Exception:
+            usage.cost_usd = 0.0
+
     async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
         response = await self.anthropic.messages.create(
             model=model,
@@ -423,10 +437,7 @@ class LLMClient:
                 elif t is not None:
                     text += str(t)
         usage = _extract_anthropic_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        self._apply_cost(usage, model)
         self.total_usage.add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
@@ -456,10 +467,7 @@ class LLMClient:
         else:
             text = str(_content)
         usage = _extract_openai_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        self._apply_cost(usage, model)
         self.total_usage.add(usage)
         return LLMResponse(text=text, raw=response, usage=usage)
 
@@ -505,10 +513,7 @@ class LLMClient:
                     ToolCall(id=tid, name=name, arguments=args)
                 )
         usage = _extract_anthropic_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        self._apply_cost(usage, model)
         self.total_usage.add(usage)
         return LLMResponse(
             text=text,
@@ -571,10 +576,7 @@ class LLMClient:
                 )
             )
         usage = _extract_openai_usage(response)
-        try:
-            usage.cost_usd = estimate_cost(model, usage, self.settings.pricing_overrides())
-        except Exception:
-            usage.cost_usd = 0.0
+        self._apply_cost(usage, model)
         self.total_usage.add(usage)
         return LLMResponse(
             text=text,

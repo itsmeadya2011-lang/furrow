@@ -1389,3 +1389,85 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+async def test_complete_unknown_model_counts_one_unpriced_call():
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions.usage = _FakeOpenAIUsage(prompt_tokens=1000, completion_tokens=500)
+    client = LLMClient(
+        settings=Settings(provider=Provider.OPENAI, model="totally-unknown-model")
+    )
+    client._openai = fake
+
+    result = await client.complete("hi")
+
+    assert result == "ok"
+    assert client.total_usage.cost_usd == 0.0
+    assert client.total_usage.unpriced_calls == 1
+    assert client.total_usage.calls == 1
+
+
+async def test_complete_known_model_counts_no_unpriced_calls():
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions.usage = _FakeOpenAIUsage(prompt_tokens=1000, completion_tokens=500)
+    client = LLMClient(settings=Settings(provider=Provider.OPENAI, model="gpt-4o-mini"))
+    client._openai = fake
+
+    await client.complete("hi")
+
+    assert client.total_usage.cost_usd > 0
+    assert client.total_usage.unpriced_calls == 0
+
+
+async def test_complete_explicit_zero_pricing_counts_as_priced():
+    from furrow.costs import ModelPricing
+
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions.usage = _FakeOpenAIUsage(prompt_tokens=1000, completion_tokens=500)
+    client = LLMClient(
+        settings=Settings(
+            provider=Provider.OPENAI,
+            model="totally-unknown-model",
+            model_pricing={
+                "totally-unknown-model": ModelPricing(
+                    input_per_million=0.0, output_per_million=0.0
+                )
+            },
+        )
+    )
+    client._openai = fake
+
+    await client.complete("hi")
+
+    assert client.total_usage.cost_usd == 0.0
+    assert client.total_usage.unpriced_calls == 0
+
+
+async def test_chat_anthropic_unknown_model_counts_unpriced_call():
+    usage = _FakeAnthropicUsage(input_tokens=100, output_tokens=42)
+    response = _FakeAnthropicResponse("hello there", usage=usage)
+    client = LLMClient(
+        settings=Settings(provider=Provider.ANTHROPIC, model="totally-unknown-model")
+    )
+    client._anthropic = _FakeAnthropicClient(response)
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert result.usage.cost_usd == 0.0
+    assert result.usage.unpriced_calls == 1
+    assert client.total_usage.cost_usd == 0.0
+    assert client.total_usage.unpriced_calls == 1
+
+
+async def test_chat_openai_unknown_model_counts_unpriced_call():
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions.usage = _FakeOpenAIUsage(prompt_tokens=77, completion_tokens=33)
+    client = LLMClient(
+        settings=Settings(provider=Provider.OPENAI, model="totally-unknown-model")
+    )
+    client._openai = fake
+
+    result = await client.chat([{"role": "user", "content": "hi"}])
+
+    assert result.usage.cost_usd == 0.0
+    assert result.usage.unpriced_calls == 1
+    assert client.total_usage.unpriced_calls == 1

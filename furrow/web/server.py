@@ -215,8 +215,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const total = (Number(usage.input_tokens) || 0) +
       (Number(usage.output_tokens) || 0);
     const cost = Number(usage.cost_usd) || 0;
+    const unpriced = Number(usage.unpriced_calls) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
-      (cost > 0 ? ', $' + cost.toFixed(6) : '');
+      (cost > 0 ? ', $' + cost.toFixed(6) : '') +
+      (unpriced > 0 ? ' (' + unpriced + ' unpriced calls not included)' : '');
   }
 
   function renderTasks(tasks) {

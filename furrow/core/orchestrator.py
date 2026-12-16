@@ -93,6 +93,7 @@ class Orchestrator:
             input_tokens=getattr(raw, "input_tokens", 0),
             output_tokens=getattr(raw, "output_tokens", 0),
             calls=getattr(raw, "calls", 0),
+            unpriced_calls=getattr(raw, "unpriced_calls", 0),
             cost_usd=getattr(raw, "cost_usd", 0.0),
         )
 
@@ -102,6 +103,9 @@ class Orchestrator:
             input_tokens=max(0, cumulative.input_tokens - self._usage_seen.input_tokens),
             output_tokens=max(0, cumulative.output_tokens - self._usage_seen.output_tokens),
             calls=max(0, cumulative.calls - self._usage_seen.calls),
+            unpriced_calls=max(
+                0, cumulative.unpriced_calls - self._usage_seen.unpriced_calls
+            ),
             cost_usd=max(0.0, cumulative.cost_usd - self._usage_seen.cost_usd),
         )
         self._usage.add(cycle_usage)

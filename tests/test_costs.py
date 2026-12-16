@@ -8,6 +8,7 @@ from furrow.costs import (
     PRICING_SNAPSHOT_DATE,
     ModelPricing,
     estimate_cost,
+    has_price,
     price_for_model,
 )
 
@@ -241,3 +242,30 @@ def test_price_for_model_cached_default_and_override() -> None:
     assert overridden is not None
     assert overridden.input_per_million == 9.0
     assert overridden.output_per_million == 99.0
+
+
+def test_has_price_known_model_is_true() -> None:
+    assert has_price("gpt-4o-mini") is True
+    assert has_price("claude-sonnet-4-20250514") is True
+
+
+def test_has_price_unknown_model_is_false() -> None:
+    assert has_price("totally-unknown-model") is False
+
+
+def test_has_price_empty_none_and_non_str_are_false_and_never_raise() -> None:
+    assert has_price("") is False
+    assert has_price("   ") is False
+    assert has_price(None) is False  # type: ignore[arg-type]
+    assert has_price(123) is False  # type: ignore[arg-type]
+
+
+def test_has_price_explicit_zero_override_is_a_price() -> None:
+    overrides = {"my-free-model": ModelPricing(input_per_million=0.0, output_per_million=0.0)}
+    assert has_price("my-free-model", overrides) is True
+
+
+def test_has_price_priced_via_override_is_true() -> None:
+    overrides = {"my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)}
+    assert has_price("my-model", overrides) is True
+    assert has_price("my-model") is False

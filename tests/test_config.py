@@ -357,3 +357,47 @@ def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
     u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
     assert estimate_cost("gpt-4o", u) == 0.0
 
+
+def test_usage_unpriced_calls_defaults_to_zero() -> None:
+    from furrow.config import Usage
+
+    assert Usage().unpriced_calls == 0
+    assert Usage(unpriced_calls=3).unpriced_calls == 3
+
+
+def test_usage_unpriced_calls_coercion() -> None:
+    from furrow.config import Usage
+
+    assert Usage(unpriced_calls=-5).unpriced_calls == 0
+    assert Usage(unpriced_calls="bad").unpriced_calls == 0
+    assert Usage(unpriced_calls=float("inf")).unpriced_calls == 0
+    assert Usage(unpriced_calls=float("nan")).unpriced_calls == 0
+    assert Usage(unpriced_calls=2.9).unpriced_calls == 2
+    assert Usage(unpriced_calls=None).unpriced_calls == 0
+
+
+def test_usage_add_accumulates_unpriced_calls() -> None:
+    from furrow.config import Usage
+
+    a = Usage(calls=2, unpriced_calls=1)
+    b = Usage(calls=1, unpriced_calls=2)
+    result = a.add(b)
+    assert result is a
+    assert a.unpriced_calls == 3
+
+
+def test_usage_add_accepts_other_without_unpriced_calls() -> None:
+    from types import SimpleNamespace
+
+    from furrow.config import Usage
+
+    # Duck-typed fake without unpriced_calls (legacy test doubles).
+    fake = SimpleNamespace(input_tokens=3, output_tokens=7, calls=1, cost_usd=0.5)
+    a = Usage(input_tokens=10, output_tokens=5, calls=2, cost_usd=0.25, unpriced_calls=4)
+    result = a.add(fake)  # type: ignore[arg-type]
+    assert result is a
+    assert a.input_tokens == 13
+    assert a.output_tokens == 12
+    assert a.calls == 3
+    assert a.cost_usd == 0.75
+    assert a.unpriced_calls == 4

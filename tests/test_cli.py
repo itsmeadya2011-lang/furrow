@@ -763,3 +763,113 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_summary_notes_unpriced_calls_when_cost_positive(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    FakeOrchestrator.result = RunResult(
+        passed=True,
+        cycles=1,
+        tasks_completed=1,
+        summary="done",
+        stopped_reason="goal complete",
+        usage=Usage(
+            input_tokens=1000, output_tokens=500, calls=3, cost_usd=0.001234, unpriced_calls=2
+        ),
+    )
+
+    output = runner.invoke(main, ["start", "build a thing"]).output
+
+    assert "$0.001234" in output
+    assert "(cost excludes 2 unpriced calls)" in output
+
+
+def test_summary_notes_unpriced_calls_when_cost_zero(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    FakeOrchestrator.result = RunResult(
+        passed=True,
+        cycles=1,
+        tasks_completed=1,
+        summary="done",
+        stopped_reason="goal complete",
+        usage=Usage(input_tokens=1000, output_tokens=500, calls=2, cost_usd=0.0, unpriced_calls=2),
+    )
+
+    output = runner.invoke(main, ["start", "build a thing"]).output
+
+    assert "unpriced" in output
+    assert "unknown pricing for 2 unpriced calls" in output
+
+
+def test_summary_omits_unpriced_when_zero(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    FakeOrchestrator.result = RunResult(
+        passed=True,
+        cycles=1,
+        tasks_completed=1,
+        summary="done",
+        stopped_reason="goal complete",
+        usage=Usage(input_tokens=1000, output_tokens=500, calls=2, cost_usd=0.001234),
+    )
+
+    output = runner.invoke(main, ["start", "build a thing"]).output
+
+    assert "$0.001234" in output
+    assert "unpriced" not in output
+
+
+def test_status_notes_unpriced_calls_when_cost_zero(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        usage=Usage(input_tokens=1000, output_tokens=500, calls=2, cost_usd=0.0, unpriced_calls=2),
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "unpriced" in result.output
+    assert "unknown pricing for 2 unpriced calls" in result.output
+
+
+def test_status_notes_unpriced_calls_when_cost_positive(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        usage=Usage(
+            input_tokens=1000, output_tokens=500, calls=3, cost_usd=0.005678, unpriced_calls=1
+        ),
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "$0.005678" in result.output
+    assert "(cost excludes 1 unpriced calls)" in result.output
+
+
+def test_status_omits_unpriced_when_zero(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        usage=Usage(input_tokens=1000, output_tokens=500, calls=2, cost_usd=0.0),
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "unpriced" not in result.output

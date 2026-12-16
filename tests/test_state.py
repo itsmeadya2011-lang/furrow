@@ -172,6 +172,8 @@ def test_legacy_state_without_new_keys_loads(tmp_path: Path) -> None:
     assert loaded is not None
     assert loaded.no_progress == 0
     assert loaded.prev_sig == ""
+    # Legacy usage without unpriced_calls loads with the default 0.
+    assert loaded.usage.unpriced_calls == 0
 
 
 def test_tests_run_round_trips_through_save_and_load(tmp_path: Path) -> None:

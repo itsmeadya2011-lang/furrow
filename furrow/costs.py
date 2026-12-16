@@ -222,6 +222,17 @@ def price_for_model(
         return None
 
 
+def has_price(model: str, pricing: Mapping[str, ModelPricing] | None = None) -> bool:
+    """True when *model* has known pricing (an explicit $0.0 entry counts).
+
+    Never raises; mirrors :func:`price_for_model`.
+    """
+    try:
+        return price_for_model(model, pricing) is not None
+    except Exception:
+        return False
+
+
 def _token_count(usage: Any, field: str) -> float:
     """Read a token count from *usage* by duck typing (never negative, never non-finite)."""
     try:
