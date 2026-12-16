@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -50,6 +51,8 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._run_start: float | None = None
+        self._prev_state: RunState | None = None
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -170,10 +173,21 @@ class Orchestrator:
                                       message="no state file found, starting fresh"))
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        self._run_start = time.monotonic()
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
+                break
+            # Wall-clock timeout: stop the run when the overall time budget is spent.
+            run_timeout = self.settings.run_timeout
+            timed_out = (
+                run_timeout is not None
+                and self._run_start is not None
+                and time.monotonic() - self._run_start >= run_timeout
+            )
+            if timed_out:
+                self._stopped_reason = "run_timeout reached"
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
@@ -290,22 +304,41 @@ class Orchestrator:
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary)
-            try:
-                self.state_store.save(state)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                # The state was NOT written: report the failure (including the
-                # path that could not be written) and do NOT emit STATE_SAVED,
-                # which would tell consumers the state was saved when it was not.
-                self.event_bus.emit(
-                    Event(type=EventType.ERROR,
-                         message=f"could not save state to {self.state_store.path}: {e}")
-                )
-            else:
-                self.event_bus.emit(Event(type=EventType.STATE_SAVED,
-                                        data={"path": str(self.state_store.path)}))
-            if guard_tripped:
+            # Cost budget: stop the run when estimated LLM cost exceeds the budget.
+            max_cost = self.settings.max_cost_usd
+            cost_exceeded = bool(max_cost and self._usage.cost_usd > max_cost)
+            if cost_exceeded and not self._stopped_reason:
+                self._stopped_reason = "max_cost_usd reached"
+            # Dirty-check: skip the save when nothing changed since the last cycle.
+            # ``updated_at`` changes on every save, so it is excluded from the
+            # comparison; ``version`` is constant.
+            should_save = True
+            if self._prev_state is not None:
+                prev_dump = self._prev_state.model_dump(exclude={"updated_at"})
+                curr_dump = state.model_dump(exclude={"updated_at"})
+                if prev_dump == curr_dump:
+                    should_save = False
+                    self.event_bus.emit(Event(type=EventType.LOG,
+                                              message="no changes since last cycle - "
+                                                      "skipping state save"))
+            if should_save:
+                try:
+                    self.state_store.save(state)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # The state was NOT written: report the failure (including the
+                    # path that could not be written) and do NOT emit STATE_SAVED,
+                    # which would tell consumers the state was saved when it was not.
+                    self.event_bus.emit(
+                        Event(type=EventType.ERROR,
+                             message=f"could not save state to {self.state_store.path}: {e}")
+                    )
+                else:
+                    self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                            data={"path": str(self.state_store.path)}))
+            self._prev_state = state
+            if guard_tripped or cost_exceeded:
                 break
 
         if not self._stopped_reason:

@@ -1051,6 +1051,12 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "patch_file":
+            return await self._patch_file(
+                str(args.get("path", "")),
+                str(args.get("old_string", "")),
+                str(args.get("new_string", "")),
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -1203,6 +1209,36 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _patch_file(self, path: str, old_string: str, new_string: str) -> str:
+        """Replace *old_string* with *new_string* in *path*.
+
+        ``old_string`` must appear exactly once in the file; otherwise the
+        edit is rejected as ambiguous. Both strings are matched literally (no
+        regex). The file is rewritten in place and recorded as changed.
+        """
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        if not resolved.exists():
+            return "error: file not found"
+        try:
+            content = resolved.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            return f"error: {exc}"
+        count = content.count(old_string)
+        if count == 0:
+            return f"error: old_string not found in {path}"
+        if count > 1:
+            return f"error: old_string appears {count} times in {path} (ambiguous)"
+        content = content.replace(old_string, new_string, 1)
+        try:
+            resolved.write_text(content, encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"patched {path} ({len(new_string.encode('utf-8'))} bytes written)"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
