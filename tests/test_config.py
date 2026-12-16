@@ -357,3 +357,103 @@ def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
     u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
     assert estimate_cost("gpt-4o", u) == 0.0
 
+
+def _clear_api_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "FURROW_ANTHROPIC_API_KEY",
+        "FURROW_OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_settings_constructs_without_api_key(monkeypatch: pytest.MonkeyPatch):
+    # Construction (incl. the import-time global) must not require a key:
+    # non-live uses (CLI help/status, web, tests) rely on this.
+    _clear_api_key_env(monkeypatch)
+    s = Settings(_env_file=None)
+    assert s.provider == Provider.ANTHROPIC
+    assert s.anthropic_api_key is None
+
+
+def test_require_api_key_missing_raises(monkeypatch: pytest.MonkeyPatch):
+    _clear_api_key_env(monkeypatch)
+    s = Settings(_env_file=None, provider=Provider.ANTHROPIC)
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY is not set"):
+        s.require_api_key()
+
+    s_openai = Settings(_env_file=None, provider=Provider.OPENAI)
+    with pytest.raises(ValueError, match="OPENAI_API_KEY is not set"):
+        s_openai.require_api_key()
+
+
+def test_require_api_key_field_wins_over_env(monkeypatch: pytest.MonkeyPatch):
+    _clear_api_key_env(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-key")
+    s = Settings(
+        _env_file=None, provider=Provider.ANTHROPIC, anthropic_api_key="field-key"
+    )
+    assert s.require_api_key() == "field-key"
+
+
+def test_require_api_key_falls_back_to_bare_env(monkeypatch: pytest.MonkeyPatch):
+    _clear_api_key_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
+    s = Settings(_env_file=None, provider=Provider.OPENAI)
+    assert s.require_api_key() == "env-openai-key"
+
+
+def test_require_api_key_blank_field_falls_through_to_env(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _clear_api_key_env(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-key")
+    s = Settings(
+        _env_file=None, provider=Provider.ANTHROPIC, anthropic_api_key="   "
+    )
+    assert s.require_api_key() == "env-key"
+
+
+def test_require_api_key_blank_counts_as_missing(monkeypatch: pytest.MonkeyPatch):
+    _clear_api_key_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "  ")
+    s = Settings(
+        _env_file=None, provider=Provider.OPENAI, openai_api_key=""
+    )
+    with pytest.raises(ValueError, match="OPENAI_API_KEY is not set"):
+        s.require_api_key()
+
+
+def test_require_api_key_wrong_provider_key_does_not_satisfy(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _clear_api_key_env(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-anthropic-key")
+    s = Settings(
+        _env_file=None,
+        provider=Provider.OPENAI,
+        anthropic_api_key="field-anthropic-key",
+    )
+    with pytest.raises(ValueError, match="OPENAI_API_KEY is not set"):
+        s.require_api_key()
+
+
+def test_require_api_key_ollama_needs_no_key(monkeypatch: pytest.MonkeyPatch):
+    _clear_api_key_env(monkeypatch)
+    s = Settings(_env_file=None, provider=Provider.OLLAMA)
+    assert s.require_api_key() is None
+
+
+def test_require_api_key_explicit_provider_argument(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # LLMClient's per-provider properties resolve their own provider's key.
+    _clear_api_key_env(monkeypatch)
+    s = Settings(
+        _env_file=None, provider=Provider.ANTHROPIC, anthropic_api_key="field-key"
+    )
+    assert s.require_api_key(Provider.ANTHROPIC) == "field-key"
+    with pytest.raises(ValueError, match="OPENAI_API_KEY is not set"):
+        s.require_api_key(Provider.OPENAI)
+

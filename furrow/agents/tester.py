@@ -443,7 +443,13 @@ class TesterAgent:
                         prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
                     )
                     llm_result = parse_test_result(response)
-                except Exception:
+                except Exception as exc:  # fall back: never propagate LLM errors
+                    logger.warning(
+                        "LLM tester complete() raised %s: %s; falling back to local classification",
+                        type(exc).__name__,
+                        exc,
+                        exc_info=True,
+                    )
                     llm_result = None
 
             return self._finalize(

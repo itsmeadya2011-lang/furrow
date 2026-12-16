@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05
+# Upper bound (seconds) on how long the websocket may spend draining events
+# that are still queued after the run task has finished. Without it, a
+# producer that keeps emitting (or a drain that stalls) would hold the
+# websocket open forever even though the run is already over.
+DRAIN_TIMEOUT = 10.0
 
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
@@ -736,11 +741,33 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "error": None,
             }
         )
+        drain_deadline: float | None = None
         while True:
-            if run_task.done() and queue.empty():
-                break
+            if run_task.done():
+                if queue.empty():
+                    break
+                # The run is over but events are still queued: drain them in
+                # order, but only until the deadline. A producer that keeps
+                # emitting (or a stalled ``queue.get``) must not hold the
+                # websocket open forever.
+                now = asyncio.get_running_loop().time()
+                remaining = (
+                    DRAIN_TIMEOUT if drain_deadline is None else drain_deadline - now
+                )
+                if drain_deadline is None:
+                    drain_deadline = now + DRAIN_TIMEOUT
+                elif remaining <= 0:
+                    logger.warning(
+                        "websocket event drain exceeded %.3fs after the run "
+                        "finished; closing with events still queued",
+                        DRAIN_TIMEOUT,
+                    )
+                    break
+                timeout = min(POLL_INTERVAL, remaining)
+            else:
+                timeout = POLL_INTERVAL
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
+                event = await asyncio.wait_for(queue.get(), timeout=timeout)
             except asyncio.TimeoutError:
                 continue
             await websocket.send_json(event.to_dict())

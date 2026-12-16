@@ -346,6 +346,87 @@ def test_websocket_streams_events(
     assert done["data"]["passed"] is True
 
 
+async def test_websocket_drain_is_bounded_after_the_run_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queue that never drains cannot hold the websocket open forever.
+
+    The run task is already done and the queue still holds events whose
+    ``get`` blocks forever once they are gone: the handler must deliver the
+    queued events in order, stop draining at ``DRAIN_TIMEOUT``, and still
+    send the final "done" frame.
+    """
+    sentinel = RunResult(
+        passed=True,
+        cycles=1,
+        tasks_completed=1,
+        summary="sentinel",
+        stopped_reason="goal complete",
+    )
+    queued = [
+        Event(type=EventType.CYCLE_STARTED, data={"cycle": 1}),
+        Event(type=EventType.TASK_FINISHED, data={"task": "1"}),
+    ]
+
+    class StuckQueue:
+        """Never reports empty; ``get`` blocks forever once drained."""
+
+        def empty(self) -> bool:
+            return False
+
+        async def get(self) -> Event:
+            if queued:
+                return queued.pop(0)
+            await asyncio.sleep(30)
+            raise AssertionError("unreachable")
+
+    class FakeBus:
+        """Bus whose only subscriber queue is the stuck one."""
+
+        def subscribe(self) -> StuckQueue:
+            return StuckQueue()
+
+        def unsubscribe(self, queue: StuckQueue) -> None:
+            return None
+
+    class FakeWebSocket:
+        """Minimal websocket stand-in recording every frame sent to it."""
+
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive_json(self) -> dict[str, Any]:
+            return {"goal": "g"}
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            self.sent.append(payload)
+
+        async def close(self, code: int = 1000) -> None:
+            return None
+
+    monkeypatch.setattr(server, "EventBus", FakeBus)
+    monkeypatch.setattr(server, "DRAIN_TIMEOUT", 0.2)
+    monkeypatch.setattr(
+        server, "Orchestrator", lambda **kwargs: _SentinelOrchestrator(sentinel)
+    )
+    websocket = FakeWebSocket()
+
+    # The 2s guard turns a regression (unbounded drain) into a test failure
+    # instead of a hung suite; the drain itself gives up after ~0.2s.
+    await asyncio.wait_for(server.websocket_endpoint(cast(Any, websocket)), timeout=2)
+
+    assert [message["type"] for message in websocket.sent] == [
+        "cycle_started",
+        "task_finished",
+        "done",
+    ]
+    assert websocket.sent[-1]["message"] == "sentinel"
+    assert server._CURRENT.get("running") is False
+
+
 def test_websocket_requires_goal(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

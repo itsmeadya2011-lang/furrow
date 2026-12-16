@@ -22,8 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from furrow.logging import get_logger
+
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from furrow.config import Usage
+
+logger = get_logger(__name__)
 
 
 class ModelPricing(BaseModel):
@@ -171,9 +175,16 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
         if not isinstance(value, ModelPricing):
             try:
                 value = ModelPricing.model_validate(value)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Ignoring invalid pricing entry for model %r: %s", key, exc
+                )
                 continue
         if not _pricing_is_finite(value):
+            logger.warning(
+                "Ignoring pricing entry for model %r with non-finite or negative prices",
+                key,
+            )
             continue
         table[str(key)] = value
     return table

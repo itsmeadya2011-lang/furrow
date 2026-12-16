@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -194,6 +195,35 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def require_api_key(self, provider: Provider | None = None) -> str | None:
+        """Return the resolved API key for *provider* (default: ``self.provider``).
+
+        Resolution mirrors ``LLMClient``: the settings field first, then the
+        bare ``ANTHROPIC_API_KEY``/``OPENAI_API_KEY`` environment variable;
+        blank values count as missing. Ollama needs no key and returns
+        ``None``. Raises ``ValueError`` when no key is available.
+
+        This is deliberately not a construction-time (``model_validator``)
+        check: the module-level ``settings = Settings()`` runs at import
+        time, and non-live uses (CLI help/status, the web UI, tests that
+        inject fake clients) must keep working without keys. Live entry
+        points should call this to fail fast instead of failing lazily on
+        first provider use.
+        """
+        resolved = self.provider if provider is None else provider
+        if resolved == Provider.OLLAMA:
+            return None
+        if resolved == Provider.ANTHROPIC:
+            field_value, env_name = self.anthropic_api_key, "ANTHROPIC_API_KEY"
+        elif resolved == Provider.OPENAI:
+            field_value, env_name = self.openai_api_key, "OPENAI_API_KEY"
+        else:  # pragma: no cover - pydantic restricts provider to the enum
+            raise ValueError(f"unsupported provider: {resolved!r}")
+        for candidate in (field_value, os.getenv(env_name)):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate
+        raise ValueError(f"{env_name} is not set")
 
 
 settings = Settings()

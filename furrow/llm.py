@@ -282,9 +282,7 @@ class LLMClient:
     @property
     def anthropic(self) -> AsyncAnthropic:
         if self._anthropic is None:
-            api_key = self.settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
-            if not api_key:
-                raise ValueError("ANTHROPIC_API_KEY is not set")
+            api_key = self.settings.require_api_key(Provider.ANTHROPIC)
             self._anthropic = AsyncAnthropic(
                 api_key=api_key, timeout=self.settings.request_timeout
             )
@@ -293,9 +291,7 @@ class LLMClient:
     @property
     def openai(self) -> AsyncOpenAI:
         if self._openai is None:
-            api_key = self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")
-            if not api_key:
-                raise ValueError("OPENAI_API_KEY is not set")
+            api_key = self.settings.require_api_key(Provider.OPENAI)
             self._openai = AsyncOpenAI(
                 api_key=api_key, timeout=self.settings.request_timeout
             )

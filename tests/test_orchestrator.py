@@ -7,7 +7,7 @@ import pytest
 from furrow.agents.planner import Plan
 from furrow.agents.tester import TestResult
 from furrow.agents.worker import WorkerResult
-from furrow.config import RunResult, Settings, TaskModel
+from furrow.config import RunResult, Settings, TaskModel, Usage
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
@@ -1319,3 +1319,105 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+class MutableFakeClient:
+    """Fake LLM client whose cumulative usage a cycle can charge against."""
+
+    def __init__(self):
+        self.total_usage = Usage()
+
+
+class ChargingPlanner(FakePlanner):
+    """Planner that charges a fixed usage amount to its client on every call."""
+
+    def __init__(self, client, amount):
+        super().__init__()
+        self._client = client
+        self._amount = amount
+
+    async def plan(self, goal, context=""):
+        self._client.total_usage.add(self._amount)
+        return await super().plan(goal, context=context)
+
+
+@pytest.mark.asyncio
+async def test_resume_with_new_client_counts_only_new_client_usage(tmp_path, monkeypatch):
+    # A resumed run restores the persisted total into _usage and seeds the
+    # delta baseline (_usage_seen) from the NEW client's current usage, so
+    # the first resumed cycle adds only what the new client spent: the
+    # persisted total must not be counted a second time.
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    first_client = MutableFakeClient()
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", client=first_client, settings=settings, state_store=store)
+    orch.planner = ChargingPlanner(
+        first_client, Usage(input_tokens=100, output_tokens=200, calls=10, cost_usd=1.0)
+    )
+    orch.tester = FakeTester(passed=True)
+    result1 = await orch.run()
+    assert result1.usage.input_tokens == 100
+    assert result1.usage.output_tokens == 200
+    assert result1.usage.calls == 10
+    assert result1.usage.cost_usd == 1.0
+
+    resumed_client = MutableFakeClient()  # fresh client: cumulative usage is zero
+    settings2 = make_settings(tmp_path, max_cycles=3)
+    orch2 = Orchestrator(goal="x", client=resumed_client, settings=settings2,
+                         state_store=store, resume=True)
+    assert orch2._usage.input_tokens == 100  # persisted total restored
+    assert orch2._usage_seen.input_tokens == 0  # baseline is the new client's usage
+    orch2.planner = ChargingPlanner(
+        resumed_client, Usage(input_tokens=30, output_tokens=40, calls=2, cost_usd=0.25)
+    )
+    orch2.tester = FakeTester(passed=True)
+    result2 = await orch2.run()  # cycles 2 and 3, each charging 30/40/2/$0.25
+
+    # 100 persisted + 30 + 30 new = 160; a double count would give 260 here,
+    # and baselining against the persisted total would leave it at 100.
+    assert result2.usage.input_tokens == 160
+    assert result2.usage.output_tokens == 280
+    assert result2.usage.calls == 14
+    assert result2.usage.cost_usd == 1.5
+    for entry in orch2.history[1:]:
+        assert entry.usage.input_tokens == 30
+        assert entry.usage.output_tokens == 40
+        assert entry.usage.calls == 2
+        assert entry.usage.cost_usd == 0.25
+    st = store.load()
+    assert st.usage.input_tokens == 160
+    assert st.usage.cost_usd == 1.5
+
+
+@pytest.mark.asyncio
+async def test_resume_reusing_client_baselines_on_its_current_usage(tmp_path, monkeypatch):
+    # When the resumed run reuses a client that already carries cumulative
+    # usage, the baseline seeded in __init__ is that current usage, so the
+    # next cycle adds only its own delta instead of recounting the client's
+    # whole cumulative total on top of the persisted one.
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    client = MutableFakeClient()
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = ChargingPlanner(
+        client, Usage(input_tokens=100, output_tokens=200, calls=10, cost_usd=1.0)
+    )
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+
+    settings2 = make_settings(tmp_path, max_cycles=2)
+    orch2 = Orchestrator(goal="x", client=client, settings=settings2,
+                         state_store=store, resume=True)
+    assert orch2._usage_seen.input_tokens == 100  # the reused client's current usage
+    orch2.planner = ChargingPlanner(
+        client, Usage(input_tokens=30, output_tokens=40, calls=2, cost_usd=0.25)
+    )
+    orch2.tester = FakeTester(passed=True)
+    result2 = await orch2.run()
+
+    assert result2.usage.input_tokens == 130
+    assert result2.usage.output_tokens == 240
+    assert result2.usage.calls == 12
+    assert result2.usage.cost_usd == 1.25

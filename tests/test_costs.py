@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
+import structlog
 
 from furrow.config import Usage
 from furrow.costs import (
@@ -10,6 +13,32 @@ from furrow.costs import (
     estimate_cost,
     price_for_model,
 )
+from furrow.logging import configure_logging
+
+
+@pytest.fixture(autouse=True)
+def _configure_structlog_for_testing() -> None:
+    """Configure structlog to use stdlib logging so caplog can capture warnings."""
+    configure_logging("WARNING")
+    # Replace JSONRenderer with a processor that passes through to stdlib logging
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.processors.UnicodeDecoder(),
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING),
+        context_class=dict,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
+    yield
+    # Reset to default configuration after test
+    configure_logging("INFO")
 
 
 def test_default_pricing_covers_the_mainstream_models() -> None:
@@ -241,3 +270,50 @@ def test_price_for_model_cached_default_and_override() -> None:
     assert overridden is not None
     assert overridden.input_per_million == 9.0
     assert overridden.output_per_million == 99.0
+
+
+def test_price_for_model_warns_and_skips_unparseable_pricing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    good = ModelPricing(input_per_million=1.0, output_per_million=2.0)
+    overrides = {"bad-model": "not-a-price", "good-model": good}
+    with caplog.at_level(logging.WARNING, logger="furrow.costs"):
+        assert price_for_model("bad-model", overrides) is None
+        assert price_for_model("good-model", overrides) is good
+    assert "bad-model" in caplog.text
+    assert "Ignoring invalid pricing entry" in caplog.text
+
+
+def test_price_for_model_warns_and_falls_back_for_non_finite_pricing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bad = ModelPricing.model_construct(
+        input_per_million=float("inf"), output_per_million=1.0
+    )
+    with caplog.at_level(logging.WARNING, logger="furrow.costs"):
+        # Bad override for a default model is skipped, so the built-in
+        # snapshot price still applies.
+        price = price_for_model("gpt-4o", {"gpt-4o": bad})
+    assert price is not None
+    assert price.input_per_million == 2.5
+    assert "gpt-4o" in caplog.text
+    assert "non-finite or negative" in caplog.text
+
+
+def test_price_for_model_warns_and_skips_negative_and_non_numeric_pricing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    negative = ModelPricing.model_construct(
+        input_per_million=-1.0, output_per_million=1.0
+    )
+    overrides = {
+        "neg-model": negative,
+        "nan-model": {"input_per_million": "abc", "output_per_million": 1.0},
+    }
+    with caplog.at_level(logging.WARNING, logger="furrow.costs"):
+        assert price_for_model("neg-model", overrides) is None
+        assert price_for_model("nan-model", overrides) is None
+    assert "neg-model" in caplog.text
+    assert "non-finite or negative" in caplog.text
+    assert "nan-model" in caplog.text
+    assert "Ignoring invalid pricing entry" in caplog.text

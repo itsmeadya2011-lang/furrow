@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
@@ -634,3 +635,34 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_run_llm_exception_is_logged_before_silent_fallback(tmp_path, monkeypatch, caplog):
+    """A raised LLM error is logged with traceback context before the
+    intentional fall back to local classification; the run never raises."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    test_logger = logging.getLogger("furrow.agents.tester.test-capture")
+    monkeypatch.setattr("furrow.agents.tester.logger", test_logger)
+
+    client = FakeLLMClient(raises=RuntimeError("llm is down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="furrow.agents.tester.test-capture"):
+        res = run(agent.run("goal", []))
+
+    assert isinstance(res, TestResult)
+    assert res.passed is True
+    records = [rec for rec in caplog.records if "complete() raised" in rec.getMessage()]
+    assert records, "expected the LLM failure to be logged before falling back"
+    assert records[0].levelno >= logging.WARNING
+    assert records[0].exc_info not in (None, (None, None, None))

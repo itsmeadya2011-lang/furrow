@@ -193,3 +193,59 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"passed": true, "summary": "ok", "failures": []}',
+        '{"passed": true, "summary": "ok"}',
+    ],
+)
+def test_parse_test_result_valid_json_branch(text):
+    r = parsing.parse_test_result(text)
+    assert isinstance(r, TestResult)
+    assert r.passed is True
+
+
+def test_parse_test_result_regex_passed_true_without_valid_json():
+    # "passed": true detected even when the response is not a JSON document.
+    r = parsing.parse_test_result('the model said: "passed": true')
+    assert r.passed is True
+
+
+def test_parse_test_result_regex_passed_false_without_valid_json():
+    # "passed": false detected even when the response is not a JSON document.
+    r = parsing.parse_test_result('the model said: "passed": false')
+    assert r.passed is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["passed: true", "passed:true", "passed = true", "passed=yes", "Passed: True"],
+)
+def test_parse_test_result_keyword_passed_true_spacing_variants(text):
+    # "passed:true" and other spacing variants must be recognised as a pass.
+    r = parsing.parse_test_result(text)
+    assert r.passed is True
+
+
+def test_parse_test_result_keyword_failed_true():
+    r = parsing.parse_test_result("failed: true")
+    assert r.passed is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["all tests passed", "tests passed", "success", "no failures", "no failure", "0 failed"],
+)
+def test_parse_test_result_success_keyword_heuristics(text):
+    r = parsing.parse_test_result(text)
+    assert r.passed is True
+
+
+def test_parse_test_result_garbage_with_failure_words_is_fail_safe():
+    r = parsing.parse_test_result("something went wrong: error in module")
+    assert r.passed is False
+    assert r.failures
+    assert any("error" in f.lower() for f in r.failures)
