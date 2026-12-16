@@ -237,6 +237,18 @@ class Orchestrator:
                 self._say(f"[red]Tests failed: {summary}[/red]")
             self._last_test_passed = test_result.passed
             self._tests_skipped = skipped
+            # If every task in the current plan was already completed (skipped)
+            # and the tests pass, no work was done this cycle: the goal is
+            # complete. Without this guard, an unlimited loop (max_cycles=0)
+            # would spin forever re-planning the same finished work.
+            if (
+                test_result.passed
+                and not skipped
+                and plan.tasks
+                and all(t.id in self._skip_ids for t in plan.tasks)
+            ):
+                self._stopped_reason = "goal complete"
+                break
             if skipped:
                 # A skipped run (e.g. no test runner detected) is not a failure:
                 # keep the original goal and drop the stale feedback so the loop
@@ -325,7 +337,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
-        return RunResult(
+        result = RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
             tasks_completed=completed,
@@ -338,6 +350,14 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+        self.event_bus.emit(
+            Event(
+                type=EventType.DONE,
+                message=self._stopped_reason,
+                data=result.model_dump(mode="json"),
+            )
+        )
+        return result
 
     def _context(self) -> str:
         if self._feedback:
