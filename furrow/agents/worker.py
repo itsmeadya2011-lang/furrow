@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 from pathlib import Path
 from typing import Any
@@ -938,12 +939,19 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self._iterations = 0
 
     async def run(self) -> WorkerResult:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                files_changed=sorted(self.files_changed),
+                error=str(exc),
+                iterations=self._iterations,
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -956,6 +964,7 @@ class WorkerAgent:
         iterations = 0
         for i in range(max_iters):
             iterations = i + 1
+            self._iterations = iterations
             response: LLMResponse = await self.client.chat(
                 messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
@@ -1041,6 +1050,14 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "move_file":
+            if "source" not in args or "destination" not in args:
+                return "error: missing source or destination"
+            source = args["source"]
+            destination = args["destination"]
+            if not isinstance(source, str) or not isinstance(destination, str):
+                return "error: invalid source or destination (expected strings)"
+            return await self._move_file(source, destination)
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -1194,6 +1211,42 @@ class WorkerAgent:
         self.files_changed.add(rel)
         return f"deleted {path}"
 
+    async def _move_file(self, source: str, destination: str) -> str:
+        src_resolved = resolve_in_workspace(self.workspace, source)
+        if src_resolved is None:
+            return "error: path escapes workspace"
+        dst_resolved = resolve_in_workspace(self.workspace, destination)
+        if dst_resolved is None:
+            return "error: path escapes workspace"
+        if not src_resolved.exists():
+            return "error: file not found"
+        base = self.workspace.resolve()
+        if src_resolved == base:
+            return "error: cannot move workspace root"
+        if src_resolved.is_dir():
+            return "error: path is a directory"
+        if dst_resolved == base:
+            return "error: cannot move to workspace root"
+        if src_resolved == dst_resolved:
+            return "error: source and destination are the same"
+        if dst_resolved.exists():
+            return "error: destination already exists"
+        # Create the destination parent directory only after confirming it stays
+        # inside the workspace.
+        dst_parent = dst_resolved.parent
+        if resolve_in_workspace(self.workspace, str(dst_parent)) is None:
+            return "error: destination parent escapes workspace"
+        try:
+            await asyncio.to_thread(dst_parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.move, str(src_resolved), str(dst_resolved))
+        except OSError as exc:
+            return f"error: {exc}"
+        src_rel = str(src_resolved.relative_to(base))
+        dst_rel = str(dst_resolved.relative_to(base))
+        self.files_changed.add(src_rel)
+        self.files_changed.add(dst_rel)
+        return f"moved {source} to {destination}"
+
     async def _run_command(self, command: str) -> str:
         if not command.strip():
             return "error: empty command"
@@ -1240,6 +1293,9 @@ class WorkerAgent:
             return f"error: {exc}"
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.CancelledError:
+            await self._kill_process_tree(proc, new_session)
+            raise
         except asyncio.TimeoutError:
             await self._kill_process_tree(proc, new_session)
             return "command timed out"

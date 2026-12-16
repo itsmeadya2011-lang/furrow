@@ -184,13 +184,50 @@ def parse_plan(text: str) -> Plan:
         tasks_data = data.get("tasks", [])
         if tasks_data is None:
             tasks_data = []
+
         tasks = []
         if isinstance(tasks_data, list):
+            # Pass 1: validate ids (non-empty, unique) before building models.
+            seen_ids: set[str] = set()
+            # Store (id, raw_dict) so the validated id is typed as str for mypy.
+            raw_tasks: list[tuple[str, dict[str, Any]]] = []
             for t in tasks_data:
-                if isinstance(t, dict):
-                    tasks.append(TaskModel(**t))
-                else:
+                if not isinstance(t, dict):
                     raise ValueError("Each task must be an object")
+                tid = t.get("id")
+                if not isinstance(tid, str) or not tid.strip():
+                    raise ValueError("Each task must have a non-empty string id")
+                if tid in seen_ids:
+                    raise ValueError(f"Duplicate task id: {tid!r}")
+                seen_ids.add(tid)
+                raw_tasks.append((tid, t))
+
+            known_ids = set(seen_ids)
+            for tid, t in raw_tasks:
+                # Only allow-list fields the planner may set; everything else
+                # (status, attempts, files_changed, result, error, ...) is
+                # reset to the model default so the LLM cannot inject state.
+                description = t.get("description")
+                if not isinstance(description, str):
+                    description = ""
+                files = t.get("files")
+                if not isinstance(files, list):
+                    files = []
+                deps = t.get("dependencies")
+                if isinstance(deps, list):
+                    deps = [d for d in deps if isinstance(d, str) and d in known_ids]
+                else:
+                    deps = []
+                tasks.append(
+                    TaskModel(
+                        id=tid,
+                        description=description,
+                        files=files,
+                        dependencies=deps,
+                        status="pending",
+                        attempts=0,
+                    )
+                )
         else:
             raise ValueError("tasks must be a list")
         return Plan(tasks=tasks, rationale=rationale)

@@ -111,4 +111,16 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "move_file",
+        "description": "move a file from one workspace path to another within the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "destination": {"type": "string"},
+            },
+            "required": ["source", "destination"],
+        },
+    },
 ]

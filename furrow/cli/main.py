@@ -39,6 +39,13 @@ def _run_settings(
     updates: dict[str, Any] = {}
     if model is not None:
         updates["model"] = model
+        # Agents address each role by its own model field (planner_model,
+        # worker_model, tester_model), never the top-level model, so an
+        # explicit --model override must reach all of them to take effect in a
+        # real run. Without --model these keep their distinct defaults.
+        updates["planner_model"] = model
+        updates["worker_model"] = model
+        updates["tester_model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
     if workspace is not None:

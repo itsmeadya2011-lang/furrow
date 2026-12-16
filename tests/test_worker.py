@@ -312,6 +312,49 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_cancellation_kills_and_reraises(tmp_path, monkeypatch):
+    """Regression: cancellation kills the process tree, then propagates unchanged.
+
+    A ``CancelledError`` from ``proc.communicate()`` (web Stop / Ctrl-C) used
+    to orphan the subprocess: only the timeout path killed the process group.
+    Cancellation must kill the tree via ``_kill_process_tree`` and re-raise so
+    orchestrator cancellation semantics stay intact.
+    """
+    from furrow.config import TaskModel
+
+    kill_calls = []
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            raise asyncio.CancelledError()
+
+    fake_proc = FakeProc()
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc
+
+    async def fake_kill_process_tree(proc, new_session):
+        kill_calls.append((proc, new_session))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(
+        WorkerAgent, "_kill_process_tree", staticmethod(fake_kill_process_tree)
+    )
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await agent._run_command("echo hi")
+    assert kill_calls == [(fake_proc, os.name == "posix")]
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")
@@ -339,6 +382,40 @@ async def test_client_exception(tmp_path):
     result = await agent.run()
     assert result.success is False
     assert "boom" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_client_exception_preserves_files_changed_and_iterations(tmp_path):
+    """Regression: the catch-all in ``run()`` must not drop accumulated progress.
+
+    A file written in an earlier iteration must still be credited in the
+    error result (so the orchestrator's union-across-attempts logic sees it),
+    and the iteration count must reflect the work actually done.
+    """
+    from furrow.config import TaskModel
+
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="write_file",
+                    arguments={"path": "hello.py", "content": "print('hi')"},
+                )
+            ],
+        ),
+        RuntimeError("boom"),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="write then boom")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert "boom" in (result.error or "")
+    assert result.files_changed == ["hello.py"]
+    assert result.iterations == 2
 
 
 @pytest.mark.asyncio
@@ -381,12 +458,13 @@ def test_worker_tools():
     assert sorted(names) == [
         "delete_file",
         "list_files",
+        "move_file",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -399,6 +477,7 @@ def test_worker_tools_include_search_and_delete():
     names = [t["name"] for t in WORKER_TOOLS]
     assert "search" in names
     assert "delete_file" in names
+    assert "move_file" in names
 
 
 def test_resolve_in_workspace():
@@ -1693,3 +1772,188 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_move_file_happy_path(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src.txt").write_text("move me")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("src.txt", "dst.txt")
+    assert out == "moved src.txt to dst.txt"
+    assert not (tmp_path / "src.txt").exists()
+    assert (tmp_path / "dst.txt").read_text() == "move me"
+    # Move credits both the removed source and the created destination.
+    assert agent.files_changed == {"src.txt", "dst.txt"}
+
+
+@pytest.mark.asyncio
+async def test_move_file_src_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("../outside.txt", "dst.txt")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_move_file_dst_escapes_workspace_keeps_src(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src.txt").write_text("move me")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("src.txt", "../outside.txt")
+    assert out == "error: path escapes workspace"
+    # Source untouched and nothing written outside.
+    assert (tmp_path / "src.txt").exists()
+    assert (tmp_path / "src.txt").read_text() == "move me"
+    assert not (tmp_path.parent / "outside.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_move_file_overwrite_refused(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src.txt").write_text("source content")
+    (tmp_path / "dst.txt").write_text("destination content")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("src.txt", "dst.txt")
+    assert out == "error: destination already exists"
+    # Neither file changed.
+    assert (tmp_path / "src.txt").exists()
+    assert (tmp_path / "src.txt").read_text() == "source content"
+    assert (tmp_path / "dst.txt").read_text() == "destination content"
+
+
+@pytest.mark.asyncio
+async def test_move_file_source_is_directory(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "srcdir").mkdir()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("srcdir", "dst.txt")
+    assert out == "error: path is a directory"
+    assert (tmp_path / "srcdir").is_dir()
+    assert not (tmp_path / "dst.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_move_file_missing_source(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("nope.txt", "dst.txt")
+    assert out == "error: file not found"
+
+
+@pytest.mark.asyncio
+async def test_move_file_source_equals_destination(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "same.txt").write_text("same")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("same.txt", "same.txt")
+    assert out == "error: source and destination are the same"
+    assert (tmp_path / "same.txt").read_text() == "same"
+
+
+@pytest.mark.asyncio
+async def test_move_file_workspace_root_src(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file(".", "dst.txt")
+    assert out == "error: cannot move workspace root"
+
+
+@pytest.mark.asyncio
+async def test_move_file_workspace_root_dst(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src.txt").write_text("x")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("src.txt", ".")
+    assert out == "error: cannot move to workspace root"
+    assert (tmp_path / "src.txt").read_text() == "x"
+
+
+@pytest.mark.asyncio
+async def test_move_file_bad_args_via_execute_tool(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    tc = ToolCall(id="t1", name="move_file", arguments={"source": "a.txt"})
+    assert await agent._execute_tool(tc) == "error: missing source or destination"
+    tc = ToolCall(id="t1", name="move_file", arguments={"destination": "b.txt"})
+    assert await agent._execute_tool(tc) == "error: missing source or destination"
+    tc = ToolCall(
+        id="t1",
+        name="move_file",
+        arguments={"source": 123, "destination": "b.txt"},
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: invalid source or destination (expected strings)"
+    tc = ToolCall(
+        id="t1",
+        name="move_file",
+        arguments={"source": "a.txt", "destination": None},
+    )
+    out = await agent._execute_tool(tc)
+    assert out == "error: invalid source or destination (expected strings)"
+
+
+@pytest.mark.asyncio
+async def test_move_file_creates_nested_destination_parents(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "src.txt").write_text("nested move")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="move")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._move_file("src.txt", "sub/deep/dst.txt")
+    assert out == "moved src.txt to sub/deep/dst.txt"
+    assert not (tmp_path / "src.txt").exists()
+    assert (tmp_path / "sub" / "deep" / "dst.txt").read_text() == "nested move"

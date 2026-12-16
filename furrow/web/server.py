@@ -4,6 +4,7 @@ The server exposes a tiny JSON API plus a websocket that streams every
 orchestrator event to the browser:
 
     GET  /            single page UI (inline HTML/CSS/JS)
+    GET  /healthz    liveness probe: {"status": "ok"}, no side effects
     GET  /api/state  persisted run state
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
@@ -592,6 +593,30 @@ async def _send_error(websocket: WebSocket, message: str) -> None:
     await websocket.close(code=1008)
 
 
+def _event_bus_dropped_count(orchestrator: Any) -> int:
+    """Dropped-event count of ``orchestrator``'s bus (0 when there is none).
+
+    ``Orchestrator`` stores its bus as the public ``event_bus`` attribute and
+    ``EventBus`` exposes ``dropped_count`` as a public property, so no new
+    wiring is needed here. Orchestrators without a bus (or no run at all)
+    report 0.
+    """
+    bus = getattr(orchestrator, "event_bus", None) if orchestrator is not None else None
+    dropped = getattr(bus, "dropped_count", 0) if bus is not None else 0
+    return int(dropped or 0)
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Liveness probe.
+
+    Deliberately touches nothing: it starts no run, reads no settings or
+    state and needs no LLM client, so it answers even before (or without)
+    any run having started.
+    """
+    return {"status": "ok"}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     """The single page UI."""
@@ -619,6 +644,7 @@ async def api_status() -> dict[str, Any]:
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "dropped_count": _event_bus_dropped_count(orchestrator),
     }
 
 

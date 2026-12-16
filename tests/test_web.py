@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 from furrow.config import RunResult, settings
-from furrow.core.events import Event, EventBus, EventType
+from furrow.core.events import MAX_QUEUE_SIZE, Event, EventBus, EventType
 from furrow.core.state import RunState, StateStore
 from furrow.web import server
 
@@ -317,6 +317,72 @@ def test_api_status_reports_run_error(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["error"] == "boom"
     server._reset_registry()
+
+
+def test_healthz_returns_ok(client: TestClient) -> None:
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_healthz_works_when_no_run_has_started(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The probe answers before any run and has no side effects."""
+    server._reset_registry()
+    assert server._CURRENT.get("running") is False
+    assert server._CURRENT.get("orchestrator") is None
+
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert fake_orchestrator.instances == [], "healthz must not start a run"
+    assert server._CURRENT.get("running") is False
+    assert server._CURRENT.get("orchestrator") is None
+    assert server._CURRENT.get("task") is None
+
+
+def test_api_status_includes_dropped_count_and_keeps_existing_fields(
+    client: TestClient,
+) -> None:
+    """``dropped_count`` is additive: existing fields keep values and types."""
+
+    class StubOrchestrator:
+        def __init__(self, bus: EventBus) -> None:
+            self.event_bus = bus
+
+        def status(self) -> dict[str, Any]:
+            return {"goal": "build it", "cycles": 1}
+
+    # No run yet: the new field is a plain 0 and existing fields are intact.
+    body = client.get("/api/status").json()
+    assert body["running"] is False
+    assert body["status"] is None
+    assert body["result"] is None
+    assert body["error"] is None
+    assert type(body["dropped_count"]) is int
+    assert body["dropped_count"] == 0
+
+    # A bus whose subscriber never drains drops everything past capacity.
+    bus = EventBus()
+    bus.subscribe()
+    for _ in range(MAX_QUEUE_SIZE + 5):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_count == 5
+    server._CURRENT["orchestrator"] = StubOrchestrator(bus)
+
+    response = client.get("/api/status")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["running"] is False
+    assert body["status"] == {"goal": "build it", "cycles": 1}
+    assert body["result"] is None
+    assert body["error"] is None
+    assert type(body["dropped_count"]) is int
+    assert body["dropped_count"] == 5
 
 
 def test_websocket_streams_events(

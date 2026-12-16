@@ -28,8 +28,10 @@ def test_json_surrounded_by_prose_parses():
 
 def test_nested_objects_and_arrays_parse():
     text = (
-        '{"tasks": [{"id": "t1", "description": "x", "files": ["a.py"], "dependencies": ["t0"]}], '
-        '"rationale": "hi"}'
+        '{"tasks": ['
+        '{"id": "t1", "description": "x", "files": ["a.py"], "dependencies": ["t0"]}, '
+        '{"id": "t0", "description": "zero"}'
+        '], "rationale": "hi"}'
     )
     plan = parsing.parse_plan(text)
     assert plan.tasks[0].files == ["a.py"]
@@ -73,6 +75,61 @@ def test_parse_plan_raises_on_garbage():
 def test_parse_plan_raises_on_tasks_not_a_list():
     with pytest.raises(ValueError):
         parsing.parse_plan('{"tasks": "not-a-list"}')
+
+
+def test_parse_plan_allowlist_forces_pending_and_clears_injected_state():
+    """The LLM must not be able to inject task state (status, attempts,
+    files_changed, result, error). Only id/description/files/dependencies are
+    taken; status is forced to pending, attempts to 0."""
+    text = (
+        '{"tasks": [{"id": "t1", "description": "do it", "status": "completed", '
+        '"attempts": 9, "files_changed": ["secrets.txt"], "result": "injected", '
+        '"error": "injected error", "files": ["a.py"], "dependencies": []}], '
+        '"rationale": "r"}'
+    )
+    plan = parsing.parse_plan(text)
+    t = plan.tasks[0]
+    assert t.id == "t1"
+    assert t.description == "do it"
+    assert t.files == ["a.py"]
+    assert t.dependencies == []
+    assert t.status == "pending"
+    assert t.attempts == 0
+    assert t.files_changed == []
+    assert t.result is None
+    assert t.error is None
+
+
+def test_parse_plan_rejects_empty_id():
+    with pytest.raises(ValueError):
+        parsing.parse_plan('{"tasks": [{"id": "", "description": "do it"}]}')
+
+
+def test_parse_plan_rejects_missing_id():
+    with pytest.raises(ValueError):
+        parsing.parse_plan('{"tasks": [{"description": "do it"}]}')
+
+
+def test_parse_plan_rejects_duplicate_ids():
+    with pytest.raises(ValueError):
+        parsing.parse_plan(
+            '{"tasks": ['
+            '{"id": "t1", "description": "first"}, '
+            '{"id": "t1", "description": "second"}'
+            "]}"
+        )
+
+
+def test_parse_plan_filters_unknown_dependencies():
+    """Dependencies referencing ids that are not in the plan are dropped."""
+    text = (
+        '{"tasks": ['
+        '{"id": "t1", "description": "one", "dependencies": ["t2", "missing"]}, '
+        '{"id": "t2", "description": "two"}'
+        "]}"
+    )
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].dependencies == ["t2"]
 
 
 def test_parse_test_result_json():

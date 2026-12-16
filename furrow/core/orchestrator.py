@@ -254,6 +254,12 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            else:
+                # Tests passed (and were not skipped): drop any stale failure
+                # feedback so the next planner call gets a clean goal/context,
+                # mirroring the skipped branch above.
+                self.goal = self.original_goal
+                self._feedback = ""
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
@@ -401,7 +407,8 @@ class Orchestrator:
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            wave_ids = {t.id for t in wave}
+            remaining = [t for t in remaining if t.id not in wave_ids]
         return waves
 
     async def _execute(self, plan: Plan) -> None:

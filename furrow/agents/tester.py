@@ -196,16 +196,29 @@ class TesterAgent:
         else:  # pragma: no cover - non-POSIX fallback
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
+        # Bounded reap: a killed child that refuses to exit must not hang
+        # cancellation / timeout handling forever (mirrors worker.py).
+        # ``suppress(Exception)`` also covers the wait_for TimeoutError.
         with contextlib.suppress(Exception):
-            await proc.wait()
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
-            parts = shlex.split(override)
-            if parts:
-                return parts
+            try:
+                parts = shlex.split(override)
+            except ValueError as exc:
+                # e.g. unbalanced quotes in FURROW_TEST_COMMAND: log and
+                # fall back to normal detection instead of failing the run.
+                logger.warning(
+                    "Invalid test_command override %r (%s); falling back to detection",
+                    override,
+                    exc,
+                )
+            else:
+                if parts:
+                    return parts
 
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
@@ -235,13 +248,27 @@ class TesterAgent:
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
-                scripts = pkg_data.get("scripts", {})
-                if "test" in scripts:
-                    if (self.workspace / "pnpm-lock.yaml").is_file():
-                        return ["pnpm", "test", "--silent"]
-                    if (self.workspace / "yarn.lock").is_file():
-                        return ["yarn", "test", "--silent"]
-                    return ["npm", "test", "--silent"]
+                if not isinstance(pkg_data, dict):
+                    # Valid JSON of the wrong shape (e.g. a list/scalar):
+                    # fall through to the lockfile/npm fallback below.
+                    logger.warning(
+                        "Ignoring package.json with unexpected shape (%s); expected an object",
+                        type(pkg_data).__name__,
+                    )
+                else:
+                    scripts = pkg_data.get("scripts", {})
+                    if not isinstance(scripts, dict):
+                        logger.warning(
+                            "Ignoring package.json scripts with unexpected shape (%s); "
+                            "expected an object",
+                            type(scripts).__name__,
+                        )
+                    elif "test" in scripts:
+                        if (self.workspace / "pnpm-lock.yaml").is_file():
+                            return ["pnpm", "test", "--silent"]
+                        if (self.workspace / "yarn.lock").is_file():
+                            return ["yarn", "test", "--silent"]
+                        return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
             # Fallback: npm test if package.json exists (Python case handled above)
@@ -423,6 +450,12 @@ class TesterAgent:
                     returncode = 1
                     stdout = b""
                     stderr = f"Test command timed out after {timeout:g}s.".encode()
+                except asyncio.CancelledError:
+                    # Cancellation must not orphan the test subprocess (or
+                    # its children): kill the tree synchronously-attempted
+                    # here, then propagate so callers see the cancellation.
+                    await self._kill_process_tree(proc)
+                    raise
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 
@@ -455,6 +488,12 @@ class TesterAgent:
                 timed_out=timed_out,
                 timeout=timeout,
             )
+        except asyncio.CancelledError:
+            # CancelledError is an Exception subclass: without this guard
+            # the handler below would swallow a cancellation (e.g. the
+            # re-raise after killing the tree on the communicate() path)
+            # and return a TestResult instead of propagating it.
+            raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             return TestResult(

@@ -58,6 +58,33 @@ class FakeTester:
                           skipped=self.skipped)
 
 
+class RecordingPlanner:
+    """A planner that records the goal and context it receives on each call."""
+
+    def __init__(self, tasks=None):
+        self.tasks = (
+            [TaskModel(id="t1", description="do t1")]
+            if tasks is None
+            else list(tasks)
+        )
+        self.calls = 0
+        self.goals = []
+        self.contexts = []
+
+    async def plan(self, goal, context=""):
+        self.calls += 1
+        self.goals.append(goal)
+        self.contexts.append(context)
+        return Plan(
+            tasks=[
+                TaskModel(id=t.id, description=t.description,
+                          dependencies=list(t.dependencies))
+                for t in self.tasks
+            ],
+            rationale="r",
+        )
+
+
 class BoomConsole:
     """A console whose print always fails, like a broken terminal."""
 
@@ -528,6 +555,40 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
     assert orch._feedback == ""
     assert result.skipped is True
     assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_fail_then_pass_clears_stale_feedback_for_next_planner_call(tmp_path, monkeypatch):
+    """fail -> pass -> pass: the 3rd planner call must get a clean goal/context.
+
+    Without the fix, a passing cycle leaves the previous cycle's failure
+    feedback in place, so the next planner call is still told about failing
+    tests that no longer exist.
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    planner = RecordingPlanner()
+    orch.planner = planner
+
+    verdicts = iter([False, True, True])
+
+    class FT(FakeTester):
+        async def run(self, goal, tasks):
+            return TestResult(passed=next(verdicts), summary="s",
+                              failures=["fail"], skipped=False)
+
+    orch.tester = FT()
+    result = await orch.run()
+    assert result.cycles == 3
+    assert planner.calls == 3
+    # Cycle 1 (fail): clean context; cycle 2: stale feedback present;
+    # cycle 3 (pass after pass): context cleared, goal restored to original.
+    assert planner.contexts[0] == ""
+    assert planner.contexts[1] != ""
+    assert planner.contexts[2] == ""
+    assert planner.goals[2] == "ORIG"
 
 
 @pytest.mark.asyncio
@@ -1115,6 +1176,29 @@ async def test_dependency_cycle_blocks_tasks_instead_of_hanging(tmp_path, monkey
     assert calls == []
     assert {t.id: t.status for t in orch.tasks} == {"t1": "blocked", "t2": "blocked"}
     assert result.tasks_blocked == 2
+
+
+def test_plan_waves_uses_id_membership_and_terminates_on_cycle():
+    """Wave membership is by id (not pydantic equality); a cycle terminates."""
+    orch = Orchestrator.__new__(Orchestrator)
+    # Two tasks sharing an id but not equal by value must both be schedulable
+    # together (id-set membership), then the dependent task follows.
+    t1a = TaskModel(id="a", description="first")
+    t1b = TaskModel(id="a", description="second")  # duplicate id, not equal
+    t2 = TaskModel(id="b", description="depends on a", dependencies=["a"])
+    waves = orch._plan_waves([t1a, t1b, t2])
+    assert len(waves) == 2
+    assert {t.id for t in waves[0]} == {"a"}
+    assert len(waves[0]) == 2  # both duplicate-id tasks in the same wave
+    assert waves[1][0].id == "b"
+
+    # A dependency cycle terminates: every remaining task is blocked.
+    cyc = Orchestrator.__new__(Orchestrator)
+    c1 = TaskModel(id="c1", description="one", dependencies=["c2"])
+    c2 = TaskModel(id="c2", description="two", dependencies=["c1"])
+    cwaves = cyc._plan_waves([c1, c2])
+    assert cwaves == []
+    assert {t.id: t.status for t in [c1, c2]} == {"c1": "blocked", "c2": "blocked"}
 
 
 @pytest.mark.asyncio

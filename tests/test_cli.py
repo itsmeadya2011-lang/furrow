@@ -303,6 +303,36 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_uses_model_for_all_roles(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    from furrow.config import settings as global_settings
+
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--model", "claude-opus-4-1", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    kwargs = fake_orchestrator.init_kwargs
+    assert kwargs["goal"] == "build a thing"
+    assert kwargs["resume"] is False
+    run_settings = kwargs["settings"]
+    assert run_settings.model == "claude-opus-4-1"
+    assert run_settings.planner_model == "claude-opus-4-1"
+    assert run_settings.worker_model == "claude-opus-4-1"
+    assert run_settings.tester_model == "claude-opus-4-1"
+    assert kwargs["state_store"].path == tmp_path / ".furrow" / "state.json"
+    # The global settings must not be mutated by a single run.
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

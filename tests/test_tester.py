@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import pytest
+
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -82,6 +84,37 @@ def test_detect_command_valid_package_json_with_test_script(tmp_path):
     assert cmd == ["npm", "test", "--silent"]
 
 
+def test_detect_command_package_json_not_a_dict_falls_back(tmp_path):
+    """Valid JSON that is not an object must not crash detection.
+
+    A list/scalar/null package.json falls through to the npm fallback
+    instead of raising AttributeError on ``.get``.
+    """
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    for payload in ("[]", '"hello"', "42", "null"):
+        (tmp_path / "package.json").write_text(payload)
+        cmd = run(agent.detect_command())
+        assert cmd == ["npm", "test", "--silent"], payload
+
+
+def test_detect_command_package_json_scripts_not_a_dict_falls_back(tmp_path):
+    """A package.json whose ``scripts`` is not an object must not crash.
+
+    Non-dict scripts fall through to the npm fallback instead of raising
+    TypeError on the membership check.
+    """
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    for payload in (
+        '{"scripts": "test"}',
+        '{"scripts": ["test"]}',
+        '{"scripts": 42}',
+        '{"scripts": null}',
+    ):
+        (tmp_path / "package.json").write_text(payload)
+        cmd = run(agent.detect_command())
+        assert cmd == ["npm", "test", "--silent"], payload
+
+
 def test_detect_cargo(tmp_path):
     (tmp_path / "Cargo.toml").write_text("[package]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
@@ -112,6 +145,23 @@ def test_detect_command_override_empty_string_falls_through(tmp_path):
     assert cmd is not None and "pytest" in cmd
 
 
+def test_detect_command_override_unbalanced_quotes_falls_back_to_pytest(tmp_path):
+    """An unbalanced-quote test_command override falls back to detection."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command='pytest -q "unclosed')
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_command_override_unbalanced_quotes_empty_workspace_returns_none(tmp_path):
+    """With no detectable runner, a bad override falls back to None."""
+    settings = Settings(_env_file=None, workspace=tmp_path, test_command='"pytest --x')
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is None
+
+
 def test_detect_bare_tests_dir_returns_pytest(tmp_path):
     """A bare tests/ directory with no language markers returns pytest."""
     (tmp_path / "tests").mkdir()
@@ -136,6 +186,15 @@ def test_detect_makefile_without_test_target_falls_through(tmp_path):
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
     assert cmd is None
+
+
+def test_detect_pytest_project_wins_over_makefile(tmp_path):
+    """A pytest project is preferred over a Makefile ``test:`` target."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
 
 
 def test_node_project_with_tests_dir_uses_npm_not_pytest(tmp_path):
@@ -286,6 +345,59 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+def test_run_cancellation_kills_process_tree_and_propagates(tmp_path, monkeypatch):
+    """A CancelledError from communicate() kills the tree and propagates.
+
+    The fake process raises CancelledError from communicate(), as a real
+    cancelled wait would. The run is driven via create_task so the
+    assertion does not depend on asyncio.run propagating a
+    spontaneously-cancelled main task (Python 3.13 wait_for semantics).
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    killed = {"pg": False, "kill": False}
+
+    class FakeProc:
+        pid = 12345
+        returncode = None
+
+        async def communicate(self):
+            raise asyncio.CancelledError()
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            killed["kill"] = True
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    def fake_killpg(pgid, sig):
+        killed["pg"] = True
+        raise OSError("no pg")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    async def scenario():
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(agent.run("goal", []))
+
+    run(scenario())
+    # killpg was attempted; its failure falls back to proc.kill().
+    assert killed["pg"] is True
+    assert killed["kill"] is True
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):
