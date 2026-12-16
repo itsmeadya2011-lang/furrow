@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from furrow import __version__
 from furrow.config import Plan, RunResult, TaskModel, TestResult, Usage
 
 
@@ -68,3 +69,9 @@ def test_plan_and_test_result_basic_construction():
     assert tr.passed is True
     assert tr.summary == "ok"
     assert tr.failures == []
+
+
+def test_version_is_defined():
+    """The package exposes a ``__version__`` string."""
+    assert isinstance(__version__, str)
+    assert __version__

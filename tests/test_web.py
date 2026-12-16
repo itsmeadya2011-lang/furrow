@@ -786,3 +786,13 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_does_not_poll(client: TestClient) -> None:
+    """The UI does not poll on a timer: status is refreshed only by events.
+
+    Regression guard: the README documents that the client does not poll on
+    a timer, so setInterval must not appear in the served script.
+    """
+    script = client.get("/").text.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "setInterval" not in script
