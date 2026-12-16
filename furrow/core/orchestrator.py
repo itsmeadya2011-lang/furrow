@@ -385,6 +385,7 @@ class Orchestrator:
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)
+        self.tasks = list(plan.tasks)
         self._active_ids = {t.id for t in plan.tasks}
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
