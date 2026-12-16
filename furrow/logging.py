@@ -24,8 +24,10 @@ try:
     import structlog
     _STRUCTLOG_AVAILABLE = True
 except ImportError:
-    structlog = None  # type: ignore[assignment]
+    structlog = None
     _STRUCTLOG_AVAILABLE = False
+
+_structlog: Any = structlog
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -42,19 +44,19 @@ def configure_logging(level: str = "INFO") -> None:
         _configure_stdlib_fallback(level)
         return
 
-    structlog.configure(
+    _structlog.configure(
         processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.UnicodeDecoder(),
-            structlog.processors.JSONRenderer(),
+            _structlog.contextvars.merge_contextvars,
+            _structlog.processors.add_log_level,
+            _structlog.processors.TimeStamper(fmt="iso"),
+            _structlog.processors.StackInfoRenderer(),
+            _structlog.processors.format_exc_info,
+            _structlog.processors.UnicodeDecoder(),
+            _structlog.processors.JSONRenderer(),
         ],
-        wrapper_class=structlog.make_filtering_bound_logger(log_level),
+        wrapper_class=_structlog.make_filtering_bound_logger(log_level),
         context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
+        logger_factory=_structlog.stdlib.LoggerFactory(),
         cache_logger_on_first_use=True,
     )
 
@@ -62,5 +64,5 @@ def configure_logging(level: str = "INFO") -> None:
 def get_logger(name: str) -> Any:
     """Return a structlog logger, falling back to stdlib if needed."""
     if _STRUCTLOG_AVAILABLE:
-        return structlog.get_logger(name)
+        return _structlog.get_logger(name)
     return logging.getLogger(name)
