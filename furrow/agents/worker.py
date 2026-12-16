@@ -83,8 +83,10 @@ _HOME_VAR_RE = re.compile(
 _REDIRECT_RE = re.compile(r"(?P<op>>>|>\|?|>&)\s*([^\s;|&<>]+)")
 
 # How deep command substitutions are followed: a substitution may contain
-# another substitution.
-_MAX_SUBSTITUTION_DEPTH = 3
+# another substitution. Past this depth we fail closed (see _text_is_denied)
+# instead of silently allowing unchecked nested text, which would let e.g.
+# ``echo $(echo $(echo $(rm -rf /)))`` bypass the guard entirely.
+_MAX_SUBSTITUTION_DEPTH = 10
 
 # Leading program names that are only wrappers: they run the command that
 # follows them, so a dangerous ``rm``/``chmod`` hides behind them.
@@ -890,15 +892,23 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
             return True
         # A shell invoked with ``-c`` runs its script argument, which is not a
         # separate segment: inspect it recursively with the same rules.
-        if depth < _MAX_SUBSTITUTION_DEPTH:
-            script = _shell_script_argument(segment)
-            if script is not None and _text_is_denied(script, workspace, depth + 1):
+        script = _shell_script_argument(segment)
+        if script is not None and script.strip():
+            if depth >= _MAX_SUBSTITUTION_DEPTH:
+                # Fail closed: this script would not be inspected.
+                return True
+            if _text_is_denied(script, workspace, depth + 1):
                 return True
     # The shell runs the substituted text, so it is checked as well.
-    if depth < _MAX_SUBSTITUTION_DEPTH:
-        for substitution in _extract_command_substitutions(text):
-            if _text_is_denied(substitution, workspace, depth + 1):
-                return True
+    substitutions = _extract_command_substitutions(text)
+    if depth >= _MAX_SUBSTITUTION_DEPTH:
+        # Fail closed: leftover substitutions would not be inspected, so
+        # dangerous text cannot hide past the depth limit. Empty
+        # substitutions are already skipped by _extract_command_substitutions.
+        return bool(substitutions)
+    for substitution in substitutions:
+        if _text_is_denied(substitution, workspace, depth + 1):
+            return True
     return False
 
 

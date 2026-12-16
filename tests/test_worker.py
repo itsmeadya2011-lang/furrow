@@ -674,6 +674,47 @@ def test_extract_command_substitutions_includes_process_substitutions():
     assert "cat" in substitutions
 
 
+def _wrap_command_substitution(inner: str, count: int) -> str:
+    cmd = inner
+    for _ in range(count):
+        cmd = f"echo $({cmd})"
+    return cmd
+
+
+def test_is_command_denied_deeply_nested_command_substitutions(tmp_path):
+    """Deeply nested command substitutions cannot bypass the depth guard.
+
+    ``echo $(...)`` wrapped around a dangerous command past the old depth
+    limit used to be silently allowed; it must fail closed at any depth,
+    while safe shallow nesting stays allowed.
+    """
+    assert is_command_denied(_wrap_command_substitution("rm -rf /", 4), tmp_path) is True
+    for inner in ("rm -rf /", "fdisk /dev/sda", "mkfs.ext4 /dev/sda"):
+        assert is_command_denied(_wrap_command_substitution(inner, 12), tmp_path) is True
+        assert is_command_denied(_wrap_command_substitution(inner, 15), tmp_path) is True
+    assert is_command_denied("echo $(echo $(echo hi))", tmp_path) is False
+    assert is_command_denied("echo $(date)", tmp_path) is False
+
+
+def test_is_command_denied_deeply_nested_process_substitutions(tmp_path):
+    """Process substitutions nested past the old limit fail closed too."""
+    cmd = "rm -rf /"
+    for _ in range(6):
+        cmd = f"cat <({cmd})"
+    assert is_command_denied(cmd, tmp_path) is True
+
+
+def test_is_command_denied_deeply_nested_shell_scripts(tmp_path):
+    """Nested ``bash -c`` scripts past the old limit fail closed too."""
+    import shlex
+
+    cmd = "rm -rf /"
+    for _ in range(12):
+        cmd = f"bash -c {shlex.quote(cmd)}"
+    assert is_command_denied(cmd, tmp_path) is True
+    assert is_command_denied("bash -c 'echo hi'", tmp_path) is False
+
+
 def test_is_command_denied_allows_redirect_inside_workspace(tmp_path):
     """A redirect whose target stays inside the workspace is allowed."""
     assert is_command_denied("echo hi > out.txt", tmp_path) is False
