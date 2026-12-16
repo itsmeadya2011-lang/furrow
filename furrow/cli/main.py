@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -133,30 +134,45 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
-    """Run the orchestrator and print the summary of the result."""
-    store = StateStore(run_settings.state_path())
-    orchestrator = Orchestrator(
-        goal=goal,
-        settings=run_settings,
-        state_store=store,
-        resume=resume,
-    )
-    try:
-        result = asyncio.run(_run_and_release(orchestrator))
-    except KeyboardInterrupt:
-        click.echo("Furrow stopped by user.")
-        sys.exit(0)
-    except Exception as exc:
-        click.secho(f"Furrow failed: {exc}", fg="red")
-        sys.exit(1)
-    _print_summary(result)
-    skipped = bool(getattr(result, "skipped", False))
-    tests_run = getattr(result, "tests_run", 0) or 0
-    if skipped or result.passed or tests_run == 0:
-        sys.exit(0)
-    else:
-        sys.exit(1)
+def _execute(goal: str, run_settings: Settings, resume: bool, every: int | None = None) -> None:
+    """Run the orchestrator and print the summary of the result.
+
+    When ``every`` is set (seconds), the run repeats on a schedule: after each
+    run finishes, wait ``every`` seconds and start again.  Each iteration runs
+    fresh (no resume) so a scheduled task re-evaluates the goal each cycle.
+    Press Ctrl+C to stop.
+    """
+    while True:
+        store = StateStore(run_settings.state_path())
+        orchestrator = Orchestrator(
+            goal=goal,
+            settings=run_settings,
+            state_store=store,
+            resume=resume,
+        )
+        try:
+            result = asyncio.run(_run_and_release(orchestrator))
+        except KeyboardInterrupt:
+            click.echo("Furrow stopped by user.")
+            sys.exit(0)
+        except Exception as exc:
+            click.secho(f"Furrow failed: {exc}", fg="red")
+            if every is None:
+                sys.exit(1)
+        _print_summary(result)
+        if every is None:
+            skipped = bool(getattr(result, "skipped", False))
+            tests_run = getattr(result, "tests_run", 0) or 0
+            if skipped or result.passed or tests_run == 0:
+                sys.exit(0)
+            else:
+                sys.exit(1)
+        click.echo(f"Next scheduled run in {every} seconds (Ctrl+C to stop)...")
+        try:
+            time.sleep(every)
+        except KeyboardInterrupt:
+            click.echo("Furrow stopped by user.")
+            sys.exit(0)
 
 
 @click.group()
@@ -170,6 +186,12 @@ def main() -> None:
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
+    "--every",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Re-run the goal every N seconds (run once when unset).",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -180,6 +202,7 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    every: int | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -190,7 +213,7 @@ def start(
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
     run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
-    _execute(goal=goal, run_settings=run_settings, resume=resume)
+    _execute(goal=goal, run_settings=run_settings, resume=resume, every=every)
 
 
 @main.command()
