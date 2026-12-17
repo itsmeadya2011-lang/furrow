@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -763,3 +764,113 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+class _FakeUrlopen:
+    """Fake ``urllib.request.urlopen`` returning a canned JSON response."""
+
+    def __init__(self, status: int, body: dict) -> None:
+        self.status = status
+        self._body = body
+
+    def read(self) -> bytes:
+        return json.dumps(self._body).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+
+def test_stop_when_server_unreachable_exits_1(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow stop`` fails when the web server cannot be reached."""
+    import urllib.error
+    import urllib.request
+
+    class _FakeURLError(urllib.error.URLError):
+        pass
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(_FakeURLError("connection refused")),
+    )
+
+    result = runner.invoke(main, ["stop", "--host", "127.0.0.1", "--port", "9999"])
+
+    assert result.exit_code == 1
+    assert "could not reach" in result.output
+
+
+def test_stop_stops_running_run(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow stop`` reports success when the server stopped a run."""
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeUrlopen(200, {"stopped": True}),
+    )
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 0
+    assert "Furrow run stopped." in result.output
+
+
+def test_stop_when_idle_reports_no_run(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow stop`` reports no run in progress when the server is idle."""
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeUrlopen(200, {"stopped": False, "error": "no run in progress"}),
+    )
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 0
+    assert "No run in progress" in result.output
+
+
+def test_stop_uses_custom_host_and_port(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow stop`` passes --host and --port to the request URL."""
+    import urllib.request
+
+    captured: dict[str, str] = {}
+
+    class _FakeResponse:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"stopped": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def fake_urlopen(req, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["url"] = req.full_url if hasattr(req, "full_url") else str(req)
+        captured["method"] = req.method if hasattr(req, "method") else "UNKNOWN"
+        captured["data"] = req.data.decode() if isinstance(req.data, bytes) else str(req.data)
+        return _FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    result = runner.invoke(main, ["stop", "--host", "10.0.0.1", "--port", "3000"])
+
+    assert result.exit_code == 0
+    assert captured["url"] == "http://10.0.0.1:3000/api/stop"
+    assert captured["method"] == "POST"

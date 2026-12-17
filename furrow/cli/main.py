@@ -4,6 +4,7 @@ Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
+    furrow stop            stop a run in progress on the web server
     furrow web             serve the web UI
 """
 
@@ -247,6 +248,45 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True)
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", help="Host of the running Furrow web server.")
+@click.option("--port", type=int, default=8000, help="Port of the running Furrow web server.")
+def stop(host: str, port: int) -> None:
+    """Stop the Furrow run currently in progress on the web server.
+
+    Sends ``POST /api/stop`` to a Furrow web server started with ``furrow web``.
+    Exits 0 whether a run was stopped or none was in progress; exits 1 when
+    the server cannot be reached.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+
+    url = f"http://{host}:{port}/api/stop"
+    data = json.dumps({}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            body = {}
+        click.secho(f"Furrow failed: {body.get('error', exc.reason)}", fg="red")
+        sys.exit(1)
+    except (OSError, urllib.error.URLError) as exc:
+        click.secho(f"Furrow failed: could not reach {url}: {exc}", fg="red")
+        sys.exit(1)
+
+    if body.get("stopped"):
+        click.echo("Furrow run stopped.")
+    else:
+        click.echo(f"No run in progress: {body.get('error', 'unknown')}")
 
 
 @main.command()

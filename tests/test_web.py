@@ -786,3 +786,16 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_does_not_poll_for_status(client: TestClient) -> None:
+    """The client does not poll on a timer; status updates arrive via events only.
+
+    Regression test: a previous version ran ``loadStatus()`` every 5 seconds via
+    ``setInterval``, contradicting the documented behaviour ("the client does not
+    poll on a timer"). Status is now fetched on page load, on task events, on
+    ``done``, and on reconnect — never on a timer.
+    """
+    script = client.get("/").text.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "setInterval" not in script, "the script must not poll for status"
+    assert "loadStatus" in script

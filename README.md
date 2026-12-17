@@ -80,6 +80,16 @@ furrow resume --workspace /path/to/project --max-cycles 5
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
 
+### `furrow stop`
+Stop a Furrow run that is currently in progress on the web server (started with `furrow web`).
+
+```bash
+furrow stop
+furrow stop --host 127.0.0.1 --port 8000
+```
+
+It sends `POST /api/stop` to the server and exits with status 0 whether a run was stopped or none was in progress, and with status 1 when the server cannot be reached.
+
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
 
