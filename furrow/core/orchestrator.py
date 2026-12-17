@@ -357,7 +357,10 @@ class Orchestrator:
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                    # Compare the file lists order-insensitively: the planner may
+                    # return the same files in a different order without that
+                    # being new work, so the task must still be skipped.
+                    if old_desc == pt.description and sorted(old_files) == sorted(pt.files):
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:

@@ -66,9 +66,12 @@ Show the persisted state of the last run for a workspace.
 ```bash
 furrow status
 furrow status --workspace /path/to/project
+furrow status --json          # machine-readable JSON (for scripts/CI)
 ```
 
 The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests.
+
+With `--json`, `status` prints one JSON object (`{"exists": bool, "state": <RunState> | null}`) instead of the human-readable text. `furrow start --json` and `furrow resume --json` print the finished `RunResult` as JSON (the same shape the web `/api/status` `result` uses) instead of the text summary; the exit codes are unchanged (`1` when the run ended `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`). `furrow --version` prints the package version.
 
 ### `furrow reset`
 Delete the persisted run state (`.furrow/state.json`) so the next `furrow start` begins fresh instead of resuming the previous run. It is idempotent: running it when there is no saved state succeeds without error.
@@ -125,6 +128,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_REQUEST_TIMEOUT` | `120.0` | Request timeout in seconds |
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
+| `FURROW_TEST_COMMAND` | (none) | Explicit test command (shell-split) that overrides auto-detection, e.g. `pytest -x -v` |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |

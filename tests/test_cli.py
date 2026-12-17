@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -947,3 +948,116 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_command_prints_the_package_version(runner: CliRunner) -> None:
+    """``furrow --version`` reports the package version."""
+    from furrow import __version__
+
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert __version__ in result.output
+    assert "furrow" in result.output.lower()
+
+
+def test_status_json_prints_the_persisted_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow status --json`` prints a single JSON object with the run state."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    body = json.loads(result.output)
+    assert body["exists"] is True
+    state = body["state"]
+    assert state["original_goal"] == "ship it"
+    assert state["goal"] == "ship it"
+    assert state["cycles"] == 2
+    assert [task["id"] for task in state["tasks"]] == ["t1"]
+    assert state["tasks"][0]["status"] == "completed"
+    assert "Furrow run status" not in result.output
+
+
+def test_status_json_without_state_prints_a_json_object(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """JSON output stays valid JSON even when no run has been persisted."""
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output) == {"exists": False, "state": None}
+
+
+def test_start_json_prints_the_run_result(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``furrow start --json`` prints the run result as JSON, not the text summary."""
+    FakeOrchestrator.result = RunResult(
+        passed=True,
+        cycles=3,
+        tasks_completed=2,
+        tasks_failed=0,
+        tasks_blocked=1,
+        tests_run=2,
+        summary="stopped: max_cycles reached",
+        stopped_reason="max_cycles reached",
+        files_changed=["furrow/config.py"],
+        usage=Usage(input_tokens=10, output_tokens=5, calls=2, cost_usd=0.001),
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 0
+    body = json.loads(result.output)
+    assert body["passed"] is True
+    assert body["cycles"] == 3
+    assert body["tests_run"] == 2
+    assert body["tasks_blocked"] == 1
+    assert body["files_changed"] == ["furrow/config.py"]
+    assert body["usage"]["calls"] == 2
+    assert "Run summary" not in result.output
+
+
+def test_start_json_keeps_the_failed_exit_code(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """JSON output does not change the exit code: a failing run exits 1."""
+    FakeOrchestrator.result = _make_result(passed=False, tests_run=2)
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 1
+    body = json.loads(result.output)
+    assert body["passed"] is False
+    assert body["tests_run"] == 2
+
+
+def test_start_json_exits_0_when_no_tests_ran(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A run that never executed tests exits 0 even when it did not pass."""
+    FakeOrchestrator.result = _make_result(passed=False, skipped=False, tests_run=0)
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output)["passed"] is False
+
+
+def test_resume_json_prints_the_run_result(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """``furrow resume --json`` prints the result as JSON and resumes the state."""
+    _write_state(tmp_path)
+    FakeOrchestrator.result = _make_result(passed=True, cycles=4, tests_run=5)
+
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    body = json.loads(result.output)
+    assert body["cycles"] == 4
+    assert body["tests_run"] == 5

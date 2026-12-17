@@ -236,6 +236,57 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_no_progress_guard_stops_an_unlimited_run(tmp_path, monkeypatch):
+    """``max_cycles=0`` means unlimited, but the no-progress guard must still
+    stop a run that makes no progress."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    # The guard trips on the third identical cycle (cycles 1 and 2 only advance
+    # the counter, so it stops as soon as it reaches 2).
+    assert result.cycles == 3
+    assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
+async def test_completed_task_is_not_executed_again_when_files_are_reordered(
+    tmp_path, monkeypatch
+):
+    """A completed task is skipped when the plan lists the same files in a different order."""
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(
+        [TaskModel(id="t1", description="do t1", files=["a.py", "b.py"])]
+    )
+    orch.tester = FakeTester(passed=False)
+    await orch.run()  # cycle 1: t1 runs and completes
+
+    assert orch.tasks[0].status == "completed"
+    assert len(calls) == 1
+
+    orch.planner = FakePlanner(
+        [TaskModel(id="t1", description="do t1", files=["b.py", "a.py"])]
+    )
+    await orch.run()  # cycle 2: same work, reordered files -> must be skipped
+
+    assert len(calls) == 1, "the reordered file list must not count as new work"
+    assert orch.tasks[0].status == "completed"
+
+
+@pytest.mark.asyncio
 async def test_state_persistence(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

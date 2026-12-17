@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -161,6 +163,19 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
+def _state_payload(state: RunState | None) -> dict[str, Any]:
+    """Return the machine-readable representation of a persisted run state."""
+    return {
+        "exists": state is not None,
+        "state": state.model_dump(mode="json") if state is not None else None,
+    }
+
+
+def _print_state_json(state: RunState | None) -> None:
+    """Print the persisted run state as JSON (or a JSON "no state" object)."""
+    click.echo(json.dumps(_state_payload(state), indent=2))
+
+
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -173,8 +188,14 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
-    """Run the orchestrator and print the summary of the result."""
+def _execute(
+    goal: str, run_settings: Settings, resume: bool, json_output: bool = False
+) -> None:
+    """Run the orchestrator and print the summary of the result.
+
+    With ``json_output`` the machine-readable run result is printed instead of
+    the human-readable summary; the exit code is unchanged.
+    """
     store = StateStore(run_settings.state_path())
     orchestrator = Orchestrator(
         goal=goal,
@@ -190,7 +211,10 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
-    _print_summary(result)
+    if json_output:
+        click.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+    else:
+        _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
     if skipped or result.passed or tests_run == 0:
@@ -200,6 +224,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
 
 
 @click.group()
+@click.version_option(__version__, prog_name="furrow")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
@@ -268,6 +293,12 @@ def main() -> None:
     default=None,
     help=MAX_TOKENS_HELP,
 )
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    help="Print the run result as JSON instead of the human-readable summary.",
+)
 def start(
     goal: str | None,
     model: str | None,
@@ -282,6 +313,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    json_output: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -306,7 +338,7 @@ def start(
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
         sys.exit(1)
-    _execute(goal=goal, run_settings=run_settings, resume=resume)
+    _execute(goal=goal, run_settings=run_settings, resume=resume, json_output=json_output)
 
 
 @main.command()
@@ -316,13 +348,25 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    help="Print the run state as JSON instead of the human-readable summary.",
+)
+def status(workspace: Path | None, json_output: bool) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
+        if json_output:
+            _print_state_json(None)
+            return
         click.echo("No furrow run state found.")
+        return
+    if json_output:
+        _print_state_json(state)
         return
     _print_state(state)
 
@@ -401,6 +445,12 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=MAX_TOKENS_HELP,
 )
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    help="Print the run result as JSON instead of the human-readable summary.",
+)
 def resume(
     workspace: Path | None,
     max_cycles: int | None,
@@ -412,6 +462,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    json_output: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
     try:
@@ -436,7 +487,7 @@ def resume(
         click.secho("No furrow run state found to resume.", fg="red")
         sys.exit(1)
     goal = state.original_goal or state.goal
-    _execute(goal=goal, run_settings=run_settings, resume=True)
+    _execute(goal=goal, run_settings=run_settings, resume=True, json_output=json_output)
 
 
 @main.command()
