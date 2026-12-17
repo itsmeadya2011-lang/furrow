@@ -29,6 +29,7 @@ MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
+    test_command: str | None = None,
     workspace: Path | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -41,6 +42,8 @@ def _run_settings(
         updates["model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
+    if test_command is not None:
+        updates["test_command"] = test_command
     if workspace is not None:
         updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
@@ -165,10 +168,14 @@ def main() -> None:
     configure_logging(settings.log_level)
 
 
+TEST_COMMAND_HELP = "Override the test command (e.g. 'pytest -q')."
+
+
 @main.command()
 @click.argument("goal", required=False)
 @click.option("--model", default=None, help="Override the LLM model.")
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option("--test-command", default=None, help=TEST_COMMAND_HELP)
 @click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
@@ -180,6 +187,7 @@ def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
+    test_command: str | None,
     workspace: Path | None,
     resume: bool,
 ) -> None:
@@ -189,7 +197,9 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        model=model, max_cycles=max_cycles, test_command=test_command, workspace=workspace
+    )
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -237,9 +247,12 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option("--test-command", default=None, help=TEST_COMMAND_HELP)
+def resume(workspace: Path | None, max_cycles: int | None, test_command: str | None) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    run_settings = _run_settings(
+        max_cycles=max_cycles, test_command=test_command, workspace=workspace
+    )
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

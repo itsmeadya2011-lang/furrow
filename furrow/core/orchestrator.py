@@ -325,7 +325,7 @@ class Orchestrator:
         files_changed = sorted(
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
-        return RunResult(
+        result = RunResult(
             passed=bool(self._last_test_passed),
             cycles=self.cycles,
             tasks_completed=completed,
@@ -338,6 +338,17 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+        self.event_bus.emit(
+            Event(
+                type=EventType.DONE,
+                data={
+                    "passed": result.passed,
+                    "summary": result.summary,
+                    "message": result.summary,
+                },
+            )
+        )
+        return result
 
     def _context(self) -> str:
         if self._feedback:
