@@ -168,7 +168,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let lastPayload = null;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
-  let statusTimer = null;
   let clientStarted = false;
 
   function append(line) {
@@ -359,6 +358,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
         line = 'task ' + text(data.task) + (ok ? ' completed: ' : ' FAILED: ') +
           truncate(data.summary, 200);
         color = ok ? '#57d38c' : '#e0685f';
+      } else if (type === 'task_skipped') {
+        line = 'task ' + text(data.task) + ' skipped (already completed)';
+        color = '#8a93a5';
       } else if (type === 'test_started') {
         line = 'running tests...';
       } else if (type === 'test_finished') {
@@ -447,7 +449,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   loadState();
   loadStatus();
-  statusTimer = setInterval(loadStatus, 5000);
 </script>
 </body>
 </html>

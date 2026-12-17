@@ -114,6 +114,7 @@ class Orchestrator:
             "goal": self.goal,
             "original_goal": self.original_goal,
             "cycles": self.cycles,
+            "tests_run": self._tests_run,
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
@@ -423,6 +424,8 @@ class Orchestrator:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
+                self.event_bus.emit(Event(type=EventType.TASK_SKIPPED,
+                                          data={"task": task.id}))
                 return
             async with sem:
                 task.status = "running"

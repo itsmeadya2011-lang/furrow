@@ -25,6 +25,7 @@ class EventType(str, Enum):
     PLAN_CREATED = "plan_created"
     TASK_STARTED = "task_started"
     TASK_FINISHED = "task_finished"
+    TASK_SKIPPED = "task_skipped"
     TEST_STARTED = "test_started"
     TEST_FINISHED = "test_finished"
     STATE_SAVED = "state_saved"
