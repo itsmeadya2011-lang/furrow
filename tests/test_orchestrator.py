@@ -280,6 +280,7 @@ async def test_events(tmp_path, monkeypatch):
     assert EventType.CYCLE_STARTED in types
     assert EventType.TASK_STARTED in types
     assert EventType.TASK_FINISHED in types
+    assert EventType.DONE in types
 
 
 @pytest.mark.asyncio
