@@ -80,6 +80,31 @@ furrow resume --workspace /path/to/project --max-cycles 5
 
 The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
 
+### `furrow schedule`
+Run Furrow on a recurring schedule using a cron expression or a fixed interval.
+The scheduler runs until interrupted (Ctrl+C). Provide either `--cron` or
+`--every`, but not both.
+
+```bash
+furrow schedule "Run nightly cleanup" --cron "0 2 * * *"
+furrow schedule "Hourly health check" --every 3600
+furrow schedule "Check for issues" --cron "*/15 * * * *" --max-cycles 5
+furrow schedule "Weekly audit" --cron "0 0 * * 0" --workspace /path/to/project
+```
+
+Options:
+- `--cron EXPR` — a 5-field cron expression (`minute hour day month weekday`)
+  where `0` for weekday means Sunday; `*/15` in the minute field fires every
+  15 minutes.
+- `--every SECONDS` — run every N seconds instead of a cron expression.
+- `--max-cycles N` — maximum number of cycles per scheduled run
+  (0 = unlimited; negative values are rejected).
+- `--workspace PATH` — project directory the agent works in.
+
+Each scheduled run executes the same `furrow start` lifecycle: plan, execute,
+test, persist state, and exit. The scheduler never blocks the event loop:
+each run executes in a worker thread.
+
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
 

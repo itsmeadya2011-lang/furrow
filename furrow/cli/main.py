@@ -250,6 +250,48 @@ def resume(workspace: Path | None, max_cycles: int | None) -> None:
 
 
 @main.command()
+@click.argument("goal")
+@click.option("--cron", default=None, help="Cron expression (5 fields: minute hour day month weekday).")
+@click.option("--every", type=float, default=None, help="Run every N seconds.")
+@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def schedule(
+    goal: str,
+    cron: str | None,
+    every: float | None,
+    max_cycles: int | None,
+    workspace: Path | None,
+) -> None:
+    """Run Furrow on a recurring schedule.
+
+    Provide either --cron (a 5-field cron expression) or --every (seconds
+    between runs). The scheduler runs until interrupted (Ctrl+C).
+    """
+    from furrow.scheduler import Scheduler
+
+    try:
+        scheduler = Scheduler(
+            goal=goal,
+            cron=cron,
+            every=every,
+            max_cycles=max_cycles,
+            workspace=workspace,
+        )
+        asyncio.run(scheduler.run_forever())
+    except KeyboardInterrupt:
+        click.echo("Furrow schedule stopped by user.")
+        sys.exit(0)
+    except Exception as exc:
+        click.secho(f"Furrow schedule failed: {exc}", fg="red")
+        sys.exit(1)
+
+
+@main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
 def web(host: str, port: int) -> None:

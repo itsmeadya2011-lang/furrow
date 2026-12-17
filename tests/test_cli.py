@@ -763,3 +763,82 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+# ---------------------------------------------------------------------------
+# schedule command
+# ---------------------------------------------------------------------------
+
+class FakeScheduler:
+    """Captures Scheduler construction args without running forever."""
+
+    last_kwargs: dict = {}
+
+    def __init__(self, goal, cron=None, every=None, max_cycles=None, workspace=None):
+        FakeScheduler.last_kwargs = {
+            "goal": goal,
+            "cron": cron,
+            "every": every,
+            "max_cycles": max_cycles,
+            "workspace": workspace,
+        }
+
+    async def run_forever(self):
+        return
+
+
+def test_schedule_requires_cron_or_every(runner):
+    """schedule with neither --cron nor --every exits with an error."""
+    result = runner.invoke(main, ["schedule", "build a thing"])
+    assert result.exit_code != 0
+    assert "either --cron or --every" in result.output
+
+
+def test_schedule_rejects_both_cron_and_every(runner):
+    """schedule with both --cron and --every exits with an error."""
+    result = runner.invoke(
+        main, ["schedule", "build a thing", "--cron", "0 2 * * *", "--every", "3600"]
+    )
+    assert result.exit_code != 0
+    assert "only one of" in result.output
+
+
+def test_schedule_with_cron(runner, monkeypatch):
+    """schedule --cron constructs a Scheduler with the cron expression."""
+    monkeypatch.setattr("furrow.scheduler.Scheduler", FakeScheduler)
+    FakeScheduler.last_kwargs = {}
+
+    result = runner.invoke(
+        main, ["schedule", "nightly cleanup", "--cron", "0 2 * * *"]
+    )
+    assert result.exit_code == 0
+    assert FakeScheduler.last_kwargs["goal"] == "nightly cleanup"
+    assert FakeScheduler.last_kwargs["cron"] == "0 2 * * *"
+    assert FakeScheduler.last_kwargs["every"] is None
+
+
+def test_schedule_with_every(runner, monkeypatch):
+    """schedule --every constructs a Scheduler with the interval."""
+    monkeypatch.setattr("furrow.scheduler.Scheduler", FakeScheduler)
+    FakeScheduler.last_kwargs = {}
+
+    result = runner.invoke(main, ["schedule", "hourly check", "--every", "3600"])
+    assert result.exit_code == 0
+    assert FakeScheduler.last_kwargs["goal"] == "hourly check"
+    assert FakeScheduler.last_kwargs["every"] == 3600.0
+    assert FakeScheduler.last_kwargs["cron"] is None
+
+
+def test_schedule_passes_max_cycles_and_workspace(runner, monkeypatch, tmp_path):
+    """schedule forwards --max-cycles and --workspace to the Scheduler."""
+    monkeypatch.setattr("furrow.scheduler.Scheduler", FakeScheduler)
+    FakeScheduler.last_kwargs = {}
+
+    result = runner.invoke(
+        main,
+        ["schedule", "build a thing", "--cron", "0 2 * * *", "--max-cycles", "3",
+         "--workspace", str(tmp_path)],
+    )
+    assert result.exit_code == 0
+    assert FakeScheduler.last_kwargs["max_cycles"] == 3
+    assert FakeScheduler.last_kwargs["workspace"] == tmp_path
