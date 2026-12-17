@@ -38,6 +38,33 @@ class FakeLLMClient:
         return [str(p) for p in Path(directory).rglob("*") if p.is_file()]
 
 
+class RelativeListFilesClient:
+    """Fake LLM client whose list_files returns paths relative to *directory*,
+    like the real LLMClient (furrow.llm.LLMClient.list_files).
+
+    ``files`` are workspace-relative paths; list_files(directory) returns the
+    files under *directory* expressed relative to it, sorted.
+    """
+
+    def __init__(self, workspace, files):
+        self.workspace = Path(workspace)
+        self.files = sorted(self.workspace / name for name in files)
+        self.calls = []
+
+    def list_files(self, directory):
+        self.calls.append(str(directory))
+        directory = Path(directory)
+        results = []
+        for path in self.files:
+            try:
+                path.relative_to(directory)
+            except ValueError:
+                continue  # not under the requested directory
+            results.append(os.path.relpath(path, directory))
+        results.sort()
+        return results
+
+
 class LoopingLLMClient(FakeLLMClient):
     """Fake client that always answers with the same tool-calling response."""
 
@@ -325,6 +352,76 @@ async def test_list_files_caps_at_500_entries(tmp_path):
     lines = out.splitlines()
     # 500 file lines plus one note telling the model 20 entries were omitted.
     assert len(lines) == 501
+    assert "20 more entries not shown" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_list_files_dot_is_workspace_relative(tmp_path):
+    """Listing the workspace root returns workspace-relative paths with no
+    "./" prefix, even though list_files returns paths relative to the
+    requested directory."""
+    (tmp_path / "top.py").write_text("x")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x")
+    (tmp_path / "src" / "sub").mkdir()
+    (tmp_path / "src" / "sub" / "b.py").write_text("x")
+
+    client = RelativeListFilesClient(tmp_path, ["top.py", "src/a.py", "src/sub/b.py"])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    out = await agent._list_files(".")
+    assert out.splitlines() == ["src/a.py", "src/sub/b.py", "top.py"]
+    assert not any(line.startswith("./") for line in out.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_list_files_subdirectory_is_prefixed(tmp_path):
+    """Listing a subdirectory prefixes entries with that directory's
+    workspace-relative path, including nested entries."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x")
+    (tmp_path / "src" / "sub").mkdir()
+    (tmp_path / "src" / "sub" / "b.py").write_text("x")
+
+    client = RelativeListFilesClient(tmp_path, ["src/a.py", "src/sub/b.py"])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+
+    out = await agent._list_files("src")
+    assert out.splitlines() == ["src/a.py", "src/sub/b.py"]
+
+    out = await agent._list_files("src/sub")
+    assert out.splitlines() == ["src/sub/b.py"]
+
+    # A trailing slash on the requested path must not change the result.
+    out = await agent._list_files("src/")
+    assert out.splitlines() == ["src/a.py", "src/sub/b.py"]
+
+
+@pytest.mark.asyncio
+async def test_list_files_caps_subdirectory_entries(tmp_path):
+    """The 500-entry cap and omission note still apply to a subdirectory."""
+    for i in range(520):
+        (tmp_path / "src" / f"f{i:04d}.txt").parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / f"f{i:04d}.txt").write_text("x")
+
+    client = RelativeListFilesClient(tmp_path, [f"src/f{i:04d}.txt" for i in range(520)])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="list")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    out = await agent._list_files("src")
+    lines = out.splitlines()
+    # 500 file lines plus one note telling the model 20 entries were omitted.
+    assert len(lines) == 501
+    assert all(line.startswith("src/f") for line in lines[:500])
     assert "20 more entries not shown" in lines[-1]
 
 

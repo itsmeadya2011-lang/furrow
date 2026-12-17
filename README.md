@@ -43,10 +43,18 @@ furrow start "Add JWT auth to the API"
 ```
 
 Options:
-- `--model` — override the LLM model
+- `--model` — override the LLM model (planner, worker, and tester models too)
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
+- `--max-parallel-tasks N` — maximum concurrent worker tasks per wave (>= 1); accepted by `furrow start` and `furrow resume`
+- `--max-worker-iterations N` — maximum tool-call iterations per worker task (>= 1); accepted by `furrow start` and `furrow resume`
+- `--max-retries N` — retries for transient LLM errors (>= 0); accepted by `furrow start` and `furrow resume`
+- `--max-task-retries N` — retries for a failed task before it is marked failed (>= 0); accepted by `furrow start` and `furrow resume`
+- `--request-timeout S` — LLM request timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
+- `--command-timeout S` — worker `run_command` timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
+- `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
+- `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
 
 If `goal` is omitted, Furrow will prompt for it.
 

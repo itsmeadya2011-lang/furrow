@@ -464,6 +464,36 @@ def _inline_script(client: TestClient) -> str:
     return html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
 
 
+def test_index_script_does_not_poll_status(client: TestClient) -> None:
+    """The inline script must not poll GET /api/status on a timer.
+
+    Documented behavior: the status header is refreshed by status fetches
+    triggered by websocket events (task started/finished, done) plus a single
+    fetch on page load -- never by a setInterval timer.
+    """
+    script = _inline_script(client)
+
+    assert "setInterval(" not in script, "the script polls on a timer"
+    assert "statusTimer" not in script, "the script still declares statusTimer"
+
+    # /api/status is fetched only inside loadStatus(), never polled on a timer.
+    assert script.count("/api/status") == 1, (
+        "the script fetches /api/status outside of loadStatus()"
+    )
+
+    # Page load still performs a single status fetch at startup.
+    assert script.strip().endswith("loadState();\n  loadStatus();"), (
+        "page load must end with loadState(); loadStatus()"
+    )
+
+    # Event-driven refreshes are preserved.
+    assert (
+        "if (msg.type === 'task_started' || msg.type === 'task_finished') {"
+        in script
+    )
+    assert "if (msg.type === 'done') {" in script
+
+
 def test_index_script_never_concatenates_a_raw_status_into_a_class_name(
     client: TestClient,
 ) -> None:

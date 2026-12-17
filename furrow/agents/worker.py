@@ -1114,11 +1114,27 @@ class WorkerAgent:
         total = len(entries)
         rels = []
         base = self.workspace.resolve()
+        # list_files returns paths relative to *resolved*, so entries must be
+        # expressed relative to the workspace. resolved was sandboxed against
+        # the workspace, so its workspace-relative path is the prefix for
+        # relative entries (empty for the workspace root itself, i.e. ".").
+        try:
+            prefix = str(resolved.relative_to(base))
+        except ValueError:
+            prefix = ""
+        prefix = "" if prefix in ("", ".") else prefix.rstrip("/") + "/"
         for e in entries[:MAX_LIST_ENTRIES]:
-            try:
-                rels.append(str(Path(e).relative_to(base)) if Path(e).is_absolute() else e)
-            except ValueError:
-                rels.append(str(e))
+            entry = Path(e)
+            if entry.is_absolute():
+                # Absolute entry: resolve against the workspace as before.
+                try:
+                    rels.append(str(entry.relative_to(base)))
+                except ValueError:
+                    rels.append(str(e))
+            else:
+                # Relative entry: it is relative to the requested directory,
+                # so prefix with that directory's workspace-relative path.
+                rels.append(str(Path(prefix) / e) if prefix else str(e))
         text = "\n".join(rels)
         omitted = total - len(rels)
         if omitted > 0:

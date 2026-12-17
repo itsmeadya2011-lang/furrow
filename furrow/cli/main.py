@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+from pydantic import ValidationError
 
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
@@ -25,24 +26,63 @@ from furrow.logging import configure_logging
 WORKSPACE_HELP = "Project directory the agent works in."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 
+MAX_PARALLEL_TASKS_HELP = "Maximum number of tasks executed in parallel (>= 1)."
+MAX_WORKER_ITERATIONS_HELP = "Maximum worker iterations per task (>= 1)."
+MAX_RETRIES_HELP = "Maximum retries for transient LLM errors (>= 0)."
+MAX_TASK_RETRIES_HELP = "Maximum times a failed task is retried before it is marked failed (>= 0)."
+REQUEST_TIMEOUT_HELP = "LLM request timeout in seconds (> 0)."
+COMMAND_TIMEOUT_HELP = "Worker command timeout in seconds (> 0)."
+TEST_TIMEOUT_HELP = "Test command timeout in seconds (> 0)."
+MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
+
 
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    *,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
     The module level ``settings`` object is never mutated: a fresh validated
-    instance is constructed for this run only.
+    instance is constructed for this run only. A provided ``model`` overrides
+    ``planner_model``, ``worker_model`` and ``tester_model`` as well as
+    ``model`` itself, so the `--model` flag actually reaches the agents.
     """
     updates: dict[str, Any] = {}
     if model is not None:
         updates["model"] = model
+        updates["planner_model"] = model
+        updates["worker_model"] = model
+        updates["tester_model"] = model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if max_parallel_tasks is not None:
+        updates["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
+    if request_timeout is not None:
+        updates["request_timeout"] = request_timeout
+    if command_timeout is not None:
+        updates["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        updates["test_timeout"] = test_timeout
+    if max_tokens is not None:
+        updates["max_tokens"] = max_tokens
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -167,7 +207,11 @@ def main() -> None:
 
 @main.command()
 @click.argument("goal", required=False)
-@click.option("--model", default=None, help="Override the LLM model.")
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model (also the planner, worker and tester models).",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -176,12 +220,68 @@ def main() -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_PARALLEL_TASKS_HELP,
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_WORKER_ITERATIONS_HELP,
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_RETRIES_HELP,
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_TASK_RETRIES_HELP,
+)
+@click.option(
+    "--request-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=REQUEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--command-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=COMMAND_TIMEOUT_HELP,
+)
+@click.option(
+    "--test-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=TEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--max-tokens",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_TOKENS_HELP,
+)
 def start(
     goal: str | None,
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    request_timeout: float | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
+    max_tokens: int | None,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -189,7 +289,23 @@ def start(
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)
-    run_settings = _run_settings(model=model, max_cycles=max_cycles, workspace=workspace)
+    try:
+        run_settings = _run_settings(
+            model=model,
+            max_cycles=max_cycles,
+            workspace=workspace,
+            max_parallel_tasks=max_parallel_tasks,
+            max_worker_iterations=max_worker_iterations,
+            max_retries=max_retries,
+            max_task_retries=max_task_retries,
+            request_timeout=request_timeout,
+            command_timeout=command_timeout,
+            test_timeout=test_timeout,
+            max_tokens=max_tokens,
+        )
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        sys.exit(1)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -237,9 +353,83 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-def resume(workspace: Path | None, max_cycles: int | None) -> None:
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_PARALLEL_TASKS_HELP,
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_WORKER_ITERATIONS_HELP,
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_RETRIES_HELP,
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_TASK_RETRIES_HELP,
+)
+@click.option(
+    "--request-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=REQUEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--command-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=COMMAND_TIMEOUT_HELP,
+)
+@click.option(
+    "--test-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=TEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--max-tokens",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_TOKENS_HELP,
+)
+def resume(
+    workspace: Path | None,
+    max_cycles: int | None,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    request_timeout: float | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
+    max_tokens: int | None,
+) -> None:
     """Resume the persisted Furrow run."""
-    run_settings = _run_settings(max_cycles=max_cycles, workspace=workspace)
+    try:
+        run_settings = _run_settings(
+            max_cycles=max_cycles,
+            workspace=workspace,
+            max_parallel_tasks=max_parallel_tasks,
+            max_worker_iterations=max_worker_iterations,
+            max_retries=max_retries,
+            max_task_retries=max_task_retries,
+            request_timeout=request_timeout,
+            command_timeout=command_timeout,
+            test_timeout=test_timeout,
+            max_tokens=max_tokens,
+        )
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        sys.exit(1)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:

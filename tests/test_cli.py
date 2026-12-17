@@ -303,6 +303,190 @@ def test_start_uses_max_cycles_and_workspace(
     assert global_settings.workspace == workspace_before
 
 
+def test_start_model_propagates_to_all_agent_models(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(main, ["start", "build a thing", "--model", "claude-opus-4-0"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "claude-opus-4-0"
+    assert run_settings.planner_model == "claude-opus-4-0"
+    assert run_settings.worker_model == "claude-opus-4-0"
+    assert run_settings.tester_model == "claude-opus-4-0"
+    # The global settings object must not be mutated.
+    assert global_settings.model == model_before
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
+def test_start_without_model_keeps_agent_defaults(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == global_settings.planner_model
+    assert run_settings.worker_model == global_settings.worker_model
+    assert run_settings.tester_model == global_settings.tester_model
+
+
+@pytest.mark.parametrize(
+    ("flag", "help_fragment"),
+    [
+        ("--max-retries", "transient LLM errors"),
+        ("--max-task-retries", "before it is marked failed"),
+        ("--model", "also the planner, worker and tester models"),
+    ],
+)
+def test_help_text_describes_retry_and_model_semantics(
+    runner: CliRunner, flag: str, help_fragment: str
+) -> None:
+    """The help text states what each option actually controls."""
+    result = runner.invoke(main, ["start", "--help"])
+
+    assert result.exit_code == 0
+    output = " ".join(result.output.split())
+    assert flag in output
+    assert help_fragment in output
+
+
+_START_TUNING_FLAGS = [
+    ("--max-parallel-tasks", "7", "max_parallel_tasks", 7),
+    ("--max-worker-iterations", "3", "max_worker_iterations", 3),
+    ("--max-retries", "5", "max_retries", 5),
+    ("--max-task-retries", "2", "max_task_retries", 2),
+    ("--request-timeout", "90.5", "request_timeout", 90.5),
+    ("--command-timeout", "60.0", "command_timeout", 60.0),
+    ("--test-timeout", "120.0", "test_timeout", 120.0),
+    ("--max-tokens", "8192", "max_tokens", 8192),
+]
+
+
+@pytest.mark.parametrize(("flag", "value", "field", "expected"), _START_TUNING_FLAGS)
+def test_start_tuning_flags_reach_settings(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+    flag: str,
+    value: str,
+    field: str,
+    expected: Any,
+) -> None:
+    from furrow.config import settings as global_settings
+
+    before = getattr(global_settings, field)
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--workspace", str(tmp_path), flag, value]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert getattr(run_settings, field) == expected
+    # The global settings must not be mutated by a single run.
+    assert getattr(global_settings, field) == before
+
+
+@pytest.mark.parametrize(("flag", "value", "field", "expected"), _START_TUNING_FLAGS)
+def test_resume_tuning_flags_reach_settings(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+    flag: str,
+    value: str,
+    field: str,
+    expected: Any,
+) -> None:
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    before = getattr(global_settings, field)
+
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), flag, value])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert getattr(run_settings, field) == expected
+    # The global settings must not be mutated by a single run.
+    assert getattr(global_settings, field) == before
+
+
+_START_OUT_OF_RANGE_FLAGS = [
+    ("--max-parallel-tasks", "0"),
+    ("--max-parallel-tasks", "-3"),
+    ("--max-worker-iterations", "0"),
+    ("--max-worker-iterations", "-1"),
+    ("--max-retries", "-1"),
+    ("--max-task-retries", "-1"),
+    ("--request-timeout", "0"),
+    ("--request-timeout", "-5.0"),
+    ("--command-timeout", "0"),
+    ("--test-timeout", "-0.5"),
+    ("--max-tokens", "0"),
+    ("--max-tokens", "-16"),
+]
+
+
+@pytest.mark.parametrize(("flag", "value"), _START_OUT_OF_RANGE_FLAGS)
+def test_start_rejects_out_of_range_tuning_flags(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    flag: str,
+    value: str,
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing", flag, value])
+
+    assert result.exit_code != 0
+    # No run was started.
+    assert fake_orchestrator.init_kwargs == {}
+
+
+@pytest.mark.parametrize(("flag", "value"), _START_OUT_OF_RANGE_FLAGS)
+def test_resume_rejects_out_of_range_tuning_flags(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+    flag: str,
+    value: str,
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), flag, value])
+
+    assert result.exit_code != 0
+    # No run was started.
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_run_settings_rejects_out_of_range_value_directly() -> None:
+    """_run_settings validates via pydantic and never mutates the global settings."""
+    from pydantic import ValidationError
+
+    from furrow.cli.main import _run_settings
+    from furrow.config import settings as global_settings
+
+    before = global_settings.max_parallel_tasks
+
+    with pytest.raises(ValidationError):
+        _run_settings(max_parallel_tasks=0)
+
+    assert global_settings.max_parallel_tasks == before
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
