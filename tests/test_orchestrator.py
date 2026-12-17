@@ -283,6 +283,22 @@ async def test_events(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_done_event_emitted_on_run_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    await orch.run()
+    types = []
+    while not q.empty():
+        types.append(q.get_nowait().type)
+    assert EventType.DONE in types
+
+
+@pytest.mark.asyncio
 async def test_planner_valueerror(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
