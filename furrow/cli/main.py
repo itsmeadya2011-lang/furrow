@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -316,11 +317,18 @@ def start(
     default=None,
     help=WORKSPACE_HELP,
 )
-def status(workspace: Path | None) -> None:
+@click.option("--json", "json_output", is_flag=True, default=None, help="Print status as JSON instead of human-readable text.")
+def status(workspace: Path | None, json_output: bool | None = None) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
+    if json_output:
+        if state is None:
+            click.echo(json.dumps({"error": "No furrow run state found"}))
+        else:
+            click.echo(json.dumps(state.model_dump(mode="json"), indent=2))
+        return
     if state is None:
         click.echo("No furrow run state found.")
         return
