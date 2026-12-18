@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import uvicorn
@@ -34,12 +35,16 @@ app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05
 
+#: Maximum number of recent events kept per run in the registry.
+_MAX_EVENTS = 50
+
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
     "orchestrator": None,
     "result": None,
     "task": None,
     "error": None,
+    "events": [],
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
@@ -558,9 +563,23 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+    """Run an orchestrator in the background, keeping recent events for API consumers.
+
+    Events are stored in the registry so that ``GET /api/status`` can surface
+    recent progress for background runs started via ``POST /api/start``.
+    """
     queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
+
+    def _store(event: Event) -> None:
+        events = _CURRENT.get("events")
+        if not isinstance(events, list):
+            events = []
+            _CURRENT["events"] = events
+        events.append(event.to_dict())
+        if len(events) > _MAX_EVENTS:
+            del events[: len(events) - _MAX_EVENTS]
+
+    drain = asyncio.create_task(_drain_with(queue, _store))
     try:
         return await _run_orchestrator(orchestrator)
     finally:
@@ -568,6 +587,16 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
         with contextlib.suppress(asyncio.CancelledError):
             await drain
         bus.unsubscribe(queue)
+
+
+async def _drain_with(
+    queue: asyncio.Queue[Event], on_event: Callable[[Event], None]
+) -> None:
+    """Consume events from *queue*, calling *on_event* for each one."""
+    while True:
+        event = await queue.get()
+        with contextlib.suppress(Exception):
+            on_event(event)
 
 
 def _build_orchestrator(
@@ -617,6 +646,7 @@ async def api_status() -> dict[str, Any]:
         "status": orchestrator.status() if orchestrator is not None else None,
         "result": result.model_dump(mode="json") if result is not None else None,
         "error": _CURRENT.get("error"),
+        "events": _CURRENT.get("events", []),
     }
 
 
@@ -662,6 +692,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             "result": None,
             "task": run_task,
             "error": None,
+            "events": [],
         }
     )
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
@@ -732,6 +763,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "result": None,
                 "task": run_task,
                 "error": None,
+                "events": [],
             }
         )
         while True:
