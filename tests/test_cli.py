@@ -349,6 +349,8 @@ def test_start_without_model_keeps_agent_defaults(
         ("--max-retries", "transient LLM errors"),
         ("--max-task-retries", "before it is marked failed"),
         ("--model", "also the planner, worker and tester models"),
+        ("--test-command", "Override the auto-detected test command"),
+        ("--log-level", "Log level for the run"),
     ],
 )
 def test_help_text_describes_retry_and_model_semantics(
@@ -372,6 +374,8 @@ _START_TUNING_FLAGS = [
     ("--command-timeout", "60.0", "command_timeout", 60.0),
     ("--test-timeout", "120.0", "test_timeout", 120.0),
     ("--max-tokens", "8192", "max_tokens", 8192),
+    ("--test-command", "pytest -q", "test_command", "pytest -q"),
+    ("--log-level", "DEBUG", "log_level", "DEBUG"),
 ]
 
 
@@ -947,3 +951,11 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_prints_version(runner: CliRunner) -> None:
+    """The `version` command prints the package version and exits cleanly."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert "furrow" in result.output
