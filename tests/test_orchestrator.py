@@ -364,7 +364,8 @@ async def test_console_reports_failed_task(tmp_path, monkeypatch):
     monkeypatch.setattr(orch, "_console", lambda: console)
     await orch.run()
     printed = "\n".join(console.messages)
-    assert "Task t1 failed: boom" in printed
+    assert "Task t1 failed" in printed
+    assert "boom" in printed
     assert "Tests failed: s" in printed
 
 

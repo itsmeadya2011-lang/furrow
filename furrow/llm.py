@@ -5,6 +5,7 @@ import inspect
 import json
 import math
 import os
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,9 @@ except ImportError:  # pragma: no cover - tenacity is a declared dependency
     _TENACITY_AVAILABLE = False
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+# Maximum characters to log for request/response bodies to avoid flooding logs
+MAX_LOG_CHARS = 2000
 
 #: Directories that never hold first-party source and would only flood a
 #: listing: version-control internals, caches, virtualenvs, dependency
@@ -62,6 +66,13 @@ IGNORED_DIRECTORIES = frozenset(
 #: Result type of a single LLM request (a plain string for `complete`, an
 #: :class:`LLMResponse` for `chat`).
 T = TypeVar("T")
+
+
+def _truncate(text: str, limit: int = MAX_LOG_CHARS) -> str:
+    """Truncate text for logging, preserving structure where possible."""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"... [truncated {len(text) - limit} chars]"
 
 
 @dataclass(slots=True)
@@ -333,7 +344,7 @@ class LLMClient:
             except Exception as exc:
                 logger.warning("Failed to close client %s: %s", attr, exc)
             setattr(self, attr, None)
-    async def _retry(self, call: Callable[[], Awaitable[T]]) -> T:
+    async def _retry(self, call: Callable[[], Awaitable[T]], operation: str = "LLM request") -> T:
         """Run ``call`` and retry it while the error looks transient.
 
         The call is retried up to ``settings.max_retries`` attempts. Errors that
@@ -353,12 +364,40 @@ class LLMClient:
 
         last_exc: Exception | None = None
         for attempt_index in range(max_attempts):
+            start_time = time.monotonic()
             try:
-                return await call()
+                result = await call()
+                elapsed = time.monotonic() - start_time
+                logger.debug(
+                    "%s succeeded on attempt %d/%d in %.2fs",
+                    operation,
+                    attempt_index + 1,
+                    max_attempts,
+                    elapsed,
+                )
+                return result
             except Exception as exc:
+                elapsed = time.monotonic() - start_time
                 last_exc = exc
-                if attempt_index + 1 >= max_attempts or not _is_retryable(exc):
+                is_retryable = _is_retryable(exc)
+                if attempt_index + 1 >= max_attempts or not is_retryable:
+                    logger.error(
+                        "%s failed after %d attempt(s) in %.2fs: %s",
+                        operation,
+                        attempt_index + 1,
+                        elapsed,
+                        exc,
+                    )
                     raise
+                logger.warning(
+                    "%s attempt %d/%d failed in %.2fs (retryable=%s): %s",
+                    operation,
+                    attempt_index + 1,
+                    max_attempts,
+                    elapsed,
+                    is_retryable,
+                    exc,
+                )
                 await asyncio.sleep(min(20.0, float(2 ** attempt_index)))
         if last_exc is not None:
             raise last_exc
@@ -407,12 +446,14 @@ class LLMClient:
         return await self._retry(call)
 
     async def _complete_anthropic(self, prompt: str, system: str, model: str) -> LLMResponse:
-        response = await self.anthropic.messages.create(
-            model=model,
-            max_tokens=self.settings.max_tokens,
-            system=system or "You are a helpful coding assistant.",
-            messages=[{"role": "user", "content": prompt}],
-        )
+        request_body = {
+            "model": model,
+            "max_tokens": self.settings.max_tokens,
+            "system": system or "You are a helpful coding assistant.",
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        logger.debug("Anthropic complete request: %s", _truncate(json.dumps(request_body, default=str)))
+        response = await self.anthropic.messages.create(**request_body)
         text = ""
         for block in getattr(response, "content", None) or []:
             btype = getattr(block, "type", None)
@@ -428,19 +469,27 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        logger.debug(
+            "Anthropic complete response: text_len=%d usage=%s cost=%.6f",
+            len(text),
+            usage,
+            usage.cost_usd,
+        )
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _complete_openai(
         self, client: AsyncOpenAI, prompt: str, system: str, model: str
     ) -> LLMResponse:
-        response = await client.chat.completions.create(
-            model=model,
-            max_tokens=self.settings.max_tokens,
-            messages=[
+        request_body = {
+            "model": model,
+            "max_tokens": self.settings.max_tokens,
+            "messages": [
                 {"role": "system", "content": system or "You are a helpful coding assistant."},
                 {"role": "user", "content": prompt},
             ],
-        )
+        }
+        logger.debug("OpenAI complete request: %s", _truncate(json.dumps(request_body, default=str)))
+        response = await client.chat.completions.create(**request_body)
         choices = getattr(response, "choices", None) or []
         if not choices:
             raise ValueError("provider response contained no choices")
@@ -461,6 +510,12 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        logger.debug(
+            "OpenAI complete response: text_len=%d usage=%s cost=%.6f",
+            len(text),
+            usage,
+            usage.cost_usd,
+        )
         return LLMResponse(text=text, raw=response, usage=usage)
 
     async def _chat_anthropic(
@@ -480,6 +535,7 @@ class LLMClient:
         }
         if request_tools:
             kwargs["tools"] = request_tools
+        logger.debug("Anthropic chat request: %s", _truncate(json.dumps(kwargs, default=str)))
         response = await self.anthropic.messages.create(**kwargs)
         text = ""
         tool_calls: list[ToolCall] = []
@@ -510,6 +566,14 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        logger.debug(
+            "Anthropic chat response: text_len=%d tool_calls=%d usage=%s cost=%.6f stop_reason=%s",
+            len(text),
+            len(tool_calls),
+            usage,
+            usage.cost_usd,
+            getattr(response, "stop_reason", None),
+        )
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -537,6 +601,7 @@ class LLMClient:
         }
         if request_tools:
             kwargs["tools"] = request_tools
+        logger.debug("OpenAI chat request: %s", _truncate(json.dumps(kwargs, default=str)))
         response = await client.chat.completions.create(**kwargs)
         choices = getattr(response, "choices", None) or []
         if not choices:
@@ -576,6 +641,14 @@ class LLMClient:
         except Exception:
             usage.cost_usd = 0.0
         self.total_usage.add(usage)
+        logger.debug(
+            "OpenAI chat response: text_len=%d tool_calls=%d usage=%s cost=%.6f finish_reason=%s",
+            len(text),
+            len(tool_calls),
+            usage,
+            usage.cost_usd,
+            getattr(choice, "finish_reason", None),
+        )
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -50,6 +51,11 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        # Enhanced metrics tracking
+        self._cycle_metrics: list[dict[str, Any]] = []
+        self._run_start_time: float = time.monotonic()
+        self._cycle_start_time: float = 0.0
+        self._task_start_times: dict[str, float] = {}
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -170,12 +176,14 @@ class Orchestrator:
                                       message="no state file found, starting fresh"))
 
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
+        self._run_start_time = time.monotonic()
 
         while True:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            self._cycle_start_time = time.monotonic()
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
@@ -255,6 +263,20 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            
+            # Record cycle metrics
+            cycle_duration = time.monotonic() - self._cycle_start_time
+            self._cycle_metrics.append({
+                "cycle": self.cycles,
+                "duration_seconds": cycle_duration,
+                "planned_tasks": planned,
+                "completed_tasks": sum(1 for t in self.tasks if t.status == "completed"),
+                "failed_tasks": sum(1 for t in self.tasks if t.status == "failed"),
+                "usage": cycle_usage.model_dump(),
+                "tests_passed": test_result.passed,
+                "tests_skipped": skipped,
+            })
+            
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -314,7 +336,9 @@ class Orchestrator:
             else:
                 self._stopped_reason = "goal complete"
 
+        total_duration = time.monotonic() - self._run_start_time
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
+        self._say(f"[dim]Total time: {total_duration:.1f}s, Cycles: {self.cycles}[/dim]")
 
         active = (
             [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
@@ -424,10 +448,16 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
                 return
+            task_start_time = time.monotonic()
+            self._task_start_times[task.id] = task_start_time
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()
-                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={"task": task.id}))
+                self.event_bus.emit(Event(type=EventType.TASK_STARTED, data={
+                    "task": task.id, 
+                    "description": self._clip(task.description, 60)
+                }))
+                self._say(f"[cyan]Running task {self._escape(task.id)}: {self._escape(self._clip(task.description, 60))}[/cyan]")
                 try:
                     result = await worker_for(task).run()
                 except asyncio.CancelledError:
@@ -460,15 +490,16 @@ class Orchestrator:
                     )
                     task_id = self._escape(task.id)
                     detail = self._escape(self._one_line(task.error))
+                    elapsed = time.monotonic() - task_start_time
                     if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+                        self._say(f"[yellow]Task {task_id} failed ({elapsed:.1f}s): {detail} - retrying[/yellow]")
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
                                          f"(attempt {task.attempts} of {max_retries + 1})")
                         )
                     else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        self._say(f"[red]Task {task_id} failed ({elapsed:.1f}s): {detail}[/red]")
                     return
                 try:
                     success = bool(getattr(result, "success", False))
@@ -496,17 +527,18 @@ class Orchestrator:
                     )
                     task_id = self._escape(task.id)
                     detail = self._escape(self._one_line(task.error or "unknown error"))
+                    elapsed = time.monotonic() - task_start_time
                     if task.status == "completed":
-                        self._say(f"[green]Task {task_id} completed[/green]")
+                        self._say(f"[green]Task {task_id} completed ({elapsed:.1f}s)[/green]")
                     elif task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+                        self._say(f"[yellow]Task {task_id} failed ({elapsed:.1f}s): {detail} - retrying[/yellow]")
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
                                          f"(attempt {task.attempts} of {max_retries + 1})")
                         )
                     else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        self._say(f"[red]Task {task_id} failed ({elapsed:.1f}s): {detail}[/red]")
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -534,15 +566,16 @@ class Orchestrator:
                     )
                     task_id = self._escape(task.id)
                     detail = self._escape(self._one_line(task.error))
+                    elapsed = time.monotonic() - task_start_time
                     if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+                        self._say(f"[yellow]Task {task_id} failed ({elapsed:.1f}s): {detail} - retrying[/yellow]")
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
                                          f"(attempt {task.attempts} of {max_retries + 1})")
                         )
                     else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        self._say(f"[red]Task {task_id} failed ({elapsed:.1f}s): {detail}[/red]")
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.
@@ -620,3 +653,46 @@ class Orchestrator:
             for t in wave:
                 if t.status in {"failed", "blocked"}:
                     unavailable.add(t.id)
+
+    def get_metrics(self) -> dict[str, Any]:
+        """Return detailed run metrics for progress tracking and debugging."""
+        total_duration = time.monotonic() - self._run_start_time
+        return {
+            "total_duration_seconds": total_duration,
+            "cycles": self.cycles,
+            "total_tasks": len(self.tasks),
+            "completed_tasks": sum(1 for t in self.tasks if t.status == "completed"),
+            "failed_tasks": sum(1 for t in self.tasks if t.status == "failed"),
+            "blocked_tasks": sum(1 for t in self.tasks if t.status == "blocked"),
+            "pending_tasks": sum(1 for t in self.tasks if t.status == "pending"),
+            "running_tasks": sum(1 for t in self.tasks if t.status == "running"),
+            "tests_run": self._tests_run,
+            "last_test_passed": self._last_test_passed,
+            "total_usage": self._usage.model_dump(),
+            "cycle_metrics": self._cycle_metrics,
+            "stopped_reason": self._stopped_reason,
+        }
+
+    def get_progress_summary(self) -> str:
+        """Return a human-readable progress summary."""
+        metrics = self.get_metrics()
+        lines = [
+            f"Goal: {self._clip(self.original_goal)}",
+            f"Cycles: {metrics['cycles']} | Duration: {metrics['total_duration_seconds']:.1f}s",
+            f"Tasks: {metrics['total_tasks']} total, "
+            f"{metrics['completed_tasks']} completed, "
+            f"{metrics['failed_tasks']} failed, "
+            f"{metrics['blocked_tasks']} blocked, "
+            f"{metrics['pending_tasks']} pending",
+            f"Tests run: {metrics['tests_run']} | Last test: {'passed' if metrics['last_test_passed'] else 'failed/skipped'}",
+            f"Tokens: {metrics['total_usage']['input_tokens'] + metrics['total_usage']['output_tokens']} "
+            f"({metrics['total_usage']['input_tokens']} in / {metrics['total_usage']['output_tokens']} out) | "
+            f"Cost: ${metrics['total_usage']['cost_usd']:.4f}",
+        ]
+        if self._cycle_metrics:
+            last = self._cycle_metrics[-1]
+            lines.append(
+                f"Last cycle ({last['cycle']}): {last['duration_seconds']:.1f}s, "
+                f"{last['completed_tasks']}/{last['planned_tasks']} tasks completed"
+            )
+        return "\n".join(lines)
