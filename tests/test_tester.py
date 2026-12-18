@@ -3,7 +3,14 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
+import pytest
+
+from furrow.agents.tester import (
+    TesterAgent,
+    _has_runner_failure,
+    _looks_like_failure,
+    resolve_test_timeout,
+)
 from furrow.config import Settings, TestResult
 
 
@@ -634,3 +641,133 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def _agent_with_output(tmp_path, monkeypatch, stdout, llm_response, returncode=0):
+    """Build a TesterAgent wired to a fixed command output and LLM response."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=returncode, stdout=stdout.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    agent = TesterAgent(
+        client=FakeLLMClient(response=llm_response),
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+    return agent
+
+
+def test_has_runner_failure_detects_explicit_runner_lines():
+    """Explicit runner failure lines are recognised precisely."""
+    assert _has_runner_failure("FAILED tests/test_x.py::test_y - AssertionError: boom")
+    assert _has_runner_failure("ERROR tests/test_x.py::test_y - RuntimeError: boom")
+    assert _has_runner_failure("  FAILED tests/test_x.py::test_y - AssertionError: boom")
+    assert _has_runner_failure("FAIL: test_x (test_x.TestFoo.test_x)")
+    assert _has_runner_failure("ERROR: test_y (test_x.TestBar.test_y)")
+    assert _has_runner_failure("1 failed, 1 passed in 0.12s")
+    assert _has_runner_failure("FAILED (failures=1, errors=0)")
+
+
+def test_has_runner_failure_ignores_green_incidental_output():
+    """Zero counters, file:line mentions and test names with 'error' are not failures."""
+    assert not _has_runner_failure("1 passed, 0 failed in 0.12s\n")
+    assert not _has_runner_failure("OK\n")
+    assert not _has_runner_failure("5 passed, 0 failed\n")
+    assert not _has_runner_failure("see src/mod.py:42 for details\n")
+    assert not _has_runner_failure("tests/test_error_handling.py::test_error_handling PASSED\n")
+    assert not _has_runner_failure("FAILED (errors=0)\n")
+    assert not _has_runner_failure("no failures, 0 errors\n")
+
+
+def test_green_verdict_with_raw_runner_failure_is_not_passed(tmp_path, monkeypatch):
+    """An explicit runner failure beats a green LLM verdict with exit status 0.
+
+    Regression for the contradiction where the LLM said "passed", the command
+    exited 0, the LLM listed no failures, and the raw output still contained
+    "FAILED tests/test_x.py::test_y - AssertionError: boom".
+    """
+    agent = _agent_with_output(
+        tmp_path,
+        monkeypatch,
+        (
+            "=========================== test session starts ============================\n"
+            "collected 2 items\n\n"
+            "tests/test_x.py .F                                                                 \n"
+            "\n"
+            "=================================== FAILURES ===================================\n"
+            "_____ test_y _______________________________________________________________\n"
+            "E   AssertionError: boom\n"
+            "\n"
+            "=========================== short test summary info ===========================\n"
+            "FAILED tests/test_x.py::test_y - AssertionError: boom\n"
+            "=========================== 1 failed, 1 passed in 0.12s ===========================\n"
+        ),
+        '{"passed": true, "summary": "everything is fine"}',
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert res.failures
+    assert any("test_y" in failure for failure in res.failures)
+    assert "raw runner output" in res.summary.lower()
+    assert "llm reported a pass" in res.summary.lower()
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "1 passed, 0 failed in 0.12s\n",
+        "OK\n",
+    ],
+)
+def test_green_verdict_with_clean_output_is_passed(tmp_path, monkeypatch, stdout):
+    """A clean green output must not be misread as a runner failure."""
+    agent = _agent_with_output(
+        tmp_path,
+        monkeypatch,
+        stdout,
+        '{"passed": true, "summary": "all green"}',
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is True
+    assert res.failures == []
+
+
+def test_green_verdict_with_incidental_file_line_is_passed(tmp_path, monkeypatch):
+    """A file:line mention or a test name containing 'error' is not a runner failure."""
+    agent = _agent_with_output(
+        tmp_path,
+        monkeypatch,
+        (
+            "see src/mod.py:42 for the configuration\n"
+            "tests/test_error_handling.py::test_error_handling PASSED\n"
+            "5 passed, 0 failed in 0.12s\n"
+        ),
+        '{"passed": true, "summary": "all green"}',
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is True
+    assert res.failures == []
+
+
+def test_green_exit_with_llm_listed_failures_is_not_passed(tmp_path, monkeypatch):
+    """An LLM failure list still fails the run even when the exit code is 0."""
+    agent = _agent_with_output(
+        tmp_path,
+        monkeypatch,
+        "FAILED tests/test_x.py::test_y - AssertionError: boom\n",
+        '{"passed": true, "summary": "all good", "failures": ["boom"]}',
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert "boom" in res.failures
+    assert "llm reported a pass but listed failing tests" in res.summary.lower()

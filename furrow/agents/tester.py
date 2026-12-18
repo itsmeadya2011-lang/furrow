@@ -55,6 +55,31 @@ _ALL_ZERO_SUMMARY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Explicit runner failure lines.  pytest's short test summary prints
+# "FAILED tests/test_x.py::test_y - AssertionError: ..." (and "ERROR ..."
+# for setup/teardown errors); unittest prints "FAIL: test_x (...)" /
+# "ERROR: test_y (...)".  These are strong evidence of a runner failure even
+# when the process exit status is zero and the LLM claims a pass (e.g. the
+# runner swallowed the failure).  Generic keywords are deliberately not used:
+# test names, logs and file:line references often contain "error"/"fail" in a
+# green run.
+_RUNNER_FAILURE_LINE_RE = re.compile(
+    r"^[ \t]*(?:FAILED|ERROR)\s+\S+::\S+"
+    r"|^[ \t]*(?:FAIL|ERROR):\s+\S+\s+\(",
+    re.MULTILINE,
+)
+
+# A summary counter reporting a non-zero failure/error count, e.g. pytest's
+# "1 failed, 1 passed in 0.12s" or unittest's "FAILED (failures=1, errors=0)".
+# Zero counters ("0 failed", "0 errors", "FAILED (errors=0)") do not match.
+_NONZERO_FAILURE_COUNT_RE = re.compile(
+    r"(?:"
+    r"\b[1-9]\d*\s+(?:fail(?:ed|ure|ures)?|error(?:s)?)\b"
+    r"|\b(?:fail(?:ed|ure|ures)?|error(?:s)?)\b\s*(?::|=)?\s*[1-9]\d*"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def resolve_test_timeout(settings: Settings) -> float:
     """Return the timeout (in seconds) allowed for the test command.
@@ -169,6 +194,31 @@ def parse_test_output(output: str) -> list[dict]:
                     break
 
     return failures
+
+
+def _has_runner_failure(output: str) -> bool:
+    """Return True when *output* contains an explicit runner failure report.
+
+    Recognised forms (matched on whole lines):
+
+    * pytest short summary: ``FAILED path::test - ...`` and
+      ``ERROR path::test - ...`` (node ids, so incidental text is excluded);
+    * unittest per-test results: ``FAIL: test_x (...)`` and
+      ``ERROR: test_y (...)``;
+    * a summary counter with a non-zero failure/error count, e.g. pytest's
+      ``1 failed, 1 passed in 0.12s`` or unittest's
+      ``FAILED (failures=1, errors=0)``.
+
+    Zero counters and negated phrases (``0 failed``, ``0 errors``,
+    ``no failures``, ``5 passed, 0 failed``) are ignored, as are incidental
+    mentions such as a file:line reference or a test name containing
+    ``error``.  This is intentionally narrower than keyword matching: a green
+    run must not be reported as failed because a log line happens to mention
+    an error.
+    """
+    return _RUNNER_FAILURE_LINE_RE.search(output) is not None or (
+        _NONZERO_FAILURE_COUNT_RE.search(output) is not None
+    )
 
 
 class TesterAgent:
@@ -339,6 +389,19 @@ class TesterAgent:
             failures = _extract_failures(combined)
             notes.append(combined[:500].strip())
         else:
+            runner_failure = _has_runner_failure(combined)
+            # A clean pass: the LLM and the exit status agree and the runner
+            # printed no explicit failure line.  Incidental text in the output
+            # (a file:line reference, a caught exception, a test name
+            # containing "error") must not be promoted into failures for such
+            # a run, which would produce a contradictory passed=True plus
+            # non-empty failures result.
+            clean_pass = (
+                llm_result.passed
+                and returncode == 0
+                and not llm_result.failures
+                and not runner_failure
+            )
             failures = list(llm_result.failures)
             if llm_result.passed and returncode != 0:
                 # The exit status wins: a failed run is never reported as a pass.
@@ -357,9 +420,28 @@ class TesterAgent:
                     "The LLM reported a pass but listed failing tests; "
                     "the run is treated as failed."
                 )
+            elif llm_result.passed and returncode == 0 and not llm_result.failures:
+                if runner_failure:
+                    # The LLM and the exit status say the run was green, but
+                    # the runner printed an explicit failure line.  The runner
+                    # wins: report the failure(s) extracted from the raw output
+                    # (or a synthetic message if none could be extracted).
+                    passed = False
+                    notes.append(
+                        "The raw runner output reports an explicit failure "
+                        "(e.g. a 'FAILED ...' or 'FAIL:' line), even though "
+                        "the LLM reported a pass and the command exited 0."
+                    )
+                    failures = _extract_failures(combined) or [
+                        "The runner reports a failure but no failure details "
+                        "could be extracted from the output."
+                    ]
+                else:
+                    passed = True
+                    failures = []
             else:
                 passed = llm_result.passed
-            if not failures:
+            if not clean_pass and not failures:
                 failures = _extract_failures(combined)
             if llm_result.summary:
                 notes.append(llm_result.summary)
