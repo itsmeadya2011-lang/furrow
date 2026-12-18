@@ -198,6 +198,29 @@ class Orchestrator:
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
                 self._stopped_reason = "goal complete"
+                # Record usage from the planner's LLM call and persist state so
+                # a resume knows the goal is complete instead of re-planning
+                # from the previous saved cycle.
+                self._accumulate_usage()
+                state = RunState(goal=self.goal, original_goal=self.original_goal,
+                                 cycles=self.cycles, tasks=self.tasks, history=self.history,
+                                 usage=self._usage, no_progress=self._no_progress,
+                                 prev_sig=self._prev_sig, tests_run=self._tests_run,
+                                 last_passed=self._last_test_passed,
+                                 last_skipped=self._tests_skipped,
+                                 last_summary="")
+                try:
+                    self.state_store.save(state)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.event_bus.emit(
+                        Event(type=EventType.ERROR,
+                             message=f"could not save state to {self.state_store.path}: {e}")
+                    )
+                else:
+                    self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                              data={"path": str(self.state_store.path)}))
                 break
             self._merge_plan(plan)
             try:
@@ -243,7 +266,14 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
-            elif not test_result.passed:
+            elif test_result.passed:
+                # Tests pass: the goal is achieved. Stop the loop so a passing
+                # run does not keep re-planning the same completed tasks forever.
+                self.goal = self.original_goal
+                self._feedback = ""
+                self._stopped_reason = "goal complete"
+                guard_tripped = True
+            else:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
                     failures = [
@@ -356,9 +386,9 @@ class Orchestrator:
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
-                if old.status == "completed":
+                if old.status in {"completed", "skipped"}:
                     if old_desc == pt.description and old_files == pt.files:
-                        pt.status = "completed"
+                        pt.status = old.status
                         self._skip_ids.add(pt.id)
                     else:
                         pt.status = "pending"
@@ -422,7 +452,7 @@ class Orchestrator:
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
-                                        message=f"task {task.id} already completed - skipping"))
+                                        message=f"task {task.id} already {task.status} - skipping"))
                 return
             async with sem:
                 task.status = "running"
