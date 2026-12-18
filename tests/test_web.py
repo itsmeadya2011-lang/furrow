@@ -670,6 +670,156 @@ def test_api_start_rejects_a_negative_max_cycles_without_starting_a_run(
     assert server._CURRENT.get("running") is False
 
 
+_START_TUNING_PAYLOAD = {
+    "goal": "build it",
+    "max_parallel_tasks": 2,
+    "max_worker_iterations": 3,
+    "max_retries": 1,
+    "max_task_retries": 0,
+    "request_timeout": 5,
+    "command_timeout": 6,
+    "test_timeout": 7,
+    "max_tokens": 1024,
+    "test_command": "pytest -q",
+}
+
+
+def test_api_start_applies_valid_tuning_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Valid tuning values over POST /api/start reach the orchestrator settings
+    without mutating the shared settings."""
+    original = server.settings
+
+    response = client.post("/api/start", json=_START_TUNING_PAYLOAD)
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_parallel_tasks == 2
+    assert run_settings.max_worker_iterations == 3
+    assert run_settings.max_retries == 1
+    assert run_settings.max_task_retries == 0
+    assert run_settings.request_timeout == 5
+    assert run_settings.command_timeout == 6
+    assert run_settings.test_timeout == 7
+    assert run_settings.max_tokens == 1024
+    assert run_settings.test_command == "pytest -q"
+    assert server.settings is original, "the shared settings must not be modified"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_parallel_tasks", 0),
+        ("max_tokens", 0),
+        ("request_timeout", 0),
+        ("max_retries", -1),
+    ],
+)
+def test_api_start_rejects_out_of_range_tuning_without_starting_a_run(
+    client: TestClient,
+    fake_orchestrator: type[FakeOrchestrator],
+    field: str,
+    value: int,
+) -> None:
+    """An out-of-range tuning value is rejected with 422 and starts no run."""
+    response = client.post("/api/start", json={"goal": "x", field: value})
+
+    assert response.status_code == 422
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_websocket_applies_valid_tuning_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Valid tuning values sent over the websocket reach the orchestrator settings."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(_START_TUNING_PAYLOAD)
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.max_parallel_tasks == 2
+    assert run_settings.max_worker_iterations == 3
+    assert run_settings.max_retries == 1
+    assert run_settings.max_task_retries == 0
+    assert run_settings.request_timeout == 5
+    assert run_settings.command_timeout == 6
+    assert run_settings.test_timeout == 7
+    assert run_settings.max_tokens == 1024
+    assert run_settings.test_command == "pytest -q"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "fragment"),
+    [
+        ("max_parallel_tasks", 0, "max_parallel_tasks"),
+        ("max_tokens", 0, "max_tokens"),
+        ("request_timeout", 0, "request_timeout"),
+        ("max_retries", -1, "max_retries"),
+    ],
+)
+def test_websocket_rejects_out_of_range_tuning(
+    client: TestClient,
+    fake_orchestrator: type[FakeOrchestrator],
+    field: str,
+    value: int,
+    fragment: str,
+) -> None:
+    """An out-of-range tuning payload over WS yields an error frame naming
+    the field and starts no run."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", field: value})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert fragment in messages[0]["message"], messages[0]
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_run_settings_applies_valid_tuning_overrides() -> None:
+    """_run_settings applies valid tuning overrides to a fresh settings object."""
+    original = server.settings
+
+    run_settings = server._run_settings(
+        None,
+        max_parallel_tasks=2,
+        max_worker_iterations=3,
+        max_retries=3,
+    )
+
+    assert run_settings.max_parallel_tasks == 2
+    assert run_settings.max_worker_iterations == 3
+    assert run_settings.max_retries == 3
+    assert server.settings is original, "the shared settings must not be modified"
+
+
+def test_run_settings_rejects_out_of_range_tuning() -> None:
+    """_run_settings rejects an out-of-range tuning override with pydantic ValidationError."""
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_parallel_tasks=0)
+
+
+def test_run_settings_returns_identical_settings_without_overrides() -> None:
+    """Without overrides _run_settings returns the identical shared settings object."""
+    assert server._run_settings(None) is server.settings
+
+
 def test_run_settings_applies_a_valid_max_cycles_override() -> None:
     """A valid override is applied to the settings of the run."""
     original = server.settings.max_cycles
@@ -702,7 +852,7 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    monkeypatch.setattr(server, "_run_settings", lambda _, **overrides: run_settings)
 
     bus = server.EventBus()
     server._build_orchestrator("g", False, None, bus)
@@ -816,3 +966,30 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_contains_tuning_inputs(client: TestClient) -> None:
+    """The served page exposes the tuning input hooks."""
+    html = client.get("/").text
+
+    for hook in (
+        'id="max-cycles"',
+        'id="max-parallel-tasks"',
+        'id="max-worker-iterations"',
+        'id="max-retries"',
+        'id="max-task-retries"',
+        'id="request-timeout"',
+        'id="command-timeout"',
+        'id="test-timeout"',
+        'id="max-tokens"',
+        'id="test-command"',
+    ):
+        assert hook in html, f"missing hook {hook}"
+
+
+def test_index_script_contains_tuning_payload(client: TestClient) -> None:
+    """The inline script builds a tuning payload and wires it into Start/Resume."""
+    script = _inline_script(client)
+
+    assert "tuningPayload" in script
+    assert "tuningPayload()" in script

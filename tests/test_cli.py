@@ -425,6 +425,42 @@ def test_resume_tuning_flags_reach_settings(
     assert getattr(global_settings, field) == before
 
 
+def test_start_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--test-command`` on ``start`` reaches the orchestrator settings."""
+    result = runner.invoke(main, ["start", "build it", "--test-command", "pytest -q"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -q"
+
+
+def test_resume_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` on ``resume`` reaches the orchestrator settings."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--test-command", "pytest -q"],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -q"
+
+
+def test_start_blank_test_command_is_none(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A blank/whitespace ``--test-command`` auto-detects (None)."""
+    result = runner.invoke(main, ["start", "build it", "--test-command", "   "])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command is None
+
+
 _START_OUT_OF_RANGE_FLAGS = [
     ("--max-parallel-tasks", "0"),
     ("--max-parallel-tasks", "-3"),

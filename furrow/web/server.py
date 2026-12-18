@@ -132,10 +132,75 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-blocked { color: #f0b367; }
   .status-skipped { color: #8a93a5; }
   .status-unknown { color: #8a93a5; }
+  details.tuning {
+    border: 1px solid #2b3240; border-radius: 8px; padding: .5rem .75rem;
+    background: #171b23; margin-bottom: .75rem;
+  }
+  details.tuning summary {
+    cursor: pointer; font-weight: 700; color: #d7dae0;
+    margin-bottom: .5rem; user-select: none;
+  }
+  details.tuning[open] summary { margin-bottom: .5rem; }
+  .tuning-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: .5rem; font-size: .9rem;
+  }
+  .tuning-field { display: flex; flex-direction: column; gap: .2rem; }
+  .tuning-field label { color: #8a93a5; font-size: .8rem; }
+  .tuning-field input {
+    padding: .4rem .5rem; background: #10131a; color: inherit;
+    border: 1px solid #2b3240; border-radius: 4px; font: inherit;
+  }
+  .tuning-field input[type="text"] { min-width: 0; }
 </style>
 </head>
 <body>
 <h1>Furrow</h1>
+<details class="tuning">
+  <summary>Tuning</summary>
+  <div class="tuning-grid">
+    <div class="tuning-field">
+      <label>Max cycles (0 = unlimited)</label>
+      <input id="max-cycles" type="number" min="0" step="1" placeholder="0" />
+    </div>
+    <div class="tuning-field">
+      <label>Max parallel tasks (>= 1)</label>
+      <input id="max-parallel-tasks" type="number" min="1" step="1" placeholder="5" />
+    </div>
+    <div class="tuning-field">
+      <label>Max worker iterations (>= 1)</label>
+      <input id="max-worker-iterations" type="number" min="1" step="1" placeholder="12" />
+    </div>
+    <div class="tuning-field">
+      <label>Max retries (>= 0)</label>
+      <input id="max-retries" type="number" min="0" step="1" placeholder="3" />
+    </div>
+    <div class="tuning-field">
+      <label>Max task retries (>= 0)</label>
+      <input id="max-task-retries" type="number" min="0" step="1" placeholder="1" />
+    </div>
+    <div class="tuning-field">
+      <label>Request timeout s (> 0)</label>
+      <input id="request-timeout" type="number" min="0.1" step="0.1" placeholder="120" />
+    </div>
+    <div class="tuning-field">
+      <label>Command timeout s (> 0)</label>
+      <input id="command-timeout" type="number" min="0.1" step="0.1" placeholder="300" />
+    </div>
+    <div class="tuning-field">
+      <label>Test timeout s (> 0)</label>
+      <input id="test-timeout" type="number" min="0.1" step="0.1" placeholder="600" />
+    </div>
+    <div class="tuning-field">
+      <label>Max tokens (>= 1)</label>
+      <input id="max-tokens" type="number" min="1" step="1" placeholder="4096" />
+    </div>
+    <div class="tuning-field">
+      <label>Test command (empty = auto-detect)</label>
+      <input id="test-command" type="text" placeholder="" />
+    </div>
+  </div>
+</details>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <button id="start">Start</button>
@@ -163,6 +228,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const maxCyclesEl = document.getElementById('max-cycles');
+  const maxParallelTasksEl = document.getElementById('max-parallel-tasks');
+  const maxWorkerIterationsEl = document.getElementById('max-worker-iterations');
+  const maxRetriesEl = document.getElementById('max-retries');
+  const maxTaskRetriesEl = document.getElementById('max-task-retries');
+  const requestTimeoutEl = document.getElementById('request-timeout');
+  const commandTimeoutEl = document.getElementById('command-timeout');
+  const testTimeoutEl = document.getElementById('test-timeout');
+  const maxTokensEl = document.getElementById('max-tokens');
+  const testCommandEl = document.getElementById('test-command');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -177,6 +252,37 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function text(value) {
     return value === undefined || value === null ? '' : String(value);
+  }
+
+  function tuningPayload() {
+    const payload = {}; // Record<string, unknown>
+    const num = (el) => { // HTMLInputElement
+      const v = el.value.trim();
+      if (v === '') { return undefined; }
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const mc = num(maxCyclesEl);
+    if (mc !== undefined) { payload.max_cycles = mc; }
+    const mpt = num(maxParallelTasksEl);
+    if (mpt !== undefined) { payload.max_parallel_tasks = mpt; }
+    const mwi = num(maxWorkerIterationsEl);
+    if (mwi !== undefined) { payload.max_worker_iterations = mwi; }
+    const mr = num(maxRetriesEl);
+    if (mr !== undefined) { payload.max_retries = mr; }
+    const mtr = num(maxTaskRetriesEl);
+    if (mtr !== undefined) { payload.max_task_retries = mtr; }
+    const rt = num(requestTimeoutEl);
+    if (rt !== undefined) { payload.request_timeout = rt; }
+    const ct = num(commandTimeoutEl);
+    if (ct !== undefined) { payload.command_timeout = ct; }
+    const tt = num(testTimeoutEl);
+    if (tt !== undefined) { payload.test_timeout = tt; }
+    const mt = num(maxTokensEl);
+    if (mt !== undefined) { payload.max_tokens = mt; }
+    const tc = testCommandEl.value.trim();
+    if (tc !== '') { payload.test_command = tc; }
+    return payload;
   }
 
   // The task status is planned by the LLM, so it is untrusted input: it is
@@ -431,10 +537,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    connect({ goal: goalEl.value, resume: false, ...tuningPayload() });
   };
   document.getElementById('resume').onclick = function () {
-    connect({ goal: goalEl.value, resume: true });
+    connect({ goal: goalEl.value, resume: true, ...tuningPayload() });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;
@@ -452,7 +558,46 @@ INDEX_HTML = r"""<!DOCTYPE html>
 """
 
 
-class StartRequest(BaseModel):
+class TuningRequest(BaseModel):
+    """Base model for run-tuning overrides shared by /api/start and /ws."""
+
+    max_parallel_tasks: int | None = Field(default=None, ge=1)
+    max_worker_iterations: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
+    max_task_retries: int | None = Field(default=None, ge=0)
+    request_timeout: float | None = Field(default=None, gt=0)
+    command_timeout: float | None = Field(default=None, gt=0)
+    test_timeout: float | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, ge=1)
+    test_command: str | None = None
+
+    def tuning_overrides(self) -> dict[str, Any]:
+        """Return a dict of only the non-None tuning values.
+
+        Blank/whitespace ``test_command`` is normalised to ``None`` to match
+        the behaviour of ``Settings``' validator.
+        """
+        overrides: dict[str, Any] = {}
+        for field_name in (
+            "max_parallel_tasks",
+            "max_worker_iterations",
+            "max_retries",
+            "max_task_retries",
+            "request_timeout",
+            "command_timeout",
+            "test_timeout",
+            "max_tokens",
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                overrides[field_name] = value
+        test_command = self.test_command
+        if isinstance(test_command, str) and test_command.strip():
+            overrides["test_command"] = test_command.strip()
+        return overrides
+
+
+class StartRequest(TuningRequest):
     """Body of the ``POST /api/start`` endpoint."""
 
     goal: str = ""
@@ -460,7 +605,7 @@ class StartRequest(BaseModel):
     resume: bool = False
 
 
-class SocketRequest(BaseModel):
+class SocketRequest(TuningRequest):
     """First (and only) message a websocket client sends."""
 
     goal: str = ""
@@ -479,17 +624,50 @@ def _state_store() -> StateStore:
     return StateStore(settings.state_path())
 
 
-def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+def _run_settings(
+    max_cycles: int | None = None,
+    *,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
+    test_command: str | None = None,
+) -> Settings:
+    """Settings for a run, with optional tuning overrides.
 
     The merged settings are *validated*: ``model_copy(update=...)`` skips the
     pydantic validation and would happily build a ``Settings`` object with an
     out-of-range value (a negative ``max_cycles`` for instance).  The module
     level ``settings`` object is never modified: a new one is built instead.
     """
-    if max_cycles is None:
+    overrides: dict[str, Any] = {}
+    if max_cycles is not None:
+        overrides["max_cycles"] = max_cycles
+    if max_parallel_tasks is not None:
+        overrides["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        overrides["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        overrides["max_retries"] = max_retries
+    if max_task_retries is not None:
+        overrides["max_task_retries"] = max_task_retries
+    if request_timeout is not None:
+        overrides["request_timeout"] = request_timeout
+    if command_timeout is not None:
+        overrides["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        overrides["test_timeout"] = test_timeout
+    if max_tokens is not None:
+        overrides["max_tokens"] = max_tokens
+    if test_command is not None:
+        overrides["test_command"] = test_command
+    if not overrides:
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    return Settings.model_validate({**settings.model_dump(), **overrides})
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -500,6 +678,16 @@ def _describe_validation_error(exc: ValidationError) -> str:
             return "max_cycles must be greater than or equal to 0"
         if location == "goal":
             return "goal must be a string"
+        if location in {
+            "max_parallel_tasks",
+            "max_worker_iterations",
+            "max_tokens",
+        }:
+            return f"{location} must be greater than or equal to 1"
+        if location in {"max_retries", "max_task_retries"}:
+            return f"{location} must be greater than or equal to 0"
+        if location in {"request_timeout", "command_timeout", "test_timeout"}:
+            return f"{location} must be greater than 0"
     return "invalid request payload"
 
 
@@ -571,10 +759,10 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str, resume: bool, max_cycles: int | None, bus: EventBus, **overrides: Any
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store."""
-    run_settings = _run_settings(max_cycles)
+    run_settings = _run_settings(max_cycles, **overrides)
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -644,7 +832,9 @@ async def api_start(request: StartRequest) -> JSONResponse:
             )
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(
+            goal, request.resume, request.max_cycles, bus, **request.tuning_overrides()
+        )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
@@ -716,7 +906,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "a run is already in progress")
             return
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(
+                goal, resume, request.max_cycles, bus, **request.tuning_overrides()
+            )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
