@@ -95,12 +95,12 @@ class EventBus:
         try:
             queue.get_nowait()
         except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
-            pass
+            return
         except Exception:  # pragma: no cover - defensive, one bad subscriber
             return
-        else:
-            self._dropped += 1
-            self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+        # A drop is only counted once we have actually removed an event.
+        self._dropped += 1
+        self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 

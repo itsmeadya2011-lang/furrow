@@ -10,6 +10,25 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Counter phrases that mention a failure keyword but report *zero* failures,
+# e.g. "5 passed, 0 failed", "no failures", "0 errors", "failed: 0",
+# "errors=0".  They describe a green run and must not be read as a failure.
+_ZERO_COUNT_RE = re.compile(
+    r"\b(?:0|no|none|zero)\s+(?:fail(?:ed|ure|ures)?|error(?:s)?)\b"
+    r"|\b(?:fail(?:ed|ure|ures)?|error(?:s)?)\b\s*[:=]?\s*(?:0|none|zero)\b"
+    r"(?=\s*[,;)]|\s*$)",
+    re.IGNORECASE,
+)
+
+# A summary whose counter block is entirely zero, e.g. unittest's
+# "FAILED (errors=0)" or "FAILED (failures=0, errors=0)".
+_ALL_ZERO_SUMMARY_RE = re.compile(
+    r"\bfail(?:ed|ure|ures)?\b\s*\(\s*"
+    r"(?:\w+\s*[:=]\s*(?:0|none|zero)\s*[,;]?\s*)*\)",
+    re.IGNORECASE,
+)
+
+
 def strip_code_fences(text: str) -> str:
     """Remove ```json ... ``` / ``` ... ``` fences. If the text contains exactly one
     fenced block, return that block's inner content (fence info string dropped).
@@ -242,12 +261,19 @@ def parse_test_result(text: str) -> TestResult:
             line_stripped = line.strip()
             if not line_stripped:
                 continue
-            if failure_words.search(line_stripped):
-                if line_stripped not in seen:
-                    seen.add(line_stripped)
-                    failures.append(line_stripped)
-                if len(failures) >= 10:
-                    break
+            if not failure_words.search(line_stripped):
+                continue
+            # Zero-count / negated phrases ("0 errors", "no failures",
+            # "failed: 0") describe a green run and must not be failures.
+            remainder = _ALL_ZERO_SUMMARY_RE.sub(" ", line_stripped)
+            remainder = _ZERO_COUNT_RE.sub(" ", remainder)
+            if not failure_words.search(remainder):
+                continue
+            if line_stripped not in seen:
+                seen.add(line_stripped)
+                failures.append(line_stripped)
+            if len(failures) >= 10:
+                break
 
         return TestResult(passed=passed, summary=summary, failures=failures)
     except (ValueError, TypeError) as e:
