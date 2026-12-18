@@ -13,11 +13,12 @@ from typing import Any
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
+from furrow.core.events import Event, EventBus, EventType
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 
-# Substring patterns that are denied in a command. They are matched
+# Default substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
-DENIED_COMMANDS = (
+_DEFAULT_DENIED_COMMANDS = (
     ":(){:|:&};:",
     "mkfs",
     "dd if=",
@@ -26,9 +27,9 @@ DENIED_COMMANDS = (
     "> /dev/sda",
 )
 
-# Programs that are denied by name: the basename of the first token of a
+# Default programs that are denied by name: the basename of the first token of a
 # segment. ``mkfs`` variants (``mkfs.ext4`` and friends) are denied as well.
-DENIED_PROGRAMS = frozenset(
+_DEFAULT_DENIED_PROGRAMS = frozenset(
     {
         "dd",
         "eval",
@@ -43,6 +44,20 @@ DENIED_PROGRAMS = frozenset(
         "source",
     }
 )
+
+
+def _get_denied_commands(settings: Settings) -> tuple[str, ...]:
+    """Get denied command patterns from settings, falling back to defaults."""
+    if settings.denied_commands:
+        return tuple(settings.denied_commands)
+    return _DEFAULT_DENIED_COMMANDS
+
+
+def _get_denied_programs(settings: Settings) -> frozenset[str]:
+    """Get denied programs from settings, falling back to defaults."""
+    if settings.denied_programs:
+        return frozenset(settings.denied_programs)
+    return _DEFAULT_DENIED_PROGRAMS
 
 # Stop reasons that indicate the model response was truncated, so a worker
 # turn with no tool calls is a failure rather than a completed task.
@@ -834,21 +849,24 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
-def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
+def _is_dangerous_segment(segment: str, workspace: Path, settings: Settings | None = None) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
     if not normalized:
         return False
 
+    denied_programs = _get_denied_programs(settings) if settings else _DEFAULT_DENIED_PROGRAMS
+    denied_commands = _get_denied_commands(settings) if settings else _DEFAULT_DENIED_COMMANDS
+
     # DENY by PROGRAM NAME (first token)
     program = _get_program_basename(segment)
     if program:
         program = program.lower()
-        if program in DENIED_PROGRAMS or program.startswith("mkfs."):
+        if program in denied_programs or program.startswith("mkfs."):
             return True
 
     # DENY by PATTERN
-    if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
+    if any(denied.lower() in normalized for denied in denied_commands):
         return True
 
     # DENY dangerous rm/chmod (token-aware, not substring-based). Works even
@@ -857,7 +875,7 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     parsed = _program_and_args(segment)
     if parsed is not None:
         name, args = parsed
-        if name in DENIED_PROGRAMS or name.startswith("mkfs."):
+        if name in denied_programs or name.startswith("mkfs."):
             return True
         if name == "rm" and _is_dangerous_rm(args, workspace):
             return True
@@ -878,17 +896,18 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     return bool(_writes_outside_workspace(segment, workspace))
 
 
-def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
+def _text_is_denied(text: str, workspace: Path, depth: int, settings: Settings | None = None) -> bool:
     """Check a command - or the text of a command substitution - against the policy."""
     normalized = _normalize_command(text)
+    denied_commands = _get_denied_commands(settings) if settings else _DEFAULT_DENIED_COMMANDS
     # The whole text is checked against the pattern list as well, so that a
     # denied pattern cannot hide in an unusual position (inside quotes, in
     # the middle of a pipeline, ...).
-    if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
+    if any(denied.lower() in normalized for denied in denied_commands):
         return True
     # Every segment of the text is checked on its own.
     for segment in _split_command_segments(text):
-        if _is_dangerous_segment(segment, workspace):
+        if _is_dangerous_segment(segment, workspace, settings):
             return True
         # A shell invoked with ``-c`` runs its script argument, which is not a
         # separate segment: inspect it recursively with the same rules.
@@ -897,7 +916,7 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
             if depth >= _MAX_SUBSTITUTION_DEPTH:
                 # Fail closed: this script would not be inspected.
                 return True
-            if _text_is_denied(script, workspace, depth + 1):
+            if _text_is_denied(script, workspace, depth + 1, settings):
                 return True
     # The shell runs the substituted text, so it is checked as well.
     substitutions = _extract_command_substitutions(text)
@@ -907,16 +926,16 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
         # substitutions are already skipped by _extract_command_substitutions.
         return bool(substitutions)
     for substitution in substitutions:
-        if _text_is_denied(substitution, workspace, depth + 1):
+        if _text_is_denied(substitution, workspace, depth + 1, settings):
             return True
     return False
 
 
-def is_command_denied(command: str, workspace: Path) -> bool:
+def is_command_denied(command: str, workspace: Path, settings: Settings | None = None) -> bool:
     """Check if command is denied by security policy."""
     if not command or not command.strip():
         return False
-    return _text_is_denied(command, workspace, depth=0)
+    return _text_is_denied(command, workspace, depth=0, settings=settings)
 
 
 def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
@@ -941,6 +960,7 @@ class WorkerAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
         goal: str = "",
+        event_bus: EventBus | None = None,
     ) -> None:
         self.task = task
         self.settings = settings if settings is not None else global_settings
@@ -948,6 +968,7 @@ class WorkerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.files_changed: set[str] = set()
+        self.event_bus = event_bus
 
     async def run(self) -> WorkerResult:
         try:
@@ -1029,29 +1050,63 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
-        if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
-        if name == "write_file":
-            if "content" not in args:
-                return "error: missing content"
-            content = args["content"]
-            if not isinstance(content, str):
-                return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
-        if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
+
+        # Emit tool started event
+        if self.event_bus is not None:
+            self.event_bus.emit(
+                Event(
+                    type=EventType.TOOL_STARTED,
+                    data={
+                        "task_id": self.task.id,
+                        "tool_id": tc.id,
+                        "tool_name": name,
+                        "arguments": args,
+                    },
+                )
             )
-        if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
-        if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
-        if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
-        return f"unknown tool: {name}"
+
+        try:
+            if name == "read_file":
+                result = await self._read_file(str(args.get("path", "")))
+            elif name == "write_file":
+                if "content" not in args:
+                    result = "error: missing content"
+                else:
+                    content = args["content"]
+                    if not isinstance(content, str):
+                        result = "error: invalid content (expected a string)"
+                    else:
+                        result = await self._write_file(str(args.get("path", "")), content)
+            elif name == "list_files":
+                result = await self._list_files(
+                    str(args.get("path", "")) if args.get("path") is not None else "."
+                )
+            elif name == "run_command":
+                result = await self._run_command(str(args.get("command", "")))
+            elif name == "search":
+                result = await self._search(
+                    str(args.get("pattern", "")),
+                    str(args.get("path", "")) if args.get("path") is not None else ".",
+                )
+            elif name == "delete_file":
+                result = await self._delete_file(str(args.get("path", "")))
+            else:
+                result = f"unknown tool: {name}"
+        finally:
+            # Emit tool finished event
+            if self.event_bus is not None:
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.TOOL_FINISHED,
+                        data={
+                            "task_id": self.task.id,
+                            "tool_id": tc.id,
+                            "tool_name": name,
+                            "result": result[:500] if isinstance(result, str) else str(result)[:500],
+                        },
+                    )
+                )
+        return result
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
@@ -1227,7 +1282,7 @@ class WorkerAgent:
         # the command, checks every segment against DENIED_COMMANDS and
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
-        if is_command_denied(command, self.workspace):
+        if is_command_denied(command, self.workspace, self.settings):
             return "error: command denied"
         try:
             shlex.split(command)

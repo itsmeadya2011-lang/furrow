@@ -339,6 +339,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       return m ? m[1] : '--:--:--';
     }
 
+    function formatDuration(seconds) {
+      if (seconds < 60) return Math.round(seconds) + 's';
+      if (seconds < 3600) return (seconds / 60).toFixed(1) + 'm';
+      return (seconds / 3600).toFixed(1) + 'h';
+    }
+
     function renderEvent(msg) {
       const type = msg && msg.type;
       const data = (msg && msg.data) || {};
@@ -348,7 +354,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (type === 'cycle_started') {
         line = 'cycle ' + text(data.cycle) + ' started';
       } else if (type === 'cycle_finished') {
+        const cycleTime = data.cycle_time ? (data.cycle_time * 1000).toFixed(0) + 'ms' : '';
+        const elapsed = data.elapsed ? formatDuration(data.elapsed) : '';
+        const eta = data.eta || 'unknown';
         line = 'cycle ' + text(data.cycle) + ' finished';
+        if (cycleTime || elapsed || eta) {
+          line += ' (' + [cycleTime && 'took ' + cycleTime, elapsed && 'elapsed ' + elapsed, 'ETA ' + eta].filter(Boolean).join(', ') + ')';
+        }
       } else if (type === 'plan_created') {
         line = 'plan: ' + truncate(data.rationale, 200) + ' (' + text(data.tasks) + ' tasks)';
       } else if (type === 'task_started') {
@@ -371,6 +383,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
       } else if (type === 'error') {
         line = 'ERROR: ' + text(msg.message);
         color = '#e0685f';
+      } else if (type === 'tool_started') {
+        const toolName = text(data.tool_name);
+        const args = data.arguments;
+        let argStr = '';
+        if (args && typeof args === 'object') {
+          const keys = Object.keys(args);
+          if (keys.length > 0) {
+            argStr = ' ' + keys.slice(0, 3).map(k => k + '=' + String(args[k]).slice(0, 40)).join(', ');
+            if (keys.length > 3) argStr += '...';
+          }
+        }
+        line = 'tool ' + toolName + ' started' + argStr;
+        color = '#4c8dff';
+      } else if (type === 'tool_finished') {
+        const toolName = text(data.tool_name);
+        const result = text(data.result);
+        line = 'tool ' + toolName + ' finished: ' + truncate(result, 200);
+        color = '#57d38c';
       } else if (type === 'done') {
         line = 'finished: ' + text(msg.message);
         color = '#57d38c';

@@ -8,13 +8,20 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any
+from typing import Any, Literal
 
 
-def _configure_stdlib_fallback(level: str = "INFO") -> None:
+LogFormat = Literal["json", "console"]
+
+
+def _configure_stdlib_fallback(level: str = "INFO", fmt: LogFormat = "console") -> None:
     """Configure standard library logging as a fallback."""
+    if fmt == "json":
+        format_str = "%(asctime)s %(levelname)s %(name)s %(message)s"
+    else:
+        format_str = "%(asctime)s %(levelname)s %(name)s %(message)s"
     logging.basicConfig(
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        format=format_str,
         level=getattr(logging, level.upper(), logging.INFO),
         stream=sys.stdout,
     )
@@ -28,7 +35,7 @@ except ImportError:
     _STRUCTLOG_AVAILABLE = False
 
 
-def configure_logging(level: str = "INFO") -> None:
+def configure_logging(level: str = "INFO", fmt: LogFormat = "console") -> None:
     """Configure structlog to wrap stdlib logging."""
     log_level = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(
@@ -39,11 +46,11 @@ def configure_logging(level: str = "INFO") -> None:
 
     if not _STRUCTLOG_AVAILABLE:
         # Fall back to stdlib logging if structlog is not available
-        _configure_stdlib_fallback(level)
+        _configure_stdlib_fallback(level, fmt)
         return
 
-    structlog.configure(
-        processors=[
+    if fmt == "json":
+        processors = [
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
@@ -51,7 +58,20 @@ def configure_logging(level: str = "INFO") -> None:
             structlog.processors.format_exc_info,
             structlog.processors.UnicodeDecoder(),
             structlog.processors.JSONRenderer(),
-        ],
+        ]
+    else:
+        processors = [
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.processors.UnicodeDecoder(),
+            structlog.dev.ConsoleRenderer(colors=True),
+        ]
+
+    structlog.configure(
+        processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(log_level),
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),

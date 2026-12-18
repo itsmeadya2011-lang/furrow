@@ -223,8 +223,8 @@ class TesterAgent:
 
         # Check for Node.js test runners
         if has_package:
-            # Check for jest/vitest configs
-            for pattern in ["jest.config.*", "vitest.config.*"]:
+            # Check for jest/vitest/playwright configs
+            for pattern in ["jest.config.*", "vitest.config.*", "playwright.config.*"]:
                 for _f in self.workspace.glob(pattern):
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
@@ -272,6 +272,40 @@ class TesterAgent:
             return ["cargo", "test", "-q"]
         if (self.workspace / "go.mod").is_file():
             return ["go", "test", "./..."]
+
+        # Bun project
+        if (self.workspace / "bun.lockb").is_file() or (self.workspace / "bun.lock").is_file():
+            return ["bun", "test"]
+
+        # Deno project
+        if (self.workspace / "deno.json").is_file() or (self.workspace / "deno.jsonc").is_file():
+            return ["deno", "test", "--allow-all"]
+
+        # Swift Package Manager
+        if (self.workspace / "Package.swift").is_file():
+            return ["swift", "test"]
+
+        # Ruby (Rake or rspec)
+        if (self.workspace / "Rakefile").is_file():
+            try:
+                content = (self.workspace / "Rakefile").read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                pass
+            else:
+                if "test" in content or "spec" in content:
+                    return ["bundle", "exec", "rake", "test"]
+        if (self.workspace / "Gemfile").is_file():
+            return ["bundle", "exec", "rspec"]
+
+        # .NET project
+        if any(self.workspace.glob("*.csproj")) or any(self.workspace.glob("*.fsproj")):
+            return ["dotnet", "test"]
+
+        # PHP (PHPUnit)
+        if (self.workspace / "phpunit.xml").is_file() or (self.workspace / "phpunit.xml.dist").is_file():
+            if (self.workspace / "vendor/bin/phpunit").is_file():
+                return ["./vendor/bin/phpunit"]
+            return ["phpunit"]
 
         # Makefile with a `test:` target
         makefile = self.workspace / "Makefile"

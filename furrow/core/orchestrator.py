@@ -50,6 +50,8 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._start_time: float = 0.0
+        self._cycle_times: list[float] = []
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -162,7 +164,19 @@ class Orchestrator:
             return text.replace("[", "\\[")
         return str(escape(text))
 
+    @staticmethod
+    def _format_duration(seconds: float) -> str:
+        """Format a duration in seconds as a human-readable string."""
+        if seconds < 60:
+            return f"{seconds:.0f}s"
+        if seconds < 3600:
+            return f"{seconds / 60:.1f}m"
+        return f"{seconds / 3600:.1f}h"
+
     async def run(self) -> RunResult:
+        import time
+        self._start_time = time.monotonic()
+
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -176,6 +190,7 @@ class Orchestrator:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            cycle_start = time.monotonic()
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
@@ -255,6 +270,20 @@ class Orchestrator:
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
             cycle_usage = self._accumulate_usage()
+            import time
+            cycle_time = time.monotonic() - cycle_start
+            self._cycle_times.append(cycle_time)
+
+            # Emit progress event with ETA
+            elapsed = time.monotonic() - self._start_time
+            if self.settings.max_cycles and self.cycles < self.settings.max_cycles:
+                avg_cycle = sum(self._cycle_times) / len(self._cycle_times)
+                remaining_cycles = self.settings.max_cycles - self.cycles
+                eta_seconds = avg_cycle * remaining_cycles
+                eta_str = self._format_duration(eta_seconds)
+            else:
+                eta_str = "unknown"
+
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
                 task_summaries=[
@@ -265,7 +294,12 @@ class Orchestrator:
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
             ))
-            self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
+            self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={
+                "cycle": self.cycles,
+                "cycle_time": cycle_time,
+                "elapsed": elapsed,
+                "eta": eta_str,
+            }))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
@@ -414,8 +448,14 @@ class Orchestrator:
             """Return the worker for *task*, creating it once so retries reuse it."""
             worker = workers.get(task.id)
             if worker is None:
-                worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                worker = WorkerAgent(
+                    task=task,
+                    client=self.client,
+                    settings=self.settings,
+                    workspace=self.settings.workspace,
+                    goal=self.original_goal,
+                    event_bus=self.event_bus,
+                )
                 workers[task.id] = worker
             return worker
 

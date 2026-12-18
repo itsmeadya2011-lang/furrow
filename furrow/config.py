@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     max_cycles: int = Field(default=0, ge=0)
     workspace: Path = Field(default_factory=Path.cwd)
     log_level: str = "INFO"
+    log_format: str = "console"
     max_worker_iterations: int = Field(default=12, ge=1)
     max_retries: int = Field(default=3, ge=0)
     max_task_retries: int = Field(default=1, ge=0)
@@ -178,6 +179,17 @@ class Settings(BaseSettings):
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
+    denied_commands: list[str] = Field(default_factory=list)
+    denied_programs: list[str] = Field(default_factory=list)
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _validate_log_format(cls, v: Any) -> str:
+        if isinstance(v, str):
+            v_lower = v.lower()
+            if v_lower in ("json", "console"):
+                return v_lower
+        return "console"
 
     @field_validator("test_command", mode="before")
     @classmethod
@@ -185,6 +197,15 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("denied_commands", "denied_programs", mode="before")
+    @classmethod
+    def _parse_denied_list(cls, v: Any) -> list[str]:
+        if isinstance(v, str):
+            return [item.strip() for item in v.split(",") if item.strip()]
+        if isinstance(v, list):
+            return [str(item).strip() for item in v if str(item).strip()]
+        return []
 
     def state_path(self, workspace: Path | None = None) -> Path:
         """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""

@@ -34,6 +34,7 @@ REQUEST_TIMEOUT_HELP = "LLM request timeout in seconds (> 0)."
 COMMAND_TIMEOUT_HELP = "Worker command timeout in seconds (> 0)."
 TEST_TIMEOUT_HELP = "Test command timeout in seconds (> 0)."
 MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
+LOG_FORMAT_HELP = "Log output format: 'json' for structured logs, 'console' for human-readable."
 
 
 def _run_settings(
@@ -200,9 +201,16 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
 
 
 @click.group()
-def main() -> None:
+@click.option(
+    "--log-format",
+    type=click.Choice(["json", "console"], case_sensitive=False),
+    default=None,
+    help=LOG_FORMAT_HELP,
+)
+def main(log_format: str | None) -> None:
     """Furrow - an autonomous coding agent."""
-    configure_logging(settings.log_level)
+    fmt = log_format or getattr(settings, "log_format", "console")
+    configure_logging(settings.log_level, fmt)
 
 
 @main.command()

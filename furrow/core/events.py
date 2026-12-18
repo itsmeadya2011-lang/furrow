@@ -30,6 +30,8 @@ class EventType(str, Enum):
     STATE_SAVED = "state_saved"
     LOG = "log"
     ERROR = "error"
+    TOOL_STARTED = "tool_started"
+    TOOL_FINISHED = "tool_finished"
 
 
 @dataclass
