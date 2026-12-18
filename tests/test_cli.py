@@ -182,6 +182,32 @@ def test_resume_without_state(runner: CliRunner, tmp_path: Path) -> None:
     assert "No furrow run state found to resume." in result.output
 
 
+def test_start_resume_without_state_prompts_for_goal(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """`start --resume` with no goal and no saved state still prompts for a goal."""
+    result = runner.invoke(
+        main, ["start", "--resume", "--workspace", str(tmp_path)], input="build it\n"
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["goal"] == "build it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
+def test_start_resume_uses_stored_goal_when_no_goal_given(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """`start --resume` with no goal uses the stored original_goal instead of prompting."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["start", "--resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
 def test_resume_runs_orchestrator(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
@@ -390,6 +416,7 @@ _START_TUNING_FLAGS = [
     ("--request-timeout", "90.5", "request_timeout", 90.5),
     ("--command-timeout", "60.0", "command_timeout", 60.0),
     ("--test-timeout", "120.0", "test_timeout", 120.0),
+    ("--test-command", "pytest -q", "test_command", "pytest -q"),
     ("--max-tokens", "8192", "max_tokens", 8192),
 ]
 

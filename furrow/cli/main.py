@@ -48,6 +48,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -81,6 +82,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     merged = {**settings.model_dump(), **updates}
@@ -268,6 +271,11 @@ def main() -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Test command to run (overrides auto-detection).",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -286,14 +294,10 @@ def start(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
-    if goal is None:
-        goal = click.prompt("Enter your goal for Furrow")
-    elif goal.strip() == "":
-        click.secho("Goal cannot be empty.", fg="red")
-        raise SystemExit(1)
     try:
         run_settings = _run_settings(
             model=model,
@@ -306,11 +310,25 @@ def start(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
         sys.exit(1)
+    if goal is None:
+        if resume:
+            store = StateStore(run_settings.state_path())
+            state = store.load()
+            if state is not None and state.original_goal:
+                goal = state.original_goal
+            else:
+                goal = click.prompt("Enter your goal for Furrow")
+        else:
+            goal = click.prompt("Enter your goal for Furrow")
+    elif goal.strip() == "":
+        click.secho("Goal cannot be empty.", fg="red")
+        raise SystemExit(1)
     _execute(goal=goal, run_settings=run_settings, resume=resume)
 
 
@@ -401,6 +419,11 @@ def reset(workspace: Path | None) -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Test command to run (overrides auto-detection).",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -416,6 +439,7 @@ def resume(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
 ) -> None:
     """Resume the persisted Furrow run."""
@@ -430,6 +454,7 @@ def resume(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
         )
     except ValidationError as exc:
