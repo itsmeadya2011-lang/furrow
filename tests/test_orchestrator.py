@@ -819,7 +819,82 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
     await orch.run()  # cycle 2
     assert len(calls) == 2
-    assert orch.tasks[0].attempts == 2
+    assert orch.tasks[0].attempts == 1  # reset on description change
+
+
+@pytest.mark.asyncio
+async def test_completed_task_rerun_gets_fresh_retry_budget(tmp_path, monkeypatch):
+    """A completed task re-run with a changed description gets a fresh retry budget."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if len(calls) == 1:
+                return WorkerResult(summary="ok", success=True, files_changed=[])
+            return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=False)
+    await orch.run()  # cycle 1: t1 succeeds, attempts becomes 1
+    assert calls == ["t1"]
+    assert orch.tasks[0].status == "completed"
+    assert orch.tasks[0].attempts == 1
+
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1 differently")])
+    await orch.run()  # cycle 2: changed description -> fresh budget, worker fails twice
+    assert len(calls) == 3  # 1 in cycle 1 + 2 attempts in cycle 2
+    task = orch.tasks[0]
+    assert task.status == "failed"
+    assert task.attempts == 2  # fresh budget: 0 -> 1 (retrying) -> 2 (exhausted)
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_resets_attempts_for_completed_rerun_with_changed_description(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="old desc", status="completed", attempts=1)]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="new desc", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+    assert plan.tasks[0].attempts == 0
+    assert orch.tasks[0].attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_preserves_attempts_for_failed_and_blocked(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [
+        TaskModel(id="t1", description="d", status="failed", attempts=1),
+        TaskModel(id="t2", description="d2", status="blocked", attempts=1),
+    ]
+    plan = Plan(
+        tasks=[
+            TaskModel(id="t1", description="d", files=[], dependencies=[]),
+            TaskModel(id="t2", description="d2", files=[], dependencies=[]),
+        ],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t1"].status == "pending"
+    assert by_id["t1"].attempts == 1  # preserved for retry-eligible failed task
+    assert by_id["t2"].status == "blocked"
+    assert by_id["t2"].attempts == 1  # preserved for blocked task
 
 
 @pytest.mark.asyncio

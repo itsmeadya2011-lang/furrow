@@ -6,6 +6,8 @@ Break the user's goal into 1-5 parallelizable tasks. Each task must be:
 - Independent when possible
 - Completable in 1-3 tool call rounds by a worker
 - Specific enough that a worker can implement it without ambiguity
+- Assigned a unique, non-empty id string
+- Given a non-empty description
 
 Return JSON only (no markdown, no explanation) with this shape:
 {

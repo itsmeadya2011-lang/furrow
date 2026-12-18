@@ -113,6 +113,39 @@ _SHELL_PROGRAMS = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
 # Regex for a leading variable assignment such as ``FOO=1`` or ``PATH=/bin``.
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
+# Options that take a separate value token, per wrapper program. Mirrors the
+# value-taking options handled in _program_and_args so that wrappers are
+# skipped correctly when hunting for the program they actually run.
+_WRAPPER_VALUE_OPTS = {
+    "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
+    "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "exec": {"-a"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "xargs": {
+        "-I",
+        "--replace",
+        "-L",
+        "--max-lines",
+        "-l",
+        "-P",
+        "--max-procs",
+        "-s",
+        "--max-chars",
+        "-n",
+        "--max-args",
+        "-d",
+        "--delimiter",
+        "-E",
+        "--eof",
+        "-a",
+        "--arg-file",
+    },
+}
+
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
@@ -654,6 +687,62 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 
+# Programs that are destructive when used as the effective command of xargs.
+# These can write/delete/modify files or execute arbitrary code when fed
+# input from stdin. The list includes the existing rm/chmod/tee/cp/mv/install
+# checks plus additional destructive tools and script/interpreter programs.
+_XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
+    {
+        "rm",
+        "chmod",
+        "chown",
+        "chgrp",
+        "tee",
+        "cp",
+        "mv",
+        "install",
+        "find",
+        "tar",
+        "unzip",
+        "gunzip",
+        "rsync",
+        "ln",
+        "truncate",
+        "shred",
+        # Script/interpreter programs that can execute arbitrary code from stdin
+        "sh",
+        "bash",
+        "dash",
+        "zsh",
+        "ksh",
+        "ash",
+        "python",
+        "python3",
+        "perl",
+        "ruby",
+        "node",
+        "nodejs",
+        "php",
+        "lua",
+    }
+)
+
+# Find mutation actions that can write, delete, or execute commands.
+# Prefix matching is used (fail closed).
+_FIND_MUTATION_ACTIONS = frozenset(
+    {
+        "-exec",
+        "-execdir",
+        "-ok",
+        "-okdir",
+        "-delete",
+        "-fprintf",
+        "-fprint",
+        "-fprint0",
+        "-fls",
+    }
+)
+
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
@@ -834,6 +923,208 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _is_dangerous_find(args: list[str]) -> bool:
+    """Report whether a ``find`` invocation contains a mutation action.
+
+    Any argument that starts with a known mutation action (``-exec``,
+    ``-execdir``, ``-ok``, ``-okdir``, ``-delete``, ``-fprintf``,
+    ``-fprint``, ``-fprint0``, ``-fls``) is considered dangerous because
+    it can write files, delete files, or execute arbitrary commands.
+    Read-only actions like ``-print``, ``-name``, ``-type`` are allowed.
+    """
+    for token in args:
+        for action in _FIND_MUTATION_ACTIONS:
+            if token.startswith(action):
+                return True
+    return False
+
+
+def _xargs_effective_command(segment: str) -> tuple[str, list[str]] | None:
+    """Resolve the effective program run by an ``xargs`` segment.
+
+    Walks the raw token stream rather than calling ``_program_and_args``,
+    because ``_program_and_args`` already resolves past ``xargs`` itself and
+    would report the command xargs runs instead of ``xargs``. Leading
+    ``VAR=value`` assignments are skipped, wrapper programs
+    (``sudo``, ``env``, ``nohup``, ``timeout``, ``nice``, ``stdbuf``,
+    ``time``, ``exec``, ``command``, ``doas``) are skipped with
+    ``_advance_past_wrapper``, and when the token basename is ``xargs`` its
+    own options and placeholders are skipped with
+    ``_advance_past_wrapper(tokens, i + 1, "xargs")``. The remaining tail is
+    then resolved through nested wrappers with ``_program_and_args``.
+    Returns ``(program_name, args)`` or ``None`` when the segment does not
+    invoke ``xargs``.
+    """
+    tokens = _shell_tokens(segment)
+    if not tokens:
+        return None
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if _ASSIGNMENT_RE.match(token):
+            i += 1
+            continue
+        base = os.path.basename(token).lower()
+        if base == "xargs":
+            tail_start = _advance_past_wrapper(tokens, i + 1, "xargs")
+            if tail_start >= len(tokens):
+                return None
+            return _program_and_args(" ".join(tokens[tail_start:]))
+        if base in _WRAPPER_PROGRAMS:
+            i = _advance_past_wrapper(tokens, i + 1, base)
+            continue
+        # A real program that is not xargs: this segment does not invoke xargs.
+        return None
+    return None
+
+
+def _is_dangerous_xargs(segment: str) -> bool:
+    """Report whether an ``xargs`` invocation runs a destructive program.
+
+    The effective program that ``xargs`` will run (after skipping leading
+    wrappers and xargs' own options, placeholders like ``-I{}``, and the
+    ``--`` terminator) is resolved and checked against the set of
+    destructive programs and script/interpreters. If it matches, the
+    invocation is denied because xargs can supply paths or script content
+    from stdin, bypassing the static argument checks.
+    """
+    resolved = _xargs_effective_command(segment)
+    if resolved is None:
+        return False
+    name, _args = resolved
+    return name in _XARGS_DESTRUCTIVE_PROGRAMS
+
+
+def _advance_past_wrapper(tokens: list[str], i: int, base: str) -> int:
+    """Skip past a wrapper program's options to the token it runs.
+
+    Returns the index of the first non-option token after the wrapper (its
+    command; for ``timeout`` the DURATION operand is also skipped). Options
+    that take a value consume the following token.
+    """
+    value_opts = _WRAPPER_VALUE_OPTS.get(base, set())
+    short_value_opts = {
+        opt[1]
+        for opt in value_opts
+        if opt.startswith("-") and not opt.startswith("--") and len(opt) == 2
+    }
+    while i < len(tokens):
+        t = tokens[i]
+        if t == "--":
+            i += 1
+            break
+        if t.startswith("--"):
+            if "=" in t:
+                i += 1
+            elif t in value_opts:
+                i += 2
+            else:
+                i += 1
+            continue
+        if t.startswith("-") and t != "-":
+            if t in value_opts:
+                i += 2
+                continue
+            consumed_next = False
+            for pos, ch in enumerate(t[1:]):
+                if ch in short_value_opts:
+                    consumed_next = pos == len(t) - 2
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        break
+    if base == "timeout" and i < len(tokens):
+        # ``timeout 10 <command>``: the first non-option token is DURATION.
+        i += 1
+    return i
+
+
+def _is_env_or_printenv_dump(tokens: list[str], start: int, base: str) -> bool:
+    """Check the tokens after ``env``/``printenv`` for a real command/operand.
+
+    For ``env`` the segment is a dump unless a real command operand remains
+    after skipping assignments and options (value-taking options and ``--``
+    included). For ``printenv`` it is a dump unless at least one non-option
+    operand (a variable name) remains.
+    """
+    i = start
+    n = len(tokens)
+    if base == "env":
+        # env permits VAR=value assignments before the command.
+        while i < n and _ASSIGNMENT_RE.match(tokens[i]):
+            i += 1
+        while i < n:
+            t = tokens[i]
+            if t == "--":
+                i += 1
+                break
+            if t.startswith("--"):
+                if "=" in t:
+                    i += 1
+                elif t in {"--unset", "--chdir"}:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if t.startswith("-") and t != "-":
+                if t in {"-u", "-C"}:
+                    i += 2
+                    continue
+                consumed_next = False
+                for pos, ch in enumerate(t[1:]):
+                    if ch in {"u", "c"}:
+                        consumed_next = pos == len(t) - 2
+                        break
+                i += 2 if consumed_next else 1
+                continue
+            break
+        # A remaining token is the real command: not a dump.
+        return i >= n
+    # printenv: any non-option operand is an explicit variable lookup.
+    while i < n:
+        t = tokens[i]
+        if t == "--":
+            i += 1
+            break
+        if t.startswith("--") or (t.startswith("-") and t != "-"):
+            i += 1
+            continue
+        break
+    return i >= n
+
+
+def _is_environment_dump(segment: str) -> bool:
+    """Report whether a segment dumps the whole environment.
+
+    Leading VAR=value assignments are skipped. The outer program is then
+    found by walking through wrapper programs (``sudo``, ...). When it is
+    ``env``, the segment is a dump unless a real command operand remains after
+    skipping assignments and options (value-taking options and ``--``
+    included). When it is ``printenv``, it is a dump unless at least one
+    non-option operand (a variable name) remains. Anything else is not a
+    dump, so wrapper use such as ``env FOO=1 pytest`` and explicit lookups
+    such as ``printenv PATH`` stay allowed, and ``env`` as a word argument
+    (``echo env``) is not treated as a program.
+    """
+    tokens = _shell_tokens(segment)
+    if not tokens:
+        return False
+    i = 0
+    while i < len(tokens) and _ASSIGNMENT_RE.match(tokens[i]):
+        i += 1
+    if i >= len(tokens):
+        return False
+    while i < len(tokens):
+        base = os.path.basename(tokens[i]).lower()
+        if base in ("env", "printenv"):
+            return _is_env_or_printenv_dump(tokens, i + 1, base)
+        if base in _WRAPPER_PROGRAMS:
+            i = _advance_past_wrapper(tokens, i + 1, base)
+            continue
+        return False
+    return False
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
@@ -846,6 +1137,13 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         program = program.lower()
         if program in DENIED_PROGRAMS or program.startswith("mkfs."):
             return True
+
+    # DENY environment dumps that leak secrets (bare env/printenv, or env
+    # behind a wrapper with no real command). A real command after the
+    # assignments/options (wrapper use such as ``env FOO=1 pytest``) and
+    # explicit lookups such as ``printenv PATH`` stay allowed.
+    if _is_environment_dump(segment):
+        return True
 
     # DENY by PATTERN
     if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
@@ -865,8 +1163,14 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
             return True
         if name == "cd" and _is_dangerous_cd(args, workspace):
             return True
+        if name == "find" and _is_dangerous_find(args):
+            return True
         if _has_inline_code_flag(name, args):
             return True
+
+    # DENY xargs with a destructive effective program (after option/placeholder skip)
+    if _is_dangerous_xargs(segment):
+        return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):

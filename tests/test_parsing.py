@@ -193,3 +193,110 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_test_result_heuristic_no_errors():
+    """'All tests passed, no errors' should pass with empty failures."""
+    r = parsing.parse_test_result("All tests passed, no errors")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_failed_errors_zero():
+    """'FAILED (errors=0)' should pass with empty failures."""
+    r = parsing.parse_test_result("FAILED (errors=0)")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_one_failed():
+    """'1 failed, 2 passed' should fail with non-empty failures."""
+    r = parsing.parse_test_result("1 failed, 2 passed")
+    assert r.passed is False
+    assert r.failures
+
+
+def test_parse_test_result_heuristic_failed_failures_zero_errors_zero():
+    """'FAILED (failures=0, errors=0)' should pass with empty failures."""
+    r = parsing.parse_test_result("FAILED (failures=0, errors=0)")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_zero_failed_explicit():
+    """'0 failed, 5 passed' should pass with empty failures."""
+    r = parsing.parse_test_result("0 failed, 5 passed")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_no_failures():
+    """'no failures' should pass with empty failures."""
+    r = parsing.parse_test_result("no failures")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_no_errors_alt():
+    """'0 errors' should pass with empty failures."""
+    r = parsing.parse_test_result("0 errors")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_test_result_heuristic_failed_colon_zero():
+    """'failed: 0' should pass with empty failures."""
+    r = parsing.parse_test_result("failed: 0")
+    assert r.passed is True
+    assert r.failures == []
+
+
+def test_parse_plan_rejects_duplicate_task_ids():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "first"}, '
+        '{"id": "t1", "description": "second"}], "rationale": "dup"}'
+    )
+    with pytest.raises(ValueError, match=r"duplicate.*t1|Duplicate task id.*t1"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_blank_task_id():
+    text = '{"tasks": [{"id": "", "description": "valid"}], "rationale": "blank"}'
+    with pytest.raises(ValueError, match=r"Task id must be a non-empty string"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_whitespace_only_task_id():
+    text = '{"tasks": [{"id": "   ", "description": "valid"}], "rationale": "ws"}'
+    with pytest.raises(ValueError, match=r"Task id must be a non-empty string"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_blank_description():
+    text = '{"tasks": [{"id": "t1", "description": ""}], "rationale": "blank"}'
+    with pytest.raises(ValueError, match=r"Task t1: description must be a non-empty string"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_whitespace_only_description():
+    text = '{"tasks": [{"id": "t1", "description": "  \t\n  "}], "rationale": "ws"}'
+    with pytest.raises(ValueError, match=r"Task t1: description must be a non-empty string"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_accepts_valid_plan_with_unique_ids():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "first"}, '
+        '{"id": "t2", "description": "second"}], "rationale": "ok"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert len(plan.tasks) == 2
+    assert plan.tasks[0].id == "t1"
+    assert plan.tasks[1].id == "t2"
+
+
+def test_planner_prompt_mentions_unique_nonempty_ids_and_descriptions():
+    from furrow.agents.prompts import PLANNER_PROMPT
+    assert "unique" in PLANNER_PROMPT.lower()
+    assert "non-empty" in PLANNER_PROMPT.lower() or "non empty" in PLANNER_PROMPT.lower()
+    assert "description" in PLANNER_PROMPT.lower()

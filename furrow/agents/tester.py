@@ -25,16 +25,26 @@ logger = get_logger(__name__)
 DEFAULT_TEST_TIMEOUT = 600.0
 
 # Keywords that mark a line as reporting a failure.
+# Single-word keywords; multi-word phrases are kept separate for word-boundary matching.
 _FAILURE_KEYWORDS = (
     "fail",
+    "failure",
+    "failed",
     "error",
+    "errors",
     "traceback",
     "assertion",
     "panic",
     "segfault",
+)
+
+# Multi-word failure phrases that need word-boundary matching as a unit.
+_FAILURE_PHRASES = (
     "segmentation fault",
     "core dumped",
     "fatal error",
+    "assertionerror",
+    "assertion error",
 )
 
 # Counter phrases that mention a failure keyword but report *zero* failures,
@@ -52,6 +62,22 @@ _ZERO_COUNT_RE = re.compile(
 _ALL_ZERO_SUMMARY_RE = re.compile(
     r"\bfail(?:ed|ure|ures)?\b\s*\(\s*"
     r"(?:\w+\s*[:=]\s*(?:0|none|zero)\s*[,;]?\s*)*\)",
+    re.IGNORECASE,
+)
+
+# Compiled regex for word-boundary matching of failure keywords and phrases.
+# Keywords (single words):
+# \bfail\b, \bfailure\b, \bfailed\b, \berror\b, \berrors\b,
+# \btraceback\b, \bassertion\b, \bpanic\b, \bsegfault\b
+# Phrases (multi-word, matched as a unit):
+# \bsegmentation fault\b, \bcore dumped\b, \bfatal error\b,
+# \bassertionerror\b, \bassertion error\b
+_FAILURE_KEYWORD_RE = re.compile(
+    r"\b(?:fail|failure|failed|error|errors|traceback|assertion|panic|segfault)\b",
+    re.IGNORECASE,
+)
+_FAILURE_PHRASE_RE = re.compile(
+    r"\b(?:segmentation fault|core dumped|fatal error|assertionerror|assertion error)\b",
     re.IGNORECASE,
 )
 
@@ -508,18 +534,23 @@ def _looks_like_failure(line: str) -> bool:
     """Return True when *line* reports a real failure.
 
     Rule: a line only counts as a failure when it contains a failure keyword
-    that is not part of a negated / zero-count phrase.  Summary lines such as
+    or phrase that is not part of a negated / zero-count phrase.  Summary lines such as
     "5 passed, 0 failed", "no failures", "0 errors", "failed: 0" or
     "FAILED (errors=0)" describe a green run, while "1 failed, 4 passed" and
     "FAILED tests/test_x.py::test_y" are real failures.
+
+    Word boundaries are used so that "test_connection_error ... passed" and
+    "noerrors" are not misclassified.
     """
     text = line.strip()
     if not text:
         return False
-    if not any(k in text.lower() for k in _FAILURE_KEYWORDS):
-        return False
-    # Drop the all-zero summary blocks and the zero counter phrases: whatever
-    # keyword survives is a genuine failure signal.
+    # Drop the all-zero summary blocks and the zero counter phrases first.
     remainder = _ALL_ZERO_SUMMARY_RE.sub(" ", text)
     remainder = _ZERO_COUNT_RE.sub(" ", remainder)
-    return any(k in remainder.lower() for k in _FAILURE_KEYWORDS)
+    # Check for failure keywords/phrases with word boundaries.
+    if _FAILURE_KEYWORD_RE.search(remainder):
+        return True
+    if _FAILURE_PHRASE_RE.search(remainder):
+        return True
+    return False

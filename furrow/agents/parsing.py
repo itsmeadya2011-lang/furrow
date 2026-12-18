@@ -174,6 +174,7 @@ def parse_plan(text: str) -> Plan:
     - if it is not a mapping raise ValueError
     - accept missing 'rationale' (default '') and missing 'tasks' (default [])
     - validate tasks via TaskModel
+    - reject empty/whitespace task ids or descriptions, and duplicate ids
     - on any failure raise ValueError whose message includes the underlying reason
       and a short excerpt (first 300 chars) of the original text"""
     try:
@@ -185,9 +186,19 @@ def parse_plan(text: str) -> Plan:
         if tasks_data is None:
             tasks_data = []
         tasks = []
+        seen_ids: set[str] = set()
         if isinstance(tasks_data, list):
             for t in tasks_data:
                 if isinstance(t, dict):
+                    task_id = t.get("id", "")
+                    if not isinstance(task_id, str) or not task_id.strip():
+                        raise ValueError("Task id must be a non-empty string")
+                    if task_id in seen_ids:
+                        raise ValueError(f"Duplicate task id: {task_id}")
+                    seen_ids.add(task_id)
+                    description = t.get("description", "")
+                    if not isinstance(description, str) or not description.strip():
+                        raise ValueError(f"Task {task_id}: description must be a non-empty string")
                     tasks.append(TaskModel(**t))
                 else:
                     raise ValueError("Each task must be an object")
@@ -199,8 +210,40 @@ def parse_plan(text: str) -> Plan:
         raise ValueError(f"{e}\nExcerpt: {excerpt}") from e
 
 
+# Regex to remove zero-count / negated failure phrases before heuristic scanning.
+# Matches: "0 failed", "failed: 0", "no errors", "no failures", "0 errors",
+# "FAILED (errors=0)", "FAILED (failures=0, errors=0)", etc.
+_ZERO_COUNT_RE = re.compile(
+    r"\b(?:0|no|none|zero)\s+(?:fail(?:ed|ure|ures)?|error(?:s)?)\b"
+    r"|\b(?:fail(?:ed|ure|ures)?|error(?:s)?)\b\s*[:=]?\s*(?:0|none|zero)\b"
+    r"(?=\s*[,;)]|\s*$)",
+    re.IGNORECASE,
+)
+
+# Matches all-zero summary blocks like "FAILED (errors=0)" or "FAILED (failures=0, errors=0)"
+_ALL_ZERO_SUMMARY_RE = re.compile(
+    r"\bfail(?:ed|ure|ures)?\b\s*\(\s*"
+    r"(?:\w+\s*[:=]\s*(?:0|none|zero)\s*[,;]?\s*)*\)",
+    re.IGNORECASE,
+)
+
+
+def _strip_zero_count_phrases(text: str) -> str:
+    """Remove zero-count/negated failure phrases from *text* for heuristic scanning."""
+    t = _ALL_ZERO_SUMMARY_RE.sub(" ", text)
+    t = _ZERO_COUNT_RE.sub(" ", t)
+    return t
+
+
 def parse_test_result(text: str) -> TestResult:
-    """Parse a tester response into TestResult. NEVER raise."""
+    """Parse a tester response into TestResult. NEVER raise.
+
+    JSON/mapping input is converted via :class:`TestResult` unchanged.
+    Otherwise the text is scanned heuristically: explicit passed/failed
+    signals decide first; otherwise the result passes only when a
+    zero-count/negated phrase or an all-zero summary block is present and no
+    real failure line remains after those phrases are stripped.
+    """
     try:
         try:
             data = parse_json(text)
@@ -238,16 +281,28 @@ def parse_test_result(text: str) -> TestResult:
         )
         failures = []
         seen = set()
-        for line in s.splitlines():
+        # Strip zero-count phrases before scanning for failure lines
+        scan_text = _strip_zero_count_phrases(s)
+        has_real_failure = False
+        for line in scan_text.splitlines():
             line_stripped = line.strip()
             if not line_stripped:
                 continue
             if failure_words.search(line_stripped):
+                has_real_failure = True
                 if line_stripped not in seen:
                     seen.add(line_stripped)
                     failures.append(line_stripped)
                 if len(failures) >= 10:
                     break
+
+        # Fall back to passed when only zero-count / all-zero constructs
+        # remain and no real failure line is left.
+        if not passed and not has_real_failure:
+            if _ZERO_COUNT_RE.search(s) or _ALL_ZERO_SUMMARY_RE.search(s):
+                passed = True
+        if has_real_failure:
+            passed = False
 
         return TestResult(passed=passed, summary=summary, failures=failures)
     except (ValueError, TypeError) as e:

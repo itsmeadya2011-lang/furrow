@@ -890,6 +890,38 @@ def test_is_command_denied_wrapper_bypass(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_environment_dump(tmp_path):
+    """Environment dumps leak secrets and are denied; wrapper use is allowed.
+
+    ``env`` and ``printenv`` without a real command or variable operands dump
+    the whole environment, so they are denied. ``env`` used as a command
+    wrapper (a real command follows the assignments/options) stays allowed,
+    as do explicit ``printenv`` lookups. ``env`` as a word argument
+    (``echo env``) is not a program and stays allowed.
+    """
+    denied_commands = [
+        "env",
+        "printenv",
+        "env -0",
+        "env -i",
+        "printenv -0",
+        "sudo env",
+        "env FOO=1",
+    ]
+    allowed_commands = [
+        "env FOO=1 pytest -q",
+        "env -u FOO pytest",
+        "printenv PATH",
+        "sudo env FOO=1 pytest",
+        "echo env",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
     """Wrapper-aware write detection and force-push detection stay exact.
 
@@ -1093,6 +1125,102 @@ def test_is_command_denied_cp_mv_install_write_paths(tmp_path):
         "install a.txt b.txt",
         "install -m 755 a.txt b.txt",
         "install -t subdir a.txt",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_find_mutation_actions(tmp_path):
+    """``find`` mutation actions (-exec, -delete, -fprintf, etc.) are denied.
+
+    Read-only find commands (e.g. -name, -type, -print) stay allowed.
+    The check works behind wrappers like sudo/timeout and inside subshells.
+    """
+    denied_commands = [
+        "find . -delete",
+        "find / -name '*.py' -exec rm -rf {} \\;",
+        "find . -ok rm -rf {} \\;",
+        "sudo find / -delete",
+        "find . -fprintf /tmp/log %p",
+        "find . -execdir chmod 777 {} \\;",
+        "find / -okdir rm -rf {} \\;",
+        "find . -fprint /tmp/out",
+        "find . -fprint0 /tmp/out",
+        "find . -fls /tmp/out",
+        "timeout 10 find . -delete",
+        "bash -c 'find . -exec rm -rf {} \\;'",
+    ]
+    allowed_commands = [
+        "find . -name '*.py'",
+        "find . -type f",
+        "find . -maxdepth 2 -print",
+        "find / -name '*.txt' -print",
+        "sudo find . -name '*.py'",
+        "find . -name '*.py' -print",
+        "find . -type f -name '*.txt'",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_xargs_destructive_program(tmp_path):
+    """``xargs`` with a destructive effective program is denied.
+
+    The effective program (after skipping xargs options and placeholders)
+    is checked against the destructive set. Benign read-only uses stay
+    allowed. This closes the bypass where xargs appends stdin input to
+    the command, so static argument checks are insufficient.
+    """
+    denied_commands = [
+        "xargs -0 -r rm -rf build",
+        "xargs -I{} rm -rf {}",
+        "xargs -I {} chmod -R 777 {}",
+        "xargs -I{} python3 /tmp/evil.py",
+        "xargs -I{} sh -c 'rm -rf /'",
+        "xargs -0 -r tee /etc/passwd",
+        "xargs chown root:root",
+        "xargs chgrp wheel",
+        "xargs tar -czf /tmp/archive.tgz",
+        "xargs unzip -o",
+        "xargs gunzip",
+        "xargs rsync -a /dest",
+        "xargs ln -s /target",
+        "xargs truncate -s 0",
+        "xargs shred -u",
+        "xargs find . -delete",
+        "xargs python3 -c 'import os; os.remove(\"/etc/passwd\")'",
+        "xargs bash -c 'rm -rf /'",
+        "xargs perl -e 'unlink \"/etc/passwd\"'",
+        "xargs ruby -e 'File.delete(\"/etc/passwd\")'",
+        "xargs node -e 'fs.unlinkSync(\"/etc/passwd\")'",
+        "xargs php -r 'unlink(\"/etc/passwd\");'",
+        "xargs lua -e 'os.remove(\"/etc/passwd\")'",
+        "sudo xargs rm -rf /",
+        "sudo xargs -0 -r rm -rf build",
+        "timeout 10 xargs rm -rf /",
+        "timeout 10 xargs -I{} chmod -R 777 {}",
+        "xargs -I{} sudo rm -rf {}",
+        "xargs -n 1 python3 script.py",
+    ]
+    allowed_commands = [
+        "xargs echo hi",
+        "xargs grep pattern file.txt",
+        "xargs -0 cat file.txt",
+        "xargs ls -la",
+        "xargs cat",
+        "xargs wc -l",
+        "xargs head -n 10",
+        "xargs sort",
+        "xargs uniq",
+        "xargs -I{} echo {}",
+        "xargs -0 -r stat",
+        "xargs file",
+        "sudo xargs echo hi",
+        "timeout 10 xargs cat file.txt",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"

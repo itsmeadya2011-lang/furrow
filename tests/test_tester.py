@@ -452,6 +452,24 @@ def test_looks_like_failure_catches_crash_signals():
     assert _looks_like_failure("5 passed, 0 failed in 0.12s") is False
 
 
+def test_looks_like_failure_word_boundaries():
+    """Word boundaries prevent false positives like 'test_connection_error' or 'noerrors'."""
+    # 'error' as substring of 'connection_error' should not match
+    assert _looks_like_failure("test_connection_error ... passed") is False
+    # 'noerrors' (run together) should not match 'no errors'
+    assert _looks_like_failure("noerrors") is False
+    # 'failure' as substring should not match
+    assert _looks_like_failure("test_failure_mode ... passed") is False
+    # 'panic' as substring
+    assert _looks_like_failure("panic_button ... passed") is False
+    # Real failures still match
+    assert _looks_like_failure("1 failed, 4 passed in 0.12s") is True
+    assert _looks_like_failure("Segmentation fault (core dumped)") is True
+    assert _looks_like_failure("fatal error: boom") is True
+    assert _looks_like_failure("AssertionError: boom") is True
+    assert _looks_like_failure("FAILED tests/test_x.py::test_y - AssertionError") is True
+
+
 def test_green_summary_line_is_not_reported_as_a_failure(tmp_path, monkeypatch):
     """'5 passed, 0 failed' must not turn into a failure entry."""
     (tmp_path / "pyproject.toml").write_text("[project]\n")
