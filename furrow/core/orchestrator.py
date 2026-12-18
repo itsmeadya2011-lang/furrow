@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -41,6 +42,7 @@ class Orchestrator:
         self._prev_sig: str = ""
         self._no_progress = 0
         self._stopped_reason = ""
+        self._run_error = ""
         self._resume = resume
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
@@ -169,6 +171,7 @@ class Orchestrator:
             self.event_bus.emit(Event(type=EventType.LOG,
                                       message="no state file found, starting fresh"))
 
+        self._run_error = ""
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
         while True:
@@ -185,6 +188,7 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
+                self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -200,13 +204,21 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            waves = self._plan_waves(plan.tasks)
+            plan_error = self._plan_problem(plan.tasks)
+            if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
+                plan_error = "dependency cycle"
+            if plan_error is not None:
+                self._reject_plan(plan_error)
+                break
             try:
-                await self._execute(plan)
+                await self._execute(plan, waves)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
+                self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -218,6 +230,7 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
+                self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -335,6 +348,7 @@ class Orchestrator:
             summary=f"stopped: {self._stopped_reason}",
             stopped_reason=self._stopped_reason,
             skipped=bool(self._tests_skipped),
+            error=self._run_error or None,
             usage=self._usage,
             files_changed=files_changed,
         )
@@ -404,8 +418,70 @@ class Orchestrator:
             remaining = [t for t in remaining if t not in wave]
         return waves
 
-    async def _execute(self, plan: Plan) -> None:
-        waves = self._plan_waves(plan.tasks)
+    @staticmethod
+    def _plan_problem(tasks: list[TaskModel]) -> str | None:
+        """Return a human-readable reason the plan cannot be executed, or None.
+
+        Duplicate task ids make a plan unexecutable. Otherwise an iterative DFS
+        (white/gray/black colors) over tasks indexed by id detects dependency
+        cycles; dependencies not present in the plan are treated as satisfied
+        (same as `_plan_waves`). The DFS is iterative because plans can be
+        large.
+        """
+        counts: dict[str, int] = {}
+        for t in tasks:
+            counts[t.id] = counts.get(t.id, 0) + 1
+        duplicates = sorted(tid for tid, n in counts.items() if n > 1)
+        if duplicates:
+            return f"duplicate task ids: {', '.join(duplicates)}"
+
+        ids = {t.id for t in tasks}
+        by_id = {t.id: t for t in tasks}
+        # 0 = white (unvisited), 1 = gray (on the current DFS path), 2 = black (done)
+        color: dict[str, int] = {}
+        for start in tasks:
+            if color.get(start.id, 0) != 0:
+                continue
+            color[start.id] = 1  # gray
+            stack: list[Iterator[str]] = [iter(by_id[start.id].dependencies)]
+            path: list[str] = [start.id]
+            while stack:
+                try:
+                    dep = next(stack[-1])
+                except StopIteration:
+                    stack.pop()
+                    color[path.pop()] = 2  # black
+                    continue
+                if dep not in ids:
+                    continue  # dependency outside the plan: satisfied
+                if color.get(dep, 0) == 1:  # gray dependency: back edge = cycle
+                    return f"dependency cycle involving task {path[-1]!r}"
+                if color.get(dep, 0) == 0:  # white: descend
+                    color[dep] = 1  # gray
+                    path.append(dep)
+                    stack.append(iter(by_id[dep].dependencies))
+                # black dependency: cross edge, nothing to do
+        return None
+
+    def _reject_plan(self, reason: str) -> None:
+        """Reject an unexecutable plan before anything runs.
+
+        Emits an ERROR event, records the stopped reason and the run error, and
+        bumps the cycle count back so a resume replans from the last persisted
+        cycle. The rejected plan stays on the task list (cycle members are
+        already marked blocked by `_plan_waves`), nothing is executed, and no
+        state is written for this cycle.
+        """
+        self.event_bus.emit(Event(type=EventType.ERROR, message=f"plan rejected: {reason}"))
+        self._stopped_reason = f"plan rejected: {reason}"
+        self._run_error = self._stopped_reason
+        self._last_test_passed = None
+        self.cycles -= 1
+        self._accumulate_usage()
+
+    async def _execute(self, plan: Plan, waves: list[list[TaskModel]] | None = None) -> None:
+        if waves is None:
+            waves = self._plan_waves(plan.tasks)
         sem = asyncio.Semaphore(self.settings.max_parallel_tasks)
         max_retries = max(0, self.settings.max_task_retries)
         workers: dict[str, WorkerAgent] = {}

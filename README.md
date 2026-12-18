@@ -13,6 +13,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Bounded event queues: a subscriber that stops draining loses its oldest events, never the newest ones
 - Atomic state persistence with resume support
 - Fail-safe cycle loop: a planner, execution, tester or state-save failure is reported as an ERROR event instead of crashing the run
+- Plan validation: plans with duplicate task ids or dependency cycles are rejected before any task runs (ERROR event, `plan rejected: ...` stopped reason) instead of blocking tasks silently and possibly reporting success
 - Hardened provider calls: transient HTTP errors (status codes on the response) and provider connection/timeout errors are retried, and a malformed provider response raises a clear error
 - Offline test suite with no API keys required
 - Estimated USD cost per LLM call/cycle/run tracked, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`
@@ -58,7 +59,7 @@ Options:
 
 If `goal` is omitted, Furrow will prompt for it.
 
-The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed).
+The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) or when a hard error occurs (planner/execution/tester failure or a rejected plan) — even when no tests ran — and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed). When the run reported an error, the summary also prints an `Error:` line.
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.

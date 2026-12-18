@@ -149,6 +149,7 @@ class RunResult(BaseModel):
     summary: str = ""
     stopped_reason: str = ""
     skipped: bool = False
+    error: str | None = None
     usage: Usage = Field(default_factory=Usage)
     files_changed: list[str] = Field(default_factory=list)
 

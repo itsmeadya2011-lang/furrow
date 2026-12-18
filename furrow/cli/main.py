@@ -107,6 +107,9 @@ def _print_summary(result: RunResult) -> None:
     blocked = getattr(result, "tasks_blocked", 0) or 0
     click.echo(f"  Tasks blocked:  {blocked}")
     click.echo(f"  Stopped reason:  {result.stopped_reason}")
+    error = getattr(result, "error", None)
+    if error:
+        click.secho(f"  Error: {error}", fg="red")
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
     text, colour = _result_line(result.passed, skipped, tests_run)
@@ -191,6 +194,8 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
     _print_summary(result)
+    if getattr(result, "error", None):
+        sys.exit(1)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
     if skipped or result.passed or tests_run == 0:

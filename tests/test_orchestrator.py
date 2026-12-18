@@ -1118,6 +1118,58 @@ async def test_dependency_cycle_blocks_tasks_instead_of_hanging(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_dependency_cycle_is_rejected_before_execution(tmp_path, monkeypatch):
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="t1", description="one", dependencies=["t2"])
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == []
+    assert result.stopped_reason.startswith("plan rejected")
+    assert "cycle" in result.stopped_reason
+    assert result.error == result.stopped_reason
+    assert result.passed is False
+    assert {t.id: t.status for t in orch.tasks} == {"t1": "blocked", "t2": "blocked"}
+    assert store.load() is None
+
+
+@pytest.mark.asyncio
+async def test_duplicate_task_ids_are_rejected_before_execution(tmp_path, monkeypatch):
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == []
+    assert "duplicate task ids" in result.stopped_reason
+    assert result.passed is False
+    assert result.error is not None
+
+
+@pytest.mark.asyncio
 async def test_failed_task_is_not_executed_again_in_a_later_cycle(tmp_path, monkeypatch):
     calls = []
 

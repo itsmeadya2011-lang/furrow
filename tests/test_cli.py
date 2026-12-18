@@ -277,6 +277,25 @@ def test_start_exits_0_on_skipped_run(
     assert "SKIPPED" in result.output
 
 
+def test_start_exits_nonzero_when_the_run_reported_an_error(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A hard run error (e.g. a rejected plan) exits 1 even when no tests ran."""
+    fake_orchestrator.result = RunResult(
+        passed=False,
+        cycles=1,
+        tasks_completed=0,
+        summary="stopped: plan rejected: dependency cycle",
+        stopped_reason="plan rejected: dependency cycle",
+        error="plan rejected: dependency cycle",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 1
+    assert "Error: plan rejected: dependency cycle" in result.output
+
+
 def test_start_uses_max_cycles_and_workspace(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
