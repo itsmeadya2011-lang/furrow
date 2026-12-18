@@ -4,6 +4,7 @@ Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
+    furrow config          show the effective configuration
     furrow web             serve the web UI
 """
 
@@ -437,6 +438,48 @@ def resume(
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def config(workspace: Path | None) -> None:
+    """Show the effective Furrow configuration for a workspace."""
+    run_settings = _run_settings(workspace=workspace)
+    click.echo("Furrow configuration")
+    click.echo(f"  Provider:        {run_settings.provider.value}")
+    click.echo(f"  Model:           {run_settings.model}")
+    click.echo(f"  Planner model:   {run_settings.planner_model}")
+    click.echo(f"  Worker model:    {run_settings.worker_model}")
+    click.echo(f"  Tester model:    {run_settings.tester_model}")
+    click.echo(f"  Workspace:       {run_settings.workspace}")
+    click.echo(f"  State file:      {run_settings.state_file}")
+    click.echo(f"  Max cycles:      {run_settings.max_cycles} (0 = unlimited)")
+    click.echo(f"  Max parallel:    {run_settings.max_parallel_tasks}")
+    click.echo(f"  Max worker iters:{run_settings.max_worker_iterations}")
+    click.echo(f"  Max task retries:{run_settings.max_task_retries}")
+    click.echo(f"  Max LLM retries: {run_settings.max_retries}")
+    click.echo(f"  Max tokens:      {run_settings.max_tokens}")
+    click.echo(f"  Request timeout: {run_settings.request_timeout}s")
+    click.echo(f"  Command timeout: {run_settings.command_timeout}s")
+    click.echo(f"  Test timeout:    {run_settings.test_timeout}s")
+    click.echo(f"  Log level:       {run_settings.log_level}")
+    test_cmd = run_settings.test_command
+    click.echo(f"  Test command:    {test_cmd if test_cmd else '(auto-detect)'}")
+    anthropic_key = run_settings.anthropic_api_key
+    openai_key = run_settings.openai_api_key
+    click.echo(
+        f"  Anthropic key:   {'set' if anthropic_key else 'not set'}"
+    )
+    click.echo(f"  OpenAI key:      {'set' if openai_key else 'not set'}")
+    click.echo(f"  Ollama base URL: {run_settings.ollama_base_url}")
+    pricing = run_settings.pricing_overrides()
+    if pricing:
+        click.echo(f"  Pricing overrides: {len(pricing)} model(s) overridden")
 
 
 @main.command()
