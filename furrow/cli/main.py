@@ -87,8 +87,19 @@ def _run_settings(
     return Settings.model_validate(merged)
 
 
-def _result_line(passed: bool | None, skipped: bool, tests_run: int) -> tuple[str, str]:
-    """Return the (verdict, colour) of the one-line result of a run."""
+def _result_line(
+    passed: bool | None,
+    skipped: bool,
+    tests_run: int,
+    error: str | None = None,
+) -> tuple[str, str]:
+    """Return the (verdict, colour) of the one-line result of a run.
+
+    A hard error outranks the test verdict: a run that stopped with an error
+    must never be reported as PASSED, even when an earlier cycle passed.
+    """
+    if error:
+        return ("ERROR - run stopped with an error.", "red")
     if skipped:
         return ("SKIPPED - no test runner detected.", "yellow")
     if passed:
@@ -112,7 +123,12 @@ def _print_summary(result: RunResult) -> None:
         click.secho(f"  Error: {error}", fg="red")
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
-    text, colour = _result_line(result.passed, skipped, tests_run)
+    text, colour = _result_line(
+        result.passed,
+        skipped,
+        tests_run,
+        error=getattr(result, "error", None),
+    )
     click.secho(f"  Result: {text}", fg=colour)
     usage = getattr(result, "usage", None)
     if usage is not None and usage.calls > 0:

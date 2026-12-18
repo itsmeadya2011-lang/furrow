@@ -236,6 +236,27 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_skipped_run_trips_no_progress_guard(tmp_path, monkeypatch):
+    """A skipped run is a no-signal cycle and must stop instead of looping.
+
+    A skipped run reports ``passed=True`` but gives the loop no verification
+    signal, so without this guard an unlimited run could spin forever. The
+    skipped branch of the no-progress guard was previously untested.
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)  # unlimited
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    result = await orch.run()
+    assert result.stopped_reason == "no test runner detected"
+    # The first cycle establishes the signature, the second increments the
+    # counter, and the third trips the guard: the run terminates quickly.
+    assert result.cycles == 3
+
+
+@pytest.mark.asyncio
 async def test_state_persistence(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

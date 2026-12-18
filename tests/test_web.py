@@ -649,6 +649,38 @@ async def test_run_and_drain_propagates_exception() -> None:
     assert bus.subscriber_count == 0
 
 
+async def test_run_and_drain_awaits_and_cancels_the_drain_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The background drain task is cancelled and awaited, not left pending."""
+    sentinel = RunResult(
+        passed=True,
+        cycles=1,
+        tasks_completed=1,
+        summary="sentinel",
+        stopped_reason="goal complete",
+    )
+    bus = EventBus()
+    created: list[asyncio.Task[Any]] = []
+    original_create_task = asyncio.create_task
+
+    def tracking_create_task(coro: Any, **kwargs: Any) -> asyncio.Task[Any]:
+        task = original_create_task(coro, **kwargs)
+        created.append(task)
+        return task
+
+    monkeypatch.setattr(asyncio, "create_task", tracking_create_task)
+
+    result = await server._run_and_drain(cast(Any, _SentinelOrchestrator(sentinel)), bus)
+
+    assert result is sentinel
+    assert len(created) == 1
+    drain = created[0]
+    assert drain.done()
+    assert drain.cancelled()
+    assert bus.subscriber_count == 0
+
+
 def test_index_contains_status_skipped_css_rule(client: TestClient) -> None:
     html = client.get("/").text
     assert ".status-skipped" in html

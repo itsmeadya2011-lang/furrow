@@ -296,6 +296,27 @@ def test_start_exits_nonzero_when_the_run_reported_an_error(
     assert "Error: plan rejected: dependency cycle" in result.output
 
 
+def test_summary_reports_error_not_passed_when_a_later_cycle_fails(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A hard error after a passing cycle must not leave the verdict as PASSED."""
+    fake_orchestrator.result = RunResult(
+        passed=True,  # an earlier cycle passed, but the run then errored out
+        cycles=2,
+        tasks_completed=1,
+        summary="stopped: planner failed: boom",
+        stopped_reason="planner failed: boom",
+        error="planner failed: boom",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 1
+    assert "PASSED" not in result.output
+    assert "ERROR" in result.output
+    assert "Error: planner failed: boom" in result.output
+
+
 def test_start_uses_max_cycles_and_workspace(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
