@@ -39,6 +39,7 @@ DENIED_PROGRAMS = frozenset(
         "parted",
         "poweroff",
         "reboot",
+        "rsync",
         "shutdown",
         "source",
     }

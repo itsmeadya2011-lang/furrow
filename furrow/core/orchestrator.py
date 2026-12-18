@@ -369,6 +369,9 @@ class Orchestrator:
                         pt.status = "failed"
                 elif old.status == "blocked":
                     pt.status = "blocked"
+                elif old.status == "skipped":
+                    # A skipped task was never executed; re-evaluate it as pending work.
+                    pt.status = "pending"
                 else:
                     pt.status = "pending"
                 old.description = pt.description

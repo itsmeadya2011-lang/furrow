@@ -250,10 +250,10 @@ def parse_test_result(text: str) -> TestResult:
                     break
 
         return TestResult(passed=passed, summary=summary, failures=failures)
-    except (ValueError, TypeError) as e:
+    except Exception as e:  # noqa: BLE001 - the "NEVER raise" contract requires catching everything
         try:
             s = strip_code_fences(text) if isinstance(text, str) else str(text)
-        except (ValueError, TypeError):
+        except Exception:
             s = str(text) if text is not None else ""
         logger.warning("Could not parse tester response; treating as failed: %s", e)
         return TestResult(
