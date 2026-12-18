@@ -2,6 +2,8 @@
 
 This document describes both the **Kilo integration** (orchestrator/subagents/commands/config used in the Kilo environment) and the **Python `furrow/` package** (the standalone CLI/orchestrator/worker/tester/web stack). They are distinct layers that share the same name.
 
+The Kilo agent loop and the Python `furrow` CLI/orchestrator are alternative execution paths with separate retry mechanisms: the Kilo loop's worker-retry guidance applies only to the Kilo loop, while the Python orchestrator enforces its own `max_task_retries` internally.
+
 ## Components
 
 ### Kilo integration (`.kilo/`)
@@ -47,6 +49,7 @@ The Kilo-side setup defines primary/subagents and a slash command for running Fu
 furrow/
 ├── __init__.py
 ├── config.py
+├── costs.py
 ├── llm.py
 ├── agents/
 │   ├── __init__.py
@@ -99,7 +102,7 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 
 - **Kilo**: Run `/furrow <goal>` to start the Kilo orchestrator loop.
 - **CLI**: `furrow start "<goal>"`, `furrow status`, `furrow reset`, `furrow resume`, `furrow web` (default http://127.0.0.1:8000).
-- **Web API/WebSocket**: `GET /api/state`, `GET /api/status`, `POST /api/start`, `WS /ws` streams events and ends with `{"type": "done", ...}`.
+- **Web API/WebSocket**: `GET /api/state`, `GET /api/status`, `POST /api/start`, `POST /api/stop`, `WS /ws` streams events and ends with `{"type": "done", ...}`.
 
 ## Future Work
 

@@ -185,7 +185,6 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
@@ -207,7 +206,6 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
@@ -218,7 +216,6 @@ class Orchestrator:
             except Exception as e:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             skipped = bool(getattr(test_result, "skipped", False))
@@ -254,6 +251,12 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            elif test_result.passed:
+                # A passed cycle supersedes any earlier failure: restore the
+                # original goal and drop the stale feedback so the next planner
+                # does not chase the previous cycle's failure text.
+                self.goal = self.original_goal
+                self._feedback = ""
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,

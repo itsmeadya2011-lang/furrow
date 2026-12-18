@@ -1319,3 +1319,148 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+class RecordingPlanner(FakePlanner):
+    """Planner that records every (goal, context) pair it is asked to plan with."""
+
+    def __init__(self, tasks=None):
+        super().__init__(tasks)
+        self.seen: list[tuple[str, str]] = []
+
+    async def plan(self, goal, context=""):
+        self.seen.append((goal, context))
+        return await super().plan(goal, context=context)
+
+
+class ScriptedTester:
+    """Returns queued TestResults in order, repeating the last one."""
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = 0
+
+    async def run(self, goal, tasks):
+        self.calls += 1
+        return self.results[min(self.calls - 1, len(self.results) - 1)]
+
+
+@pytest.mark.asyncio
+async def test_passing_cycle_clears_feedback_and_restores_goal(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    planner = RecordingPlanner([TaskModel(id="t1", description="do t1")])
+    orch.planner = planner
+    orch.tester = ScriptedTester([
+        TestResult(passed=False, summary="cycle 1 failed",
+                   failures=["CYCLE1_FAILURE_TEXT"], skipped=False),
+        TestResult(passed=True, summary="cycle 2 passed", failures=[], skipped=False),
+        TestResult(passed=True, summary="cycle 3 passed", failures=[], skipped=False),
+    ])
+    after_cycle_2: list[tuple[str, str]] = []
+
+    from furrow.core.events import EventBus
+
+    class CaptureBus(EventBus):
+        def emit(self, event):
+            if event.type == EventType.CYCLE_FINISHED and event.data.get("cycle") == 2:
+                after_cycle_2.append((orch._feedback, orch.goal))
+            super().emit(event)
+
+    orch.event_bus = CaptureBus()
+    await orch.run()
+
+    # The state observed right after cycle 2 (before cycle 3 plans) must be clean.
+    assert after_cycle_2 == [("", "ORIG")]
+    assert orch._feedback == ""
+    assert orch.goal == orch.original_goal
+    assert len(planner.seen) == 3
+    goal3, context3 = planner.seen[2]
+    assert goal3 == "ORIG"
+    assert context3 == ""
+    assert "CYCLE1_FAILURE_TEXT" not in context3
+    assert "CYCLE1_FAILURE_TEXT" not in goal3
+
+
+@pytest.mark.asyncio
+async def test_shrunk_plan_keeps_only_current_tasks_active(tmp_path, monkeypatch):
+    calls = []
+
+    class RW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            files = "t1.py" if self.task.id == "t1" else "t2.py"
+            return WorkerResult(summary=f"did {self.task.id}", success=True,
+                                files_changed=[files])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RW)
+
+    class ShrinkPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                return Plan(tasks=[TaskModel(id="t1", description="do t1"),
+                                  TaskModel(id="t2", description="do t2")],
+                           rationale="r1")
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r2")
+
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = ShrinkPlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+
+    # t2 is executed exactly once (cycle 1) and is not re-run by the shrunken plan.
+    assert calls.count("t1") == 1
+    assert calls.count("t2") == 1
+    # The dropped task is retained in history but excluded from active counts/files.
+    assert orch._active_ids == {"t1"}
+    t2 = next(t for t in orch.tasks if t.id == "t2")
+    assert t2.status == "completed"
+    assert result.tasks_completed == 1
+    assert result.tasks_failed == 0
+    assert result.files_changed == ["t1.py"]
+    assert "t2.py" not in result.files_changed
+
+
+class RaisingTester:
+    async def run(self, goal, tasks):
+        raise RuntimeError("tester boom")
+
+
+@pytest.mark.asyncio
+async def test_early_ending_planner_cycle_counts_in_result_but_is_not_saved(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(raise_valueerror=True)
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    # The attempted cycle that ends early is still counted in the reported result...
+    assert result.cycles == 1
+    assert "planner failed" in result.stopped_reason
+    # ...but it is not persisted, so the saved cycle count lags by one.
+    assert not store.exists()
+
+
+@pytest.mark.asyncio
+async def test_early_ending_tester_cycle_counts_in_result(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = RaisingTester()
+    result = await orch.run()
+    assert result.cycles == 1
+    assert "tester failed" in result.stopped_reason
+    assert not store.exists()

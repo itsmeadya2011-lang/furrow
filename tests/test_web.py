@@ -406,6 +406,50 @@ def test_websocket_rejects_a_negative_max_cycles(
     assert server._CURRENT.get("running") is False
 
 
+def test_websocket_resume_without_state_returns_error(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An empty-goal resume with no persisted state errors instead of starting a run."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "", "resume": True})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "no goal to resume" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_resume_uses_persisted_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """An empty-goal resume resolves the persisted original goal and starts a run."""
+    StateStore(tmp_path / ".furrow" / "state.json").save(
+        RunState(goal="ship it", original_goal="ship it", cycles=1)
+    )
+
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "", "resume": True})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
 def test_websocket_applies_a_valid_max_cycles_override(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

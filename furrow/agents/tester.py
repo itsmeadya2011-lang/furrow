@@ -55,6 +55,52 @@ _ALL_ZERO_SUMMARY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Patterns that indicate a *hard*, unambiguous failure when the LLM is
+# unavailable.  These are only used in the llm_result is None fallback branch.
+# We strip zero-count phrases and all-zero summaries first, then look for
+# explicit failure signals.
+_HARD_FAILURE_PATTERNS = [
+    # pytest "FAILED tests/..." lines
+    re.compile(r"^FAILED\s+\S+::\S+", re.MULTILINE | re.IGNORECASE),
+    # Nonzero "N failed" / "N errors" / "N failures" counts
+    re.compile(r"\b([1-9]\d*)\s+fail(?:ed|ure|ures?)\b", re.IGNORECASE),
+    re.compile(r"\b([1-9]\d*)\s+error(?:s)?\b", re.IGNORECASE),
+    # "N tests failed"
+    re.compile(r"\b([1-9]\d*)\s+tests?\s+failed\b", re.IGNORECASE),
+    # "failures: N" with N > 0
+    re.compile(r"failures?\s*[:=]\s*([1-9]\d*)\b", re.IGNORECASE),
+    # Strong crash signals
+    re.compile(r"fatal\s+error", re.IGNORECASE),
+    re.compile(r"panic:", re.IGNORECASE),
+    re.compile(r"segmentation\s+fault", re.IGNORECASE),
+    re.compile(r"core\s+dumped", re.IGNORECASE),
+    # Traceback header
+    re.compile(r"traceback\s*\(most recent call last\):", re.IGNORECASE),
+]
+
+
+def _has_hard_failure(text: str) -> bool:
+    """Return True when *text* contains an explicit, unambiguous failure signal.
+
+    This is a conservative check used ONLY when the LLM is unavailable
+    (llm_result is None).  It strips zero-count phrases and all-zero summary
+    blocks first, then looks for hard failure patterns such as:
+    - pytest "FAILED tests/..." lines
+    - Nonzero failure/error counts
+    - "N tests failed"
+    - "failures: N" with N > 0
+    - "fatal error", "panic:", "segmentation fault", "core dumped"
+    - Traceback headers
+
+    Benign lines like "test_error_handling PASSED" or "error handling" logs
+    do NOT trigger this.
+    """
+    # Strip all-zero summary blocks and zero-count phrases first
+    cleaned = _ALL_ZERO_SUMMARY_RE.sub(" ", text)
+    cleaned = _ZERO_COUNT_RE.sub(" ", cleaned)
+    # Check for hard failure patterns
+    return any(p.search(cleaned) for p in _HARD_FAILURE_PATTERNS)
+
 
 def resolve_test_timeout(settings: Settings) -> float:
     """Return the timeout (in seconds) allowed for the test command.
@@ -335,8 +381,15 @@ class TesterAgent:
         notes: list[str] = [status]
         if llm_result is None:
             # The LLM was unavailable: fall back to the raw output.
-            passed = returncode == 0 and not _has_failure_keywords(combined)
-            failures = _extract_failures(combined)
+            # Use a conservative hard-failure check to avoid false negatives
+            # from benign lines containing "error" (e.g. test_error_handling).
+            passed = returncode == 0 and not _has_hard_failure(combined)
+            if passed:
+                # Trust the zero exit code: no hard failure means the run passed.
+                # Do not report false positives from _extract_failures.
+                failures: list[str] = []
+            else:
+                failures = _extract_failures(combined)
             notes.append(combined[:500].strip())
         else:
             failures = list(llm_result.failures)

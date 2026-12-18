@@ -666,6 +666,9 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        # POSIX alias of `source` - sourcing scripts is denied
+        ". /tmp/evil.sh",
+        ". ./script.sh",
     ]
     allowed_commands = [
         "pytest -q",
@@ -674,6 +677,10 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "rm -rf build",
         "echo hi > out.txt",
         "cd sub && ls",
+        # Execution of a script file (not sourcing) is allowed
+        "./script.sh",
+        # `cd .` uses `.` as an argument, not as the program
+        "cd . && pytest -q",
     ]
 
     for cmd in denied_commands:
@@ -926,7 +933,7 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
     shell segment, so the script text has to be checked recursively.
     ``cd / && echo x > etc/passwd`` changes the working directory before a
     relative redirection, so the ``cd`` target itself must stay in the
-    workspace. ``eval``/``source`` run arbitrary text and are denied outright.
+    workspace. ``eval``/``source``/``.`` run arbitrary text and are denied outright.
     """
     denied_commands = [
         "bash -c 'rm -rf /'",
@@ -941,6 +948,9 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         "cd -",
         "eval 'rm -rf /'",
         "source /tmp/evil.sh",
+        # POSIX alias of `source` - sourcing scripts is denied
+        ". /tmp/evil.sh",
+        ". ./script.sh",
     ]
     allowed_commands = [
         "bash -c 'echo hi'",
@@ -948,6 +958,10 @@ def test_is_command_denied_shell_interpreter_and_cd_escapes(tmp_path):
         f"cd {tmp_path} && pwd",
         "cd sub && ls",
         "cd subdir && make",
+        # Execution of a script file (not sourcing) is allowed
+        "./script.sh",
+        # `cd .` uses `.` as an argument, not as the program
+        "cd . && pytest -q",
     ]
 
     for cmd in denied_commands:

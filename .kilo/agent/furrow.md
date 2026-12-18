@@ -26,7 +26,7 @@ Repeat this cycle continuously until explicitly stopped:
 - Always use `subagent_type: "furrow-worker"` when spawning `furrow-worker` agents.
 - Run tests after every cycle, not just at the end.
 - Do not ask for permission during the loop. Execute with `allow` and `ask` fallback as configured.
-- If a worker fails, spawn a `furrow-worker` with the fix instructions.
+- If a worker fails, spawn a `furrow-worker` with the fix instructions (Kilo loop only; the separate Python `furrow` CLI/orchestrator enforces its own internal `max_task_retries` budget).
 
 ## Stopping
 - The loop runs forever. The user stops it with Ctrl+C or by closing the session.

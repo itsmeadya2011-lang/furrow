@@ -425,6 +425,39 @@ def test_resume_tuning_flags_reach_settings(
     assert getattr(global_settings, field) == before
 
 
+def test_resume_model_propagates_to_all_agent_models(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--model", "claude-opus-4-0"],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "claude-opus-4-0"
+    assert run_settings.planner_model == "claude-opus-4-0"
+    assert run_settings.worker_model == "claude-opus-4-0"
+    assert run_settings.tester_model == "claude-opus-4-0"
+    # The global settings object must not be mutated.
+    assert global_settings.model == model_before
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
 _START_OUT_OF_RANGE_FLAGS = [
     ("--max-parallel-tasks", "0"),
     ("--max-parallel-tasks", "-3"),

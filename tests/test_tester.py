@@ -634,3 +634,156 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_fallback_zero_exit_benign_error_in_test_name_passes(tmp_path, monkeypatch):
+    """Returncode 0 with benign 'error' in test name passes when LLM is down.
+
+    A passing test named test_error_handling and a benign 'error handling'
+    log line must not flip a zero-exit run to failed.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    stdout_text = (
+        "tests/test_x.py::test_error_handling PASSED\n"
+        "tests/test_x.py::test_other PASSED\n"
+        "INFO: error handling initialized\n"
+        "=========================== 2 passed in 0.12s ===========================\n"
+    )
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=stdout_text.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is True
+    assert res.failures == []
+
+
+def test_fallback_zero_exit_with_explicit_failure_fails(tmp_path, monkeypatch):
+    """Returncode 0 with explicit failure signal fails when LLM is down.
+
+    Output containing '1 failed, 2 passed' or a 'FAILED tests/...' line
+    must be treated as a failure even with exit code 0.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    # Case 1: summary line with nonzero failure count
+    stdout_text_1 = (
+        "tests/test_x.py::test_a PASSED\n"
+        "tests/test_x.py::test_b FAILED\n"
+        "tests/test_x.py::test_c PASSED\n"
+        "=========================== 1 failed, 2 passed in 0.12s ===========================\n"
+    )
+
+    async def fake_create_subprocess_exec_1(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=stdout_text_1.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec_1)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+    assert res.failures
+    assert any("test_b" in f for f in res.failures)
+
+    # Case 2: explicit FAILED line
+    stdout_text_2 = (
+        "FAILED tests/test_x.py::test_y - AssertionError: expected 1 got 2\n"
+        "=========================== 1 failed, 2 passed in 0.12s ===========================\n"
+    )
+
+    async def fake_create_subprocess_exec_2(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=stdout_text_2.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec_2)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+    assert res.failures
+    assert any("test_y" in f for f in res.failures)
+
+
+def test_fallback_zero_exit_segfault_fails(tmp_path, monkeypatch):
+    """Returncode 0 with 'Segmentation fault (core dumped)' fails when LLM is down.
+
+    Even if the process somehow exits 0, a segfault in the output must be
+    treated as a hard failure.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    stdout_text = (
+        "tests/test_x.py::test_a PASSED\n"
+        "Segmentation fault (core dumped)\n"
+    )
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=stdout_text.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert res.failures
+
+
+def test_fallback_nonzero_exit_always_fails(tmp_path, monkeypatch):
+    """Nonzero exit code is always a failure (ground truth), even with benign output.
+
+    This ensures the exit status remains the ground truth regardless of LLM
+    availability or output content.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    stdout_text = (
+        "tests/test_x.py::test_error_handling PASSED\n"
+        "INFO: error handling initialized\n"
+        "=========================== 1 passed in 0.12s ===========================\n"
+    )
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=stdout_text.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert res.failures

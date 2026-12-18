@@ -43,7 +43,7 @@ furrow start "Add JWT auth to the API"
 ```
 
 Options:
-- `--model` — override the LLM model (planner, worker, and tester models too)
+- `--model` — override the LLM model (planner, worker, and tester models too); accepted by `furrow start` and `furrow resume`
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
@@ -102,6 +102,16 @@ A task status comes from the LLM-planned task, so it is untrusted input: the UI 
 
 The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
 
+### Web API
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/state` | Returns the persisted run state (`{"state": ..., "exists": ...}`); `state` is `null` when no state file exists. |
+| `GET /api/status` | Returns `{"running", "status", "result", "error"}` for the currently active run; `error` is `null` when there is none and is populated when a run raised or was cancelled. |
+| `POST /api/start` | Starts (or resumes) a run; returns HTTP 200 `{"started": True, ...}` or HTTP 409 `{"started": False, "error": "a run is already in progress"}` when a run is in progress. |
+| `POST /api/stop` | Stops the running background run if one is in progress. Returns HTTP 200 `{"stopped": true}` when a run was cancelled, and HTTP 200 `{"stopped": false, "error": "no run in progress"}` when no run is in progress. |
+| `WS /ws` | Streams orchestrator events and ends with `{"type": "done", ...}`; refuses to start a second run while one is in progress. |
+
 ## Configuration
 
 Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file if present). Available settings:
@@ -128,7 +138,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |
-| `FURROW_MODEL_PRICING` | (built-in table) | JSON object mapping model ids to `{"input_per_million": ..., "output_per_million": ...}` prices |
+| `FURROW_MODEL_PRICING` | built-in `DEFAULT_PRICING` snapshot; env var adds/overrides entries (model_pricing defaults to empty overrides) | JSON object mapping model ids to `{"input_per_million": ..., "output_per_million": ...}` prices; merged over the built-in snapshot |
 
 A `.env` file is read automatically via pydantic-settings.
 

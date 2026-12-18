@@ -41,6 +41,7 @@ DENIED_PROGRAMS = frozenset(
         "reboot",
         "shutdown",
         "source",
+        ".",  # POSIX alias of `source` (fail-closed)
     }
 )
 
