@@ -481,15 +481,25 @@ def test_worker_tools():
         "read_file",
         "run_command",
         "search",
+        "str_replace",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
         assert p["type"] == "object"
         assert "properties" in p
         assert "required" in p
+
+
+def test_str_replace_tool_schema():
+    names = [t["name"] for t in WORKER_TOOLS]
+    assert "str_replace" in names
+    schema = next(t for t in WORKER_TOOLS if t["name"] == "str_replace")
+    props = schema["parameters"]["properties"]
+    assert set(props) == {"path", "old_str", "new_str", "replace_all"}
+    assert set(schema["parameters"]["required"]) == {"path", "old_str", "new_str"}
 
 
 def test_worker_tools_include_search_and_delete():
@@ -1831,3 +1841,137 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_str_replace_first_occurrence(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("foo bar foo baz\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("edit.txt", "foo", "qux")
+    assert out == "replaced 1 occurrence(s) in edit.txt"
+    assert (tmp_path / "edit.txt").read_text() == "qux bar foo baz\n"
+    assert "edit.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_str_replace_replace_all(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("foo bar foo baz foo\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("edit.txt", "foo", "qux", replace_all=True)
+    assert out == "replaced 3 occurrence(s) in edit.txt"
+    assert (tmp_path / "edit.txt").read_text() == "qux bar qux baz qux\n"
+
+
+@pytest.mark.asyncio
+async def test_str_replace_not_found_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("edit.txt", "nope", "yes")
+    assert out == "error: old_str not found in edit.txt"
+    assert (tmp_path / "edit.txt").read_text() == "hello world\n"
+
+
+@pytest.mark.asyncio
+async def test_str_replace_empty_old_str_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("hello world\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("edit.txt", "", "x")
+    assert out == "error: old_str must not be empty"
+    assert (tmp_path / "edit.txt").read_text() == "hello world\n"
+
+
+@pytest.mark.asyncio
+async def test_str_replace_missing_file_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("nope.txt", "a", "b")
+    assert out == "error: path escapes workspace" or out.startswith("error:")
+
+
+@pytest.mark.asyncio
+async def test_str_replace_path_escape_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("../evil.txt", "a", "b")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_str_replace_multiline(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("line one\nline two\nline one\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._str_replace("edit.txt", "line one", "LINE ONE", replace_all=True)
+    assert out == "replaced 2 occurrence(s) in edit.txt"
+    assert (tmp_path / "edit.txt").read_text() == "LINE ONE\nline two\nLINE ONE\n"
+
+
+@pytest.mark.asyncio
+async def test_str_replace_via_worker_loop(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "edit.txt").write_text("old value\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="str_replace",
+                    arguments={
+                        "path": "edit.txt",
+                        "old_str": "old value",
+                        "new_str": "new value",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="done", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="replace via loop")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert (tmp_path / "edit.txt").read_text() == "new value\n"
+    assert "edit.txt" in result.files_changed

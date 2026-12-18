@@ -1051,6 +1051,13 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "str_replace":
+            return await self._str_replace(
+                str(args.get("path", "")),
+                str(args.get("old_str", "")),
+                str(args.get("new_str", "")),
+                bool(args.get("replace_all", False)),
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -1219,6 +1226,40 @@ class WorkerAgent:
         rel = str(resolved.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _str_replace(self, path: str, old_str: str, new_str: str,
+                           replace_all: bool = False) -> str:
+        """Replace ``old_str`` with ``new_str`` in a workspace file.
+
+        Replaces the first occurrence by default, or every occurrence when
+        ``replace_all`` is true. Returns an error when the file cannot be read,
+        the path escapes the workspace, or ``old_str`` is not present.
+        """
+        if not old_str:
+            return "error: old_str must not be empty"
+        resolved = resolve_in_workspace(self.workspace, path)
+        if resolved is None:
+            return "error: path escapes workspace"
+        try:
+            content = await self.client.read_file(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        if old_str not in content:
+            return f"error: old_str not found in {path}"
+        count = content.count(old_str)
+        if replace_all:
+            new_content = content.replace(old_str, new_str)
+        else:
+            new_content = content.replace(old_str, new_str, 1)
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            await self.client.write_file(resolved, new_content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"error: {exc}"
+        rel = str(resolved.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        replaced = count if replace_all else 1
+        return f"replaced {replaced} occurrence(s) in {path}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():

@@ -111,4 +111,18 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "str_replace",
+        "description": "replace an exact substring in a workspace file (first occurrence by default; all occurrences when replace_all is true).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_str": {"type": "string"},
+                "new_str": {"type": "string"},
+                "replace_all": {"type": "boolean"},
+            },
+            "required": ["path", "old_str", "new_str"],
+        },
+    },
 ]
