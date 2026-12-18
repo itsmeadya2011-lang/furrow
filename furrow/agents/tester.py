@@ -257,8 +257,22 @@ class TesterAgent:
             "setup.cfg",
             "tox.ini",
             "requirements.txt",
+            "conftest.py",
         ]
         if any((self.workspace / m).is_file() for m in python_markers):
+            return [sys.executable, "-m", "pytest", "-q"]
+
+        # Root-level test_*.py files signal a pytest project even without
+        # any other Python marker file.
+        no_other_language_marker = (
+            not has_package
+            and not (self.workspace / "Cargo.toml").is_file()
+            and not (self.workspace / "go.mod").is_file()
+        )
+        if no_other_language_marker and any(
+            p.is_file() and p.name.startswith("test_") and p.suffix == ".py"
+            for p in self.workspace.iterdir()
+        ):
             return [sys.executable, "-m", "pytest", "-q"]
 
         # A bare tests/ directory with no other language markers -> pytest

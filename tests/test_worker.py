@@ -580,8 +580,8 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
             if isinstance(m.get("content"), list):
                 for b in m["content"]:
                     if b.get("type") == "tool_result":
-                        assert b["content"] == "error: command denied", (
-                            f"Command '{cmd}' not denied properly"
+                        assert b["content"].startswith("error: command denied"), (
+                            f"Command '{cmd}' not denied properly: {b['content']}"
                         )
                         found_denied = True
         assert found_denied

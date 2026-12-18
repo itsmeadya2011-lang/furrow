@@ -916,7 +916,89 @@ def is_command_denied(command: str, workspace: Path) -> bool:
     """Check if command is denied by security policy."""
     if not command or not command.strip():
         return False
-    return _text_is_denied(command, workspace, depth=0)
+    denied, _reason = _text_is_denied_with_reason(command, workspace, depth=0)
+    return denied
+
+
+def command_denial_reason(command: str, workspace: Path) -> str | None:
+    """Return a human-readable reason why *command* is denied, or ``None`` if allowed."""
+    if not command or not command.strip():
+        return None
+    denied, reason = _text_is_denied_with_reason(command, workspace, depth=0)
+    return reason if denied else None
+
+
+def _text_is_denied_with_reason(
+    text: str, workspace: Path, depth: int
+) -> tuple[bool, str | None]:
+    """Check a command against the policy, returning (denied, reason).
+
+    The reason is a short human-readable explanation of the first denial
+    condition that matched, or ``None`` when the text is allowed.
+    """
+    normalized = _normalize_command(text)
+    if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
+        return True, f"command matches a denied pattern: {text.strip()[:60]}"
+    for segment in _split_command_segments(text):
+        denied, reason = _is_dangerous_segment_with_reason(segment, workspace)
+        if denied:
+            return True, reason
+        script = _shell_script_argument(segment)
+        if script is not None and script.strip():
+            if depth >= _MAX_SUBSTITUTION_DEPTH:
+                return True, "command substitution nesting exceeds the allowed depth"
+            denied, reason = _text_is_denied_with_reason(script, workspace, depth + 1)
+            if denied:
+                return True, reason
+    substitutions = _extract_command_substitutions(text)
+    if depth >= _MAX_SUBSTITUTION_DEPTH:
+        if substitutions:
+            return True, "command substitution nesting exceeds the allowed depth"
+        return False, None
+    for substitution in substitutions:
+        denied, reason = _text_is_denied_with_reason(substitution, workspace, depth + 1)
+        if denied:
+            return True, reason
+    return False, None
+
+
+def _is_dangerous_segment_with_reason(segment: str, workspace: Path) -> tuple[bool, str | None]:
+    """Report whether a segment violates the command policy, with a reason."""
+    normalized = _normalize_command(segment)
+    if not normalized:
+        return False, None
+
+    program = _get_program_basename(segment)
+    if program:
+        program = program.lower()
+        if program in DENIED_PROGRAMS or program.startswith("mkfs."):
+            return True, f"program '{program}' is denied by security policy"
+
+    if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
+        return True, f"command matches a denied pattern: {segment.strip()[:60]}"
+
+    parsed = _program_and_args(segment)
+    if parsed is not None:
+        name, args = parsed
+        if name in DENIED_PROGRAMS or name.startswith("mkfs."):
+            return True, f"program '{name}' is denied by security policy"
+        if name == "rm" and _is_dangerous_rm(args, workspace):
+            return True, "recursive forced rm outside the workspace is denied"
+        if name == "chmod" and _is_dangerous_chmod(args, workspace):
+            return True, "recursive chmod outside the workspace is denied"
+        if name == "cd" and _is_dangerous_cd(args, workspace):
+            return True, "changing directory outside the workspace is denied"
+        if _has_inline_code_flag(name, args):
+            return True, f"inline code execution via '{name}' is denied"
+
+    if _is_force_push(segment, normalized):
+        return True, "git force push is denied"
+
+    if _redirects_outside_workspace(segment, workspace):
+        return True, "redirection outside the workspace is denied"
+    if _writes_outside_workspace(segment, workspace):
+        return True, "writing to a path outside the workspace is denied"
+    return False, None
 
 
 def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
@@ -1227,8 +1309,9 @@ class WorkerAgent:
         # the command, checks every segment against DENIED_COMMANDS and
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
         # the workspace.
-        if is_command_denied(command, self.workspace):
-            return "error: command denied"
+        reason = command_denial_reason(command, self.workspace)
+        if reason is not None:
+            return f"error: command denied ({reason})"
         try:
             shlex.split(command)
         except ValueError:
