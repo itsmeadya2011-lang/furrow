@@ -27,6 +27,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.logging import configure_logging
 
 logger = logging.getLogger(__name__)
 
@@ -777,4 +778,5 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Furrow web server."""
+    configure_logging(settings.log_level)
     uvicorn.run(app, host=host, port=port)

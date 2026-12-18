@@ -111,4 +111,18 @@ WORKER_TOOLS: list[dict] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "edit_file",
+        "description": "replace occurrences of old_string with new_string in a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"},
+                "replace_all": {"type": "boolean"},
+            },
+            "required": ["path", "old_string", "new_string"],
+        },
+    },
 ]

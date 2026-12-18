@@ -477,13 +477,14 @@ def test_worker_tools():
     names = [t["name"] for t in WORKER_TOOLS]
     assert sorted(names) == [
         "delete_file",
+        "edit_file",
         "list_files",
         "read_file",
         "run_command",
         "search",
         "write_file",
     ]
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
     for t in WORKER_TOOLS:
         assert "name" in t and "description" in t and "parameters" in t
         p = t["parameters"]
@@ -1831,3 +1832,122 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replaces_first_occurrence(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("foo bar foo bar")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("a.txt", "foo", "baz")
+    assert out.startswith("edited ")
+    assert (tmp_path / "a.txt").read_text() == "baz bar foo bar"
+    assert "a.txt" in agent.files_changed
+
+
+@pytest.mark.asyncio
+async def test_edit_file_replace_all(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("foo bar foo bar")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("a.txt", "foo", "baz", replace_all=True)
+    assert out.startswith("edited ")
+    assert (tmp_path / "a.txt").read_text() == "baz bar baz bar"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_old_string_not_found(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("hello world")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("a.txt", "nope", "yes")
+    assert out == "error: old_string not found in a.txt"
+    assert (tmp_path / "a.txt").read_text() == "hello world"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_no_changes_when_identical(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("same same")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("a.txt", "same", "same")
+    assert out == f"no changes made to {tmp_path / 'a.txt'}" or "no changes made" in out
+
+
+@pytest.mark.asyncio
+async def test_edit_file_missing_file(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("nope.txt", "a", "b")
+    assert out == "error: file not found"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_path_escapes_workspace(tmp_path):
+    from furrow.config import TaskModel
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="edit")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._edit_file("../x", "a", "b")
+    assert out == "error: path escapes workspace"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_through_full_run(tmp_path):
+    """A worker can edit a file mid-run and finish successfully."""
+    from furrow.config import TaskModel
+
+    (tmp_path / "config.py").write_text("DEBUG = True\n")
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="t1",
+                    name="edit_file",
+                    arguments={
+                        "path": "config.py",
+                        "old_string": "DEBUG = True",
+                        "new_string": "DEBUG = False",
+                    },
+                )
+            ],
+        ),
+        LLMResponse(text="disabled debug", tool_calls=[]),
+    ]
+    client = FakeLLMClient(responses)
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="disable debug")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is True
+    assert (tmp_path / "config.py").read_text() == "DEBUG = False\n"
+    assert result.files_changed == ["config.py"]
