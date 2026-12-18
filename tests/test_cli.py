@@ -726,6 +726,48 @@ def test_summary_prints_not_run_when_no_test_ever_ran(
     assert "FAILED - tests did not pass." not in output
 
 
+def test_start_exits_1_on_pre_test_failure(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A planner / execute / tester failure before any test runs exits 1.
+
+    Previously a run that failed before executing any test still exited 0
+    because ``tests_run == 0`` short-circuited the exit logic. The printed
+    result line still reads "NOT RUN - no tests were executed." because no
+    test ever ran, but the exit code now distinguishes this from a clean
+    goal-complete run.
+    """
+    FakeOrchestrator.result = _make_result(
+        passed=False,
+        skipped=False,
+        tests_run=0,
+        stopped_reason="planner failed: the LLM raised while planning",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 1
+    assert "FAILED - tests did not pass." not in result.output
+    assert "planner failed" in result.output
+
+
+def test_start_exits_0_on_goal_complete_without_tests(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A run that completes without any test runner still exits 0 (NOT RUN)."""
+    FakeOrchestrator.result = _make_result(
+        passed=False,
+        skipped=False,
+        tests_run=0,
+        stopped_reason="goal complete",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing"])
+
+    assert result.exit_code == 0
+    assert "NOT RUN" in result.output
+
+
 def test_summary_prints_failed_when_a_test_ran_and_failed(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

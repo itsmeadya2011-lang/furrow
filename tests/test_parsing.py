@@ -75,6 +75,28 @@ def test_parse_plan_raises_on_tasks_not_a_list():
         parsing.parse_plan('{"tasks": "not-a-list"}')
 
 
+def test_parse_plan_rejects_duplicate_task_ids():
+    text = (
+        '{"tasks": ['
+        '{"id": "t1", "description": "first"}, '
+        '{"id": "t1", "description": "second"}'
+        '], "rationale": "r"}'
+    )
+    with pytest.raises(ValueError, match="Duplicate task id: t1"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_accepts_unique_task_ids():
+    text = (
+        '{"tasks": ['
+        '{"id": "t1", "description": "first"}, '
+        '{"id": "t2", "description": "second"}'
+        '], "rationale": "r"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert [t.id for t in plan.tasks] == ["t1", "t2"]
+
+
 def test_parse_test_result_json():
     r = parsing.parse_test_result('{"passed": false, "summary": "x", "failures": ["a"]}')
     assert isinstance(r, TestResult)

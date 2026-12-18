@@ -193,6 +193,14 @@ def parse_plan(text: str) -> Plan:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        # Duplicate task ids collapse to a single task in _merge_plan and can
+        # be executed twice within a wave (double side effects, interleaved
+        # status updates), so reject them up front.
+        seen: set[str] = set()
+        for t in tasks:
+            if t.id in seen:
+                raise ValueError(f"Duplicate task id: {t.id}")
+            seen.add(t.id)
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]

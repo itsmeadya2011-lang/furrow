@@ -361,7 +361,12 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The same task id is being reworked (different
+                        # description or files): treat it as fresh work so it
+                        # gets a full retry budget instead of inheriting a
+                        # stale attempt counter that could exhaust immediately.
                         pt.status = "pending"
+                        old.attempts = 0
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"

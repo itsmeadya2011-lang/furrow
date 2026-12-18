@@ -193,10 +193,16 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     _print_summary(result)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
-    if skipped or result.passed or tests_run == 0:
+    if skipped or result.passed:
         sys.exit(0)
-    else:
-        sys.exit(1)
+    if tests_run == 0:
+        stopped = result.stopped_reason or ""
+        # A planner / execute / tester failure stopped the run before any test
+        # ran: that is a real failure, not "no tests were executed."
+        if stopped.startswith(("planner failed", "execute failed", "tester failed")):
+            sys.exit(1)
+        sys.exit(0)  # NOT RUN: goal complete, max cycles, or no runner
+    sys.exit(1)  # tests ran and did not pass → FAILED
 
 
 @click.group()
