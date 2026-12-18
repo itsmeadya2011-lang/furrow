@@ -13,7 +13,6 @@ orchestrator event to the browser:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from typing import Any
 
@@ -25,8 +24,12 @@ from pydantic import BaseModel, Field, ValidationError
 from furrow.config import RunResult, Settings, settings
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
+from furrow.core.runner import run_and_drain, run_and_release
 from furrow.core.state import StateStore
-from furrow.llm import release_client
+
+# Aliases for backward compatibility with tests
+_run_orchestrator = run_and_release
+_run_and_drain = run_and_drain
 
 logger = logging.getLogger(__name__)
 
@@ -544,32 +547,6 @@ async def _drain(queue: asyncio.Queue[Event]) -> None:
         await queue.get()
 
 
-async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
-    """Run an orchestrator and release its LLM client afterwards.
-
-    The client is closed in a ``finally`` block, so its HTTP connections are
-    released when the run finishes, when it fails and when it is cancelled
-    (e.g. because the websocket client went away).
-    """
-    try:
-        return await orchestrator.run()
-    finally:
-        await release_client(getattr(orchestrator, "client", None))
-
-
-async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
-    queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
-    try:
-        return await _run_orchestrator(orchestrator)
-    finally:
-        drain.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await drain
-        bus.unsubscribe(queue)
-
-
 def _build_orchestrator(
     goal: str, resume: bool, max_cycles: int | None, bus: EventBus
 ) -> Orchestrator:
@@ -652,7 +629,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
         )
-    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
+    run_task = asyncio.create_task(run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
     run_task.add_done_callback(_on_run_done)
     _CURRENT.update(
@@ -722,7 +699,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # override can never reach the orchestrator.
             await _send_error(websocket, _describe_validation_error(validation_error))
             return
-        run_task = asyncio.create_task(_run_orchestrator(orchestrator))
+        run_task = asyncio.create_task(run_and_release(orchestrator))
         _TASKS.add(run_task)
         run_task.add_done_callback(_on_run_done)
         _CURRENT.update(

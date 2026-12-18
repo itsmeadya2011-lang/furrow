@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
-import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +13,7 @@ from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
+from furrow.util.process import MAX_OUTPUT_CHARS, run_subprocess_exec
 
 logger = get_logger(__name__)
 
@@ -183,21 +180,6 @@ class TesterAgent:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -386,53 +368,20 @@ class TesterAgent:
             # suite may legitimately run for minutes.
             timeout = resolve_test_timeout(self.settings)
 
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
+            returncode, combined, timed_out = await run_subprocess_exec(
+                cmd,
+                cwd=self.workspace,
+                timeout=timeout,
+            )
 
-            spawn_failed = False
-            spawn_error = ""
-            timed_out = False
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            except Exception as exc:
+            spawn_failed = returncode is None
+            if spawn_failed:
                 # The runner could not even be started.  That is an
                 # infrastructure error, not a test failure, and it has to be
                 # distinguishable from "the tests ran and failed".
-                spawn_failed = True
-                message = str(exc)
-                spawn_error = (
-                    f"{type(exc).__name__}: {message}" if message else type(exc).__name__
-                )
-                returncode = 1
-                stdout = b""
-                stderr = b""
+                spawn_error = combined
             else:
-                try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
-                    timed_out = True
-                    returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
-                else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
-
-            combined = (
-                stdout.decode("utf-8", errors="replace")
-                + "\n"
-                + stderr.decode("utf-8", errors="replace")
-            )
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
+                spawn_error = ""
 
             llm_result: TestResult | None = None
             if not spawn_failed:

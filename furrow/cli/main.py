@@ -19,8 +19,8 @@ from pydantic import ValidationError
 
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
+from furrow.core.runner import run_and_release
 from furrow.core.state import RunState, StateStore
-from furrow.llm import release_client
 from furrow.logging import configure_logging
 
 WORKSPACE_HELP = "Project directory the agent works in."
@@ -161,16 +161,7 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
-async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
-    """Run an orchestrator and release its LLM client afterwards.
 
-    The client is closed in a ``finally`` block, so its HTTP connections are
-    released even when the run raises.
-    """
-    try:
-        return await orchestrator.run()
-    finally:
-        await release_client(getattr(orchestrator, "client", None))
 
 
 def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
@@ -183,7 +174,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         resume=resume,
     )
     try:
-        result = asyncio.run(_run_and_release(orchestrator))
+        result = asyncio.run(run_and_release(orchestrator))
     except KeyboardInterrupt:
         click.echo("Furrow stopped by user.")
         sys.exit(0)
