@@ -119,6 +119,9 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "error": self._run_error or None,
+            "tests_run": int(getattr(self, "_tests_run", 0) or 0),
+            "skipped": bool(getattr(self, "_tests_skipped", False)),
         }
 
     def _console(self) -> Any:

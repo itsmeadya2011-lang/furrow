@@ -1011,3 +1011,51 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_start_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--test-command`` on ``start`` flows into ``Settings.test_command``."""
+    from furrow.config import settings as global_settings
+
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--test-command", "pytest -q tests/"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -q tests/"
+    assert global_settings.test_command == before
+
+
+def test_resume_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` on ``resume`` flows into ``Settings.test_command``."""
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--test-command", "pytest -q tests/"],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -q tests/"
+    assert global_settings.test_command == before
+
+
+def test_help_text_describes_test_command(runner: CliRunner) -> None:
+    """The help text mentions ``--test-command``."""
+    result = runner.invoke(main, ["start", "--help"])
+    assert result.exit_code == 0
+    output = " ".join(result.output.split())
+    assert "--test-command" in output
+    assert "Override the auto-detected test command" in output
