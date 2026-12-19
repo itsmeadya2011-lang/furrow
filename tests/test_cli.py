@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,6 +154,29 @@ def test_status_with_state(runner: CliRunner, tmp_path: Path) -> None:
     assert "t1" in result.output
     assert "completed" in result.output
     assert "do the thing" in result.output
+
+
+def test_status_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) -> None:
+    """``status --json`` prints a single JSON object with the persisted state."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {"state"}
+    assert payload["state"] is not None
+    assert payload["state"]["original_goal"] == "ship it"
+    assert payload["state"]["cycles"] == 2
+    assert payload["state"]["tasks"][0]["id"] == "t1"
+
+
+def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``status --json`` with no run still prints valid JSON with a null state."""
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output) == {"state": None}
 
 
 def test_reset_without_state(runner: CliRunner, tmp_path: Path) -> None:
