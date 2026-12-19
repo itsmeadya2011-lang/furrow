@@ -522,6 +522,10 @@ def _on_run_done(task: asyncio.Task[RunResult]) -> None:
         _CURRENT["error"] = str(exc)
         return
     _CURRENT["result"] = task.result()
+    # The orchestrator reports failures through RunResult.error instead of
+    # raising: mirror it onto the top-level error field so GET /api/status
+    # reflects them, and clear any stale error on a successful run.
+    _CURRENT["error"] = _CURRENT["result"].error
 
 
 def _clear_running_flag(task: asyncio.Task[RunResult]) -> None:

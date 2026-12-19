@@ -109,6 +109,20 @@ class FailingOrchestrator(ClientRecordingOrchestrator):
         raise RuntimeError("boom")
 
 
+class ErrorReturningOrchestrator(FakeOrchestrator):
+    """Fake orchestrator whose run reports a failure through RunResult.error."""
+
+    async def run(self) -> RunResult:
+        return RunResult(
+            passed=False,
+            cycles=1,
+            tasks_completed=0,
+            summary="stopped: planner failed: boom",
+            stopped_reason="planner failed: boom",
+            error="planner failed: boom",
+        )
+
+
 class HangingClientOrchestrator(ClientRecordingOrchestrator):
     """Fake orchestrator whose run never finishes on its own."""
 
@@ -436,6 +450,38 @@ def test_api_status_reports_not_running_after_run(
     body = client.get("/api/status").json()
     assert body["running"] is False
     assert body["result"] is not None
+
+
+def test_api_status_surfaces_an_error_returned_by_the_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RunResult.error that is not raised must surface on GET /api/status."""
+    monkeypatch.setattr("furrow.web.server.Orchestrator", ErrorReturningOrchestrator)
+    ErrorReturningOrchestrator.init_kwargs = {}
+    ErrorReturningOrchestrator.instances.clear()
+
+    client.post("/api/start", json={"goal": "build it"})
+
+    assert _wait_until(lambda: client.get("/api/status").json()["running"] is False), (
+        "the run never finished"
+    )
+    body = client.get("/api/status").json()
+    assert body["error"] == "planner failed: boom"
+    assert body["result"]["error"] == "planner failed: boom"
+
+
+def test_api_status_clears_error_after_a_successful_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A successful run must leave the top-level error field as None."""
+    client.post("/api/start", json={"goal": "build it"})
+
+    assert _wait_until(lambda: client.get("/api/status").json()["running"] is False), (
+        "the run never finished"
+    )
+    body = client.get("/api/status").json()
+    assert body["error"] is None
+    assert body["result"]["error"] is None
 
 
 def test_websocket_disconnect_clears_the_running_flag(

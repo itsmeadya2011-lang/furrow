@@ -844,6 +844,47 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
 
 
 @pytest.mark.asyncio
+async def test_respecified_completed_task_gets_a_fresh_retry_budget(tmp_path, monkeypatch):
+    """A re-scoped completed task must keep its full per-version retry budget.
+
+    The cumulative ``attempts`` counter keeps growing across versions, but
+    ``retry_attempts`` resets to 0 when the description changes, so a task with
+    ``max_task_retries=1`` still gets its first attempt plus one retry on the
+    new work instead of failing immediately after its first new attempt.
+    """
+    calls: list[str] = []
+
+    class SequencePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            desc = "do t1" if self.calls == 1 else "do t1 again"
+            return Plan(tasks=[TaskModel(id="t1", description=desc)], rationale="r")
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.description)
+            if self.task.description == "do t1":
+                return WorkerResult(summary="did t1", success=True, files_changed=[])
+            return WorkerResult(summary="nope", success=False, files_changed=[], error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.cycles == 2
+    task = orch.tasks[0]
+    assert calls.count("do t1 again") == 2  # first attempt + one retry in cycle 2
+    assert task.status == "failed"
+    assert task.attempts == 3  # cumulative: 1 from cycle 1 + 2 from cycle 2
+
+
+@pytest.mark.asyncio
 async def test_failed_task_with_an_exhausted_budget_stays_failed(tmp_path, monkeypatch):
     calls = []
 

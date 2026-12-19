@@ -35,6 +35,9 @@ class TaskModel(BaseModel):
     result: str | None = None
     error: str | None = None
     attempts: int = 0
+    # Attempts within the current version of the work (per-work-version retry
+    # budget), distinct from the cumulative ``attempts`` counter above.
+    retry_attempts: int = 0
     started_at: str | None = None
     finished_at: str | None = None
     files_changed: list[str] = Field(default_factory=list)

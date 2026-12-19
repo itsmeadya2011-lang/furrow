@@ -365,16 +365,22 @@ class Orchestrator:
         for index, pt in enumerate(plan.tasks):
             old = by_id.get(pt.id)
             if old is not None:
+                old_status = old.status
                 old_desc = old.description
                 old_files = list(old.files)
+                old_deps = list(old.dependencies)
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
-                if old.status == "completed":
-                    if old_desc == pt.description and old_files == pt.files:
+                if old_status == "completed":
+                    if (old_desc == pt.description and old_files == pt.files
+                            and old_deps == pt.dependencies):
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # The work was re-scoped: reset to pending and give the
+                        # new version a fresh per-version retry budget. The
+                        # cumulative ``attempts`` counter keeps counting.
                         pt.status = "pending"
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
@@ -396,6 +402,15 @@ class Orchestrator:
                     old.result = pt.result
                 if pt.error is not None:
                     old.error = pt.error
+                # Keep the per-version retry budget consistent: a re-scoped
+                # completed task already had its budget reset above; anything
+                # else syncs to the cumulative attempts counter, which also
+                # repairs budgets restored from state files written by older
+                # versions that lack the ``retry_attempts`` field.
+                if old_status == "completed" and pt.status == "pending":
+                    old.retry_attempts = 0
+                else:
+                    old.retry_attempts = old.attempts
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)
@@ -513,9 +528,10 @@ class Orchestrator:
                     # returned success=False: it consumes one attempt and follows
                     # the same retry / terminal-failure path.
                     task.attempts += 1
+                    task.retry_attempts += 1
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.attempts <= max_retries else "failed"
+                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
                     self.event_bus.emit(
                         Event(
                             type=EventType.ERROR,
@@ -541,7 +557,7 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -551,12 +567,13 @@ class Orchestrator:
                     task.result = getattr(result, "summary", None)
                     task.error = getattr(result, "error", None)
                     task.attempts += 1
+                    task.retry_attempts += 1
                     attempt_files = {str(p) for p in (getattr(result, "files_changed", None) or [])}
                     task.files_changed = sorted(set(task.files_changed) | attempt_files)
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     if success:
                         task.status = "completed"
-                    elif task.attempts <= max_retries:
+                    elif task.retry_attempts <= max_retries:
                         task.status = "pending"
                     else:
                         task.status = "failed"
@@ -579,7 +596,7 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -587,9 +604,10 @@ class Orchestrator:
                     raise
                 except Exception as exc:
                     task.attempts += 1
+                    task.retry_attempts += 1
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.attempts <= max_retries else "failed"
+                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
                     self.event_bus.emit(
                         Event(
                             type=EventType.ERROR,
@@ -615,7 +633,7 @@ class Orchestrator:
                         self.event_bus.emit(
                             Event(type=EventType.LOG,
                                  message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.attempts} of {max_retries + 1})")
+                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
                         )
                     else:
                         self._say(f"[red]Task {task_id} failed: {detail}[/red]")
@@ -658,13 +676,13 @@ class Orchestrator:
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""
             retry_queue = [t for t in tasks
-                           if t.status == "pending" and t.attempts <= max_retries]
+                           if t.status == "pending" and t.retry_attempts <= max_retries]
             while retry_queue:
                 batch = retry_queue
                 retry_queue = []
                 await run_tasks(batch)
                 for t in batch:
-                    if t.status == "pending" and t.attempts <= max_retries:
+                    if t.status == "pending" and t.retry_attempts <= max_retries:
                         retry_queue.append(t)
 
         # Outcomes of THIS execution only. A task that fails or is blocked here
