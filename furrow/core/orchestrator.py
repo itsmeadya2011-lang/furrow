@@ -419,8 +419,8 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
-                    pt.status = "blocked"
+                elif old.status in ("blocked", "skipped"):
+                    pt.status = old.status
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -769,6 +769,16 @@ class Orchestrator:
                         Event(
                             type=EventType.LOG,
                             message=f"task {t.id} already failed - not retrying",
+                        )
+                    )
+                    unavailable.add(t.id)
+                    continue
+                if t.status == "skipped":
+                    # A skipped task is not executed again.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=f"task {t.id} already skipped - not executing",
                         )
                     )
                     unavailable.add(t.id)
