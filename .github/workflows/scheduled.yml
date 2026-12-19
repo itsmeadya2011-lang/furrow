@@ -1,0 +1,39 @@
+name: Scheduled Furrow runs
+
+on:
+  schedule:
+    # Run every night at 06:30 UTC
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  furrow:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Furrow autonomous improvement loop
+        run: |
+          furrow start "Improve the codebase by fixing bugs, adding test coverage, and refactoring for clarity. Run the test suite and ensure all tests pass." --max-cycles 5 || true
+
+      - name: Report run status
+        if: always()
+        run: |
+          echo "Furrow scheduled run completed for Python ${{ matrix.python-version }}"

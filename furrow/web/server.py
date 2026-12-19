@@ -458,6 +458,7 @@ class StartRequest(BaseModel):
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
+    model: str | None = None
 
 
 class SocketRequest(BaseModel):
@@ -466,6 +467,7 @@ class SocketRequest(BaseModel):
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
+    model: str | None = None
 
 
 def _reset_registry() -> None:
@@ -479,17 +481,27 @@ def _state_store() -> StateStore:
     return StateStore(settings.state_path())
 
 
-def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+def _run_settings(max_cycles: int | None, model: str | None = None) -> Settings:
+    """Settings for a run, with optional ``max_cycles`` and ``model`` overrides.
 
     The merged settings are *validated*: ``model_copy(update=...)`` skips the
     pydantic validation and would happily build a ``Settings`` object with an
     out-of-range value (a negative ``max_cycles`` for instance).  The module
     level ``settings`` object is never modified: a new one is built instead.
+    A provided ``model`` overrides ``planner_model``, ``worker_model`` and
+    ``tester_model`` as well as ``model`` itself, so it reaches the agents.
     """
-    if max_cycles is None:
+    updates: dict[str, Any] = {}
+    if max_cycles is not None:
+        updates["max_cycles"] = max_cycles
+    if model is not None:
+        updates["model"] = model
+        updates["planner_model"] = model
+        updates["worker_model"] = model
+        updates["tester_model"] = model
+    if not updates:
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    return Settings.model_validate({**settings.model_dump(), **updates})
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -575,10 +587,18 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str,
+    resume: bool,
+    max_cycles: int | None,
+    bus: EventBus,
+    *,
+    model: str | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store."""
-    run_settings = _run_settings(max_cycles)
+    if model is None:
+        run_settings = _run_settings(max_cycles)
+    else:
+        run_settings = _run_settings(max_cycles, model=model)
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -648,7 +668,13 @@ async def api_start(request: StartRequest) -> JSONResponse:
             )
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(
+            goal,
+            request.resume,
+            request.max_cycles,
+            bus,
+            model=request.model,
+        )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
@@ -720,7 +746,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "a run is already in progress")
             return
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(
+                goal, resume, request.max_cycles, bus, model=request.model
+            )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
