@@ -3,7 +3,13 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
+from furrow.agents.tester import (
+    TesterAgent,
+    _extract_failures,
+    _looks_like_failure,
+    parse_test_output,
+    resolve_test_timeout,
+)
 from furrow.config import Settings, TestResult
 
 
@@ -634,3 +640,136 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+# ---------------------------------------------------------------------------
+# Source-location parsing
+#
+# ``parse_test_output`` / ``_extract_failures`` are the tester's fallback when
+# the LLM is unavailable or silent; they must find failure locations for every
+# language test detection supports, not just Python.
+
+
+def test_parse_test_output_extracts_python_file_line():
+    """Plain ``file:line`` locations still parse (no column)."""
+    failures = parse_test_output("foo.py:12: AssertionError: boom\n")
+    assert any(f["file"] == "foo.py" and f["line"] == 12 for f in failures)
+
+
+def test_parse_test_output_deduplicates_column_and_line_locations():
+    """A ``file:line:col`` match is not duplicated by the ``file:line`` pass."""
+    output = "src/app.py:12:3\nsrc/app.py:12:3\n"
+    assert parse_test_output(output) == [
+        {"file": "src/app.py", "line": 12, "test": None, "error": ""}
+    ]
+
+
+def test_parse_test_output_does_not_shorten_lines_with_columns():
+    """``file:12:3`` yields line 12, not a bogus line 1 from backtracking."""
+    failures = parse_test_output("src/app.py:12:3\n")
+    assert [(f["file"], f["line"]) for f in failures] == [("src/app.py", 12)]
+
+
+def test_parse_test_output_extracts_javascript_stack_locations():
+    """V8/JS stack frames like ``(/repo/tests/foo.test.js:10:5)`` parse."""
+    output = (
+        "FAIL tests/foo.test.js\n"
+        "  ● Test suite failed to run\n"
+        "    at Object.<anonymous> (/repo/tests/foo.test.js:10:5)\n"
+    )
+    failures = parse_test_output(output)
+    assert {
+        "file": "/repo/tests/foo.test.js",
+        "line": 10,
+        "test": None,
+        "error": "",
+    } in failures
+
+
+def test_parse_test_output_extracts_go_and_rust_locations():
+    """Go (``foo_test.go:42:2:``) and Rust (``src/lib.rs:7:5:``) parse."""
+    output = (
+        "--- FAIL: TestFoo (0.00s)\n"
+        "    foo_test.go:42:2:\n"
+        "        got 1, want 2\n"
+        "thread 'main' panicked at src/lib.rs:7:5:\n"
+        "        boom\n"
+    )
+    locations = {(f["file"], f["line"]) for f in parse_test_output(output)}
+    assert ("foo_test.go", 42) in locations
+    assert ("src/lib.rs", 7) in locations
+
+
+def test_parse_test_output_ignores_urls_and_counter_lines():
+    """URLs, clock times and green counters are not mistaken for locations."""
+    output = "See https://example.com/docs and 12:30:45\n5 passed, 0 failed in 0.12s\n"
+    assert parse_test_output(output) == []
+
+
+def test_extract_failures_handles_javascript_stack_trace():
+    """The fallback extraction reports the JS location as ``file:line``."""
+    output = (
+        "FAIL tests/foo.test.js\n"
+        "    at Object.<anonymous> (/repo/tests/foo.test.js:10:5)\n"
+    )
+    assert _extract_failures(output) == ["/repo/tests/foo.test.js:10"]
+
+
+def test_extract_failures_keeps_distinct_files_with_the_same_test_name():
+    """Two suites sharing a test name must both be reported."""
+    output = (
+        "FAILED tests/test_a.py::test_shared - AssertionError: bad\n"
+        "FAILED tests/test_b.py::test_shared - AssertionError: bad\n"
+    )
+    failures = _extract_failures(output)
+    assert len(failures) == 2
+    assert "tests/test_a.py::test_shared - AssertionError: bad" in failures
+    assert "tests/test_b.py::test_shared - AssertionError: bad" in failures
+
+
+def test_extract_failures_prefers_location_over_attached_exception():
+    """A traceback line keeps its path instead of collapsing to the message."""
+    output = (
+        "FAILED tests/test_a.py::test_shared - AssertionError: bad\n"
+        "tests/test_a.py:10: in test_shared\n"
+    )
+    assert _extract_failures(output) == [
+        "tests/test_a.py::test_shared - AssertionError: bad",
+        "tests/test_a.py:10: AssertionError: bad",
+    ]
+
+
+def test_extract_failures_respects_the_limit():
+    """The per-call cap still holds once entries are file-aware."""
+    output = "\n".join(
+        f"FAILED tests/test_{index}.py::test_a - AssertionError: bad"
+        for index in range(5)
+    )
+    assert len(_extract_failures(output)) == 5
+    assert len(_extract_failures(output, limit=2)) == 2
+
+
+def test_non_python_failure_locations_reach_the_result(tmp_path, monkeypatch):
+    """End to end: a JS failure with the LLM down is reported with its location."""
+    (tmp_path / "package.json").write_text("{}")
+    output = (
+        "FAIL tests/foo.test.js\n"
+        "    at Object.<anonymous> (/repo/tests/foo.test.js:10:5)\n"
+    )
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=output.encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert "/repo/tests/foo.test.js:10" in res.failures

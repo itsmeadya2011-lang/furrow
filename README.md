@@ -18,6 +18,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Offline test suite with no API keys required
 - Estimated USD cost per LLM call/cycle/run tracked, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`
 - Robust against malformed model output and pathological inputs: deeply nested JSON is reported as a normal parse error instead of crashing, file I/O is explicitly UTF-8, and the web server reaps its background drain task
+- Test-output parsing recognizes source locations for every language Furrow can test (JavaScript/TypeScript, Rust, Go, Java, C/C++, Ruby, PHP, Swift, Kotlin, ...), not just Python; with the LLM unavailable, failures keep their file/line, and same-named tests in different files are not collapsed
 - The worker's `list_files` tool skips generated and vendored directories (`.git`, `__pycache__`, `node_modules`, virtualenvs, build output, editor metadata, and the local `.furrow` state) so a listing is not buried under thousands of non-source files, and it reports when a listing was truncated; `read_file` reports the file's total size when it truncates a large file; `search` returns regex matches as `path:line: text` and `delete_file` removes a file, both sandboxed to the workspace
 
 ## Security

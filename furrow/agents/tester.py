@@ -75,8 +75,52 @@ def resolve_test_timeout(settings: Settings) -> float:
     return timeout
 
 
+# Source locations for common test stacks.  Only languages furrow's test
+# detection can run are covered; a bare ``foo:12`` or a URL is not a location.
+_SOURCE_EXTENSIONS = (
+    "py",
+    "jsx",
+    "tsx",
+    "mjs",
+    "cjs",
+    "js",
+    "ts",
+    "rs",
+    "go",
+    "java",
+    "kts",
+    "kt",
+    "cpp",
+    "cxx",
+    "hpp",
+    "cc",
+    "c",
+    "h",
+    "rb",
+    "php",
+    "swift",
+)
+_SOURCE_FILE = rf"[^\s:]+\.(?:{'|'.join(_SOURCE_EXTENSIONS)})"
+
+# file:line:column (V8/JS-TS, Rust, Go, Java, ...); the optional opening
+# paren is not part of the captured path, so V8 frames like
+# ``(/repo/tests/foo.test.js:10:5)`` yield a clean file path.
+_SOURCE_LOCATION_COL_RE = re.compile(rf"(?:\()?({_SOURCE_FILE}):(\d+):(\d+)")
+
+# file:line (pytest and many harnesses).  A following ``:<digits>`` is the
+# column of a ``file:line:col`` match, so it is excluded here to avoid
+# duplicates; any other colon (e.g. ``file:12: AssertionError``) is part of
+# the message and must still match.  The final ``(?!\d)`` stops ``\d+`` from
+# backtracking to a bogus shorter line number (``12:3`` must not match ``1``).
+_SOURCE_LINE_RE = re.compile(rf"(?:\()?({_SOURCE_FILE}):(\d+)(?!:\d)(?!\d)")
+
+
 def parse_test_output(output: str) -> list[dict]:
-    """Parse raw test output and return structured failure information."""
+    """Parse raw test output and return structured failure information.
+
+    Recognizes pytest-style ``FAILED`` entries and source locations from any
+    language the tester can run (Python, JavaScript/TypeScript, Rust, Go, ...).
+    """
     failures: list[dict] = []
     seen_locations = set()
 
@@ -106,8 +150,7 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line:col
-    file_line_col_pattern = re.compile(r"([^\s:]+\.py):(\d+):(\d+)")
-    for match in file_line_col_pattern.finditer(output):
+    for match in _SOURCE_LOCATION_COL_RE.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
         location_key = f"{file_path}:{line_num}"
@@ -123,14 +166,11 @@ def parse_test_output(output: str) -> list[dict]:
             seen_locations.add(location_key)
 
     # Pattern for file:line (without col)
-    file_line_pattern = re.compile(r"([^\s:]+\.py):(\d+)(?!\d*:)")
-    for match in file_line_pattern.finditer(output):
+    for match in _SOURCE_LINE_RE.finditer(output):
         file_path = match.group(1)
         line_num = int(match.group(2))
         location_key = f"{file_path}:{line_num}"
-        if location_key not in seen_locations and not any(
-            f.get("line") == line_num and f.get("file") == file_path for f in failures
-        ):
+        if location_key not in seen_locations:
             failures.append(
                 {
                     "file": file_path,
@@ -471,13 +511,20 @@ def _extract_failures(output: str, limit: int = 10) -> list[str]:
 
     for pf in parse_test_output(output):
         if pf.get("test") and pf.get("error"):
-            fail_str = f"{pf['test']} - {pf['error']}"
+            # Include the file so two parametrized suites that share a test
+            # name do not collapse into a single failure entry.
+            location = f"{pf['file']}::" if pf.get("file") else ""
+            fail_str = f"{location}{pf['test']} - {pf['error']}"
         elif pf.get("test"):
             fail_str = str(pf["test"])
+        elif pf.get("file") and pf.get("line") is not None:
+            # Prefer the location over a bare exception message: the exception
+            # scanner can attach its message to a traceback line entry, and
+            # dropping the location would hide where the failure happened.
+            location = f"{pf['file']}:{pf['line']}"
+            fail_str = f"{location}: {pf['error']}" if pf.get("error") else location
         elif pf.get("error"):
             fail_str = str(pf["error"])
-        elif pf.get("file") and pf.get("line") is not None:
-            fail_str = f"{pf['file']}:{pf['line']}"
         elif pf.get("file"):
             fail_str = str(pf["file"])
         else:
