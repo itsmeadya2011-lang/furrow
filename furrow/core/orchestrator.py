@@ -403,11 +403,12 @@ class Orchestrator:
                 if pt.error is not None:
                     old.error = pt.error
                 # Keep the per-version retry budget consistent: a re-scoped
-                # completed task already had its budget reset above; anything
-                # else syncs to the cumulative attempts counter, which also
-                # repairs budgets restored from state files written by older
-                # versions that lack the ``retry_attempts`` field.
-                if old_status == "completed" and pt.status == "pending":
+                # completed task and a failed task being retried both get a
+                # fresh per-version retry budget (retry_attempts reset to 0).
+                # Anything else syncs to the cumulative attempts counter, which
+                # also repairs budgets restored from state files written by
+                # older versions that lack the ``retry_attempts`` field.
+                if pt.status == "pending" and old_status in ("completed", "failed"):
                     old.retry_attempts = 0
                 else:
                     old.retry_attempts = old.attempts
