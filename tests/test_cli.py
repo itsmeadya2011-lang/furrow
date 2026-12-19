@@ -17,7 +17,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -1011,3 +1011,114 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_history_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``history`` reports nothing when there is no persisted run state."""
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No furrow run state found." in result.output
+
+
+def test_history_no_entries(runner: CliRunner, tmp_path: Path) -> None:
+    """``history`` with a state that has no history entries reports zero cycles."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=0,
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "no history entries" in result.output
+
+
+def test_history_human_readable(runner: CliRunner, tmp_path: Path) -> None:
+    """``history`` prints per-cycle details in human-readable form."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(id="t1", description="do the thing", status="completed"),
+        ],
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="g1",
+                plan_rationale="plan one",
+                task_summaries=["t1: do the thing (completed)"],
+                tests_passed=True,
+                test_summary="all tests passed",
+                timestamp="2026-12-19T10:00:00+00:00",
+                usage=Usage(input_tokens=100, output_tokens=200, calls=3, cost_usd=0.001),
+            ),
+            HistoryEntry(
+                cycle=2,
+                goal="g2",
+                plan_rationale="plan two",
+                task_summaries=["t1: do the thing (completed)"],
+                tests_passed=False,
+                test_summary="1 test failed",
+                timestamp="2026-12-19T10:05:00+00:00",
+                usage=Usage(input_tokens=300, output_tokens=400, calls=5, cost_usd=0.002),
+            ),
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Furrow run history (2 cycles):" in result.output
+    assert "cycle 1:" in result.output
+    assert "cycle 2:" in result.output
+    assert "tests passed: True" in result.output
+    assert "tests passed: False" in result.output
+    assert "all tests passed" in result.output
+    assert "1 test failed" in result.output
+    assert "3 calls, 300 tokens" in result.output
+    assert "5 calls, 700 tokens" in result.output
+    assert "$0.001000" in result.output
+    assert "$0.002000" in result.output
+    assert "t1: do the thing (completed)" in result.output
+
+
+def test_history_json(runner: CliRunner, tmp_path: Path) -> None:
+    """``history --json`` prints valid JSON with cycles and history entries."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        tasks=[
+            TaskModel(id="t1", description="do the thing", status="completed"),
+        ],
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="g1",
+                plan_rationale="plan one",
+                task_summaries=["t1: do the thing (completed)"],
+                tests_passed=True,
+                test_summary="all tests passed",
+                timestamp="2026-12-19T10:00:00+00:00",
+                usage=Usage(calls=3, input_tokens=100, output_tokens=200, cost_usd=0.001),
+            ),
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["cycles"] == 1
+    assert len(payload["history"]) == 1
+    assert payload["history"][0]["cycle"] == 1
+    assert payload["history"][0]["tests_passed"] is True
+    assert payload["history"][0]["test_summary"] == "all tests passed"
+    assert payload["history"][0]["usage"]["calls"] == 3

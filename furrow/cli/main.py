@@ -366,6 +366,60 @@ def status(workspace: Path | None, as_json: bool) -> None:
     _print_state(state)
 
 
+@main.command(name="history")
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run history as JSON instead of a human-readable summary.",
+)
+def history(workspace: Path | None, as_json: bool) -> None:
+    """Show the per-cycle history of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    history_entries = state.history
+    if as_json:
+        click.echo(
+            json.dumps(
+                {"cycles": state.cycles, "history": [e.model_dump(mode="json") for e in history_entries]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if not history_entries:
+        click.echo(f"Furrow run history ({state.cycles} cycle{'' if state.cycles == 1 else 's'}, no history entries).")
+        return
+    click.echo(f"Furrow run history ({state.cycles} cycle{'' if state.cycles == 1 else 's'}):")
+    for entry in history_entries:
+        click.echo(f"  cycle {entry.cycle}:")
+        click.echo(f"    timestamp:    {entry.timestamp}")
+        click.echo(f"    tests passed: {entry.tests_passed}")
+        click.echo(f"    test summary: {entry.test_summary}")
+        if entry.usage.calls > 0:
+            click.echo(
+                f"    usage:        {entry.usage.calls} calls, {entry.usage.total_tokens} tokens "
+                f"(in {entry.usage.input_tokens} / out {entry.usage.output_tokens})"
+            )
+            cost = float(entry.usage.cost_usd or 0.0)
+            if cost > 0:
+                click.echo(f"    cost:         ${cost:.6f}")
+        if entry.task_summaries:
+            click.echo(f"    tasks:")
+            for summary in entry.task_summaries:
+                click.echo(f"      - {summary}")
+
+
 @main.command()
 @click.option(
     "--workspace",

@@ -74,6 +74,19 @@ Add `--json` to print the persisted run state as a single JSON object (with a `s
 
 The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests.
 
+### `furrow history`
+Show the per-cycle history of the persisted Furrow run.
+
+```bash
+furrow history
+furrow history --workspace /path/to/project
+furrow history --json --workspace /path/to/project
+```
+
+Add `--json` to print the run history as JSON instead of a human-readable summary, for scripts and CI.
+
+The history command lists each cycle that ran: cycle number, timestamp, test pass/fail verdict, test summary, LLM usage and estimated cost for that cycle, and per-task summaries showing which tasks were completed/failed/blocked. It is useful for auditing what happened across cycles when troubleshooting a run.
+
 ### `furrow reset`
 Delete the persisted run state (`.furrow/state.json`) so the next `furrow start` begins fresh instead of resuming the previous run. It is idempotent: running it when there is no saved state succeeds without error.
 
