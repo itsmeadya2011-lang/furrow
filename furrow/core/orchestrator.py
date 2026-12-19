@@ -287,7 +287,7 @@ class Orchestrator:
             guard_tripped = False
             if no_signal and sig == self._prev_sig:
                 self._no_progress += 1
-                if self._no_progress >= 2:
+                if self._no_progress >= self.settings.max_no_progress:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
@@ -375,12 +375,25 @@ class Orchestrator:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
+                        # Same task id, different work: the task is re-executed,
+                        # but its attempt counter carries over (it is the same
+                        # task id).
                         pt.status = "pending"
                 elif old.status == "failed":
                     if old.attempts <= max_retries:
                         pt.status = "pending"
+                        if old_desc != pt.description or old_files != pt.files:
+                            # Same task id, different work: full retry budget.
+                            old.attempts = 0
                     else:
-                        pt.status = "failed"
+                        # Exhausted retry budget: stays failed unless the
+                        # planner re-plans it as new work (different description
+                        # or files), in which case it gets a fresh budget.
+                        if old_desc != pt.description or old_files != pt.files:
+                            pt.status = "pending"
+                            old.attempts = 0
+                        else:
+                            pt.status = "failed"
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
