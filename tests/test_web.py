@@ -600,6 +600,20 @@ def test_index_script_surfaces_cost_in_render_status(client: TestClient) -> None
     assert "cost > 0" in script, "script does not guard cost display with cost > 0"
 
 
+def test_index_script_renders_files_changed(client: TestClient) -> None:
+    """The inline script renders each task's files_changed in its panel meta."""
+    script = _inline_script(client)
+
+    # The script reads task.files_changed and skips empty/null values.
+    assert "filesChanged" in script, "script does not read task.files_changed"
+    assert "(task.files_changed || []).filter(Boolean)" in script, (
+        "script does not filter empty files_changed entries"
+    )
+    # The script labels the files list and joins it with commas.
+    assert "files: " in script, "script does not label files changed"
+    assert "filesChanged.join(', ')" in script, "script does not join files with commas"
+
+
 @pytest.fixture
 def recording_orchestrator(
     monkeypatch: pytest.MonkeyPatch,
