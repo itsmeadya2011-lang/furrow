@@ -368,6 +368,11 @@ def reset(workspace: Path | None) -> None:
 
 @main.command()
 @click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model (also the planner, worker and tester models).",
+)
+@click.option(
     "--workspace",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
@@ -423,6 +428,7 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 def resume(
+    model: str | None,
     workspace: Path | None,
     max_cycles: int | None,
     max_parallel_tasks: int | None,
@@ -437,6 +443,7 @@ def resume(
     """Resume the persisted Furrow run."""
     try:
         run_settings = _run_settings(
+            model=model,
             max_cycles=max_cycles,
             workspace=workspace,
             max_parallel_tasks=max_parallel_tasks,
