@@ -409,6 +409,13 @@ class Orchestrator:
                 # versions that lack the ``retry_attempts`` field.
                 if old_status == "completed" and pt.status == "pending":
                     old.retry_attempts = 0
+                elif old_status == "failed" and pt.status == "pending":
+                    # A failed task that gets a second chance (attempts still
+                    # within budget) starts with a fresh per-version retry
+                    # budget; otherwise it would exhaust its budget immediately
+                    # because retry_attempts would already be at or near the
+                    # limit from the previous cycle.
+                    old.retry_attempts = 0
                 else:
                     old.retry_attempts = old.attempts
                 plan.tasks[index] = old
@@ -692,14 +699,14 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
-                if t.status == "failed":
-                    # The retry budget was exhausted in an earlier cycle and the
-                    # plan kept the task unchanged: it stays failed and is not
-                    # executed again.
+                if t.status in {"failed", "blocked"}:
+                    # A task that failed with an exhausted retry budget or that
+                    # is blocked (a dependency failed in an earlier cycle) stays
+                    # in its terminal state and is not executed again this cycle.
                     self.event_bus.emit(
                         Event(
                             type=EventType.LOG,
-                            message=f"task {t.id} already failed - not retrying",
+                            message=f"task {t.id} already {t.status} - not executing",
                         )
                     )
                     unavailable.add(t.id)
