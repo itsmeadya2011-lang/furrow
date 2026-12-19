@@ -407,7 +407,12 @@ class Orchestrator:
                 # else syncs to the cumulative attempts counter, which also
                 # repairs budgets restored from state files written by older
                 # versions that lack the ``retry_attempts`` field.
+                # The retry budget is enforced within a cycle, not across
+                # cycles, so any task that becomes pending again starts with
+                # a fresh per-cycle retry budget.
                 if old_status == "completed" and pt.status == "pending":
+                    old.retry_attempts = 0
+                elif old_status == "failed" and pt.status == "pending":
                     old.retry_attempts = 0
                 else:
                     old.retry_attempts = old.attempts
