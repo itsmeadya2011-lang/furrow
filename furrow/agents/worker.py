@@ -14,6 +14,9 @@ from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
@@ -953,6 +956,7 @@ class WorkerAgent:
         try:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("worker agent run failed unexpectedly: %s", exc)
             return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
 
     async def _run(self) -> WorkerResult:
@@ -1264,19 +1268,39 @@ class WorkerAgent:
                 )
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        communicate_task = asyncio.create_task(proc.communicate())
+        done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
+        if not done:
+            # Timed out: kill the whole process tree, then drain whatever output
+            # was buffered before the kill instead of discarding it.
             await self._kill_process_tree(proc, new_session)
+            try:
+                stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                stdout, stderr = b"", b""
+        else:
+            stdout, stderr = await communicate_task
+        combined = self._format_command_output(stdout, stderr)
+        if not done:
+            # The process was killed by the timeout; its returncode (e.g.
+            # -SIGKILL) is not a meaningful exit status, so report only the
+            # timeout plus whatever output was produced before the kill.
+            if combined:
+                return f"command timed out after {timeout:g}s\n{combined}"
             return "command timed out"
+        if proc.returncode is not None and proc.returncode != 0:
+            combined += f"\n[exit status {proc.returncode}]"
+        return combined
+
+    @staticmethod
+    def _format_command_output(stdout: bytes, stderr: bytes) -> str:
+        """Decode output and apply the same cap/truncation as the success path."""
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
         cap = 20000
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
-        if proc.returncode is not None and proc.returncode != 0:
-            combined += f"\n[exit status {proc.returncode}]"
         return combined
 
     @staticmethod

@@ -293,6 +293,7 @@ class TesterAgent:
         llm_result: TestResult | None,
         returncode: int,
         combined: str,
+        full_output: str | None = None,
         spawn_failed: bool,
         spawn_error: str,
         timed_out: bool,
@@ -310,6 +311,12 @@ class TesterAgent:
           "the suite did not run" report must not be silently promoted to a
           pass) and the disagreement is explained in the summary.
         """
+        # Failure analysis (keywords / structured extraction) runs on the
+        # untruncated output when available so a failure printed in the head of
+        # a long log is not discarded by the tail truncation.  The LLM prompt
+        # and the bounded note still use the truncated ``combined``.
+        analysis_output = full_output if full_output is not None else combined
+
         if spawn_failed:
             # The runner never started: this is an infrastructure error, not a
             # test failure, and it must be reported as such.
@@ -335,8 +342,8 @@ class TesterAgent:
         notes: list[str] = [status]
         if llm_result is None:
             # The LLM was unavailable: fall back to the raw output.
-            passed = returncode == 0 and not _has_failure_keywords(combined)
-            failures = _extract_failures(combined)
+            passed = returncode == 0 and not _has_failure_keywords(analysis_output)
+            failures = _extract_failures(analysis_output)
             notes.append(combined[:500].strip())
         else:
             failures = list(llm_result.failures)
@@ -360,7 +367,7 @@ class TesterAgent:
             else:
                 passed = llm_result.passed
             if not failures:
-                failures = _extract_failures(combined)
+                failures = _extract_failures(analysis_output)
             if llm_result.summary:
                 notes.append(llm_result.summary)
 
@@ -426,11 +433,15 @@ class TesterAgent:
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 
-            combined = (
+            full_output = (
                 stdout.decode("utf-8", errors="replace")
                 + "\n"
                 + stderr.decode("utf-8", errors="replace")
             )
+            # The prompt is bounded (the runner's summary is at the tail), but the
+            # failure analysis runs on the untruncated output so a failure printed
+            # in the head of a long log is not discarded.
+            combined = full_output
             if len(combined) > 20000:
                 combined = "[... output truncated ...]\n" + combined[-20000:]
 
@@ -450,6 +461,7 @@ class TesterAgent:
                 llm_result=llm_result,
                 returncode=returncode,
                 combined=combined,
+                full_output=full_output,
                 spawn_failed=spawn_failed,
                 spawn_error=spawn_error,
                 timed_out=timed_out,

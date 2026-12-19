@@ -10,7 +10,7 @@ from furrow.agents.worker import WorkerResult
 from furrow.config import RunResult, Settings, TaskModel
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
-from furrow.core.state import StateStore
+from furrow.core.state import RunState, StateStore
 
 
 class FakeWorker:
@@ -731,6 +731,50 @@ async def test_merge_plan_retries_failed_with_attempts_left(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_merge_plan_keeps_failed_when_unchanged_and_budget_exhausted(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 3
+    task.retry_attempts = 2  # exhausted per-version budget (max_task_retries == 1)
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_legacy_failed_task_stays_failed_when_unchanged(tmp_path, monkeypatch):
+    """Legacy state (retry_attempts == 0, attempts beyond budget) falls back
+    to attempts, so an unchanged exhausted failed task stays failed."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "failed"
+    task.attempts = 3
+    task.retry_attempts = 0  # legacy state: field missing/not persisted
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "failed"
+
+
+@pytest.mark.asyncio
 async def test_merge_plan_keeps_recorded_result_and_error_when_plan_is_none(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
@@ -882,6 +926,41 @@ async def test_respecified_completed_task_gets_a_fresh_retry_budget(tmp_path, mo
     assert calls.count("do t1 again") == 2  # first attempt + one retry in cycle 2
     assert task.status == "failed"
     assert task.attempts == 3  # cumulative: 1 from cycle 1 + 2 from cycle 2
+
+
+@pytest.mark.asyncio
+async def test_respecified_failed_task_gets_a_fresh_retry_budget(tmp_path, monkeypatch):
+    """A re-scoped failed task is new work: it runs again with a fresh
+    per-version retry budget even though its cumulative attempts are exhausted."""
+    calls: list[str] = []
+
+    class SequencePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            desc = "do t1" if self.calls == 1 else "do t1 again"
+            return Plan(tasks=[TaskModel(id="t1", description=desc)], rationale="r")
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.description)
+            return WorkerResult(summary="nope", success=False, files_changed=[], error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.cycles == 2
+    task = orch.tasks[0]
+    assert calls.count("do t1 again") == 2  # attempt + one retry on the new work
+    assert task.status == "failed"
+    assert task.attempts == 4  # cumulative: 2 from cycle 1 + 2 from cycle 2
+    assert task.retry_attempts == 2  # per-version budget fresh in cycle 2, then spent
 
 
 @pytest.mark.asyncio
@@ -1203,7 +1282,13 @@ async def test_dependency_cycle_is_rejected_before_execution(tmp_path, monkeypat
     assert result.error == result.stopped_reason
     assert result.passed is False
     assert {t.id: t.status for t in orch.tasks} == {"t1": "blocked", "t2": "blocked"}
-    assert store.load() is None
+    # The rejection is persisted: the state file now exists and loads with the
+    # same stopped reason so a resume does not replan/reject forever.
+    assert store.exists()
+    st = store.load()
+    assert st is not None
+    assert st.stopped_reason == result.stopped_reason
+    assert st.cycles == result.cycles
 
 
 @pytest.mark.asyncio
@@ -1433,3 +1518,141 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     assert result.usage.output_tokens == 0
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_rejected_plan_is_persisted_and_stopped(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert calls == []  # the worker was never invoked
+    assert result.stopped_reason.startswith("plan rejected")
+    assert "duplicate task ids" in result.stopped_reason
+    assert result.error == result.stopped_reason
+    assert result.passed is False
+    # The cycle was bumped up then back down: no new cycle executed.
+    assert result.cycles == 0
+    assert orch.cycles == 0
+    events = drain(q)
+    assert any(e.type == EventType.ERROR and "plan rejected" in e.message
+               for e in events)
+    # The rejection is persisted: the state file now exists and loads with the
+    # same stopped reason.
+    assert store.exists()
+    st = store.load()
+    assert st is not None
+    assert st.stopped_reason == result.stopped_reason
+    assert st.cycles == 0
+
+
+@pytest.mark.asyncio
+async def test_rejected_dependency_cycle_is_persisted_and_stopped(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one", dependencies=["t2"]),
+        TaskModel(id="t2", description="two", dependencies=["t1"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == []
+    assert result.stopped_reason.startswith("plan rejected")
+    assert "cycle" in result.stopped_reason
+    assert result.error == result.stopped_reason
+    assert result.passed is False
+    assert result.cycles == 0
+    assert store.exists()
+    st = store.load()
+    assert st is not None
+    assert st.stopped_reason == result.stopped_reason
+    assert st.cycles == 0
+
+
+@pytest.mark.asyncio
+async def test_resume_after_rejected_plan_stops_without_replanning(tmp_path, monkeypatch):
+    worker_inits: list[str] = []
+
+    class FW(FakeWorker):
+        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+            worker_inits.append(task.id)
+            super().__init__(task, client, settings, workspace, goal)
+
+        async def run(self):
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+
+    # First run: an unexecutable plan is rejected and persisted.
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason.startswith("plan rejected")
+    cycles_before = result.cycles
+
+    # Resume with a planner that would succeed: it must not be consulted again.
+    planner_calls = 0
+
+    class GoodPlanner:
+        async def plan(self, goal, context=""):
+            nonlocal planner_calls
+            planner_calls += 1
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+
+    orch2 = Orchestrator(goal="x", settings=settings, state_store=store, resume=True)
+    assert orch2._resume_rejected is True
+    assert orch2._resume_stopped_reason == result.stopped_reason
+    orch2.planner = GoodPlanner()
+    orch2.tester = FakeTester(passed=True)
+    result2 = await orch2.run()
+    assert result2.stopped_reason == result.stopped_reason
+    assert result2.error == result.stopped_reason
+    assert result2.cycles == cycles_before  # no new cycle executed
+    assert planner_calls == 0  # the planner was not called again
+    assert worker_inits == []  # no worker was created on either run
+
+
+@pytest.mark.asyncio
+async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    # Legacy state: no stopped_reason key at all.
+    store.save(RunState(goal="g", original_goal="g", cycles=1))
+    orch = Orchestrator(goal="x", settings=settings, state_store=store, resume=True)
+    assert orch._resume_rejected is False
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    # Normal resume: the loop runs and stops on max_cycles, not on rejection.
+    assert not result.stopped_reason.startswith("plan rejected")
+    assert result.cycles == settings.max_cycles

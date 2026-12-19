@@ -339,6 +339,58 @@ async def test_run_command_timeout_kills_grandchildren(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_timeout_returns_partial_output(tmp_path):
+    """A timed-out command still returns output produced before the kill."""
+    command = "printf 'partial line\\n'; sleep 5"
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 0.2})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command(command)
+    assert "timed out" in out
+    assert "partial line" in out
+    # A follow-up command still works against the same agent.
+    assert await agent._run_command("echo ok") == "ok\n"
+
+
+@pytest.mark.asyncio
+async def test_run_command_timeout_no_output_is_exact_message(tmp_path):
+    """A timed-out command that produced no output returns the literal message."""
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 0.2})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    assert await agent._run_command("sleep 5") == "command timed out"
+
+
+@pytest.mark.asyncio
+async def test_run_logs_unexpected_exception(tmp_path, monkeypatch):
+    """Unexpected exceptions are logged before being turned into a failure result."""
+    from furrow.agents import worker as worker_module
+
+    calls = []
+    monkeypatch.setattr(
+        worker_module.logger, "exception", lambda *args, **kwargs: calls.append((args, kwargs))
+    )
+
+    client = FakeLLMClient([RuntimeError("unexpected boom")])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="x")
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    result = await agent.run()
+    assert result.success is False
+    assert result.error == "unexpected boom"
+    assert result.summary == "unexpected boom"
+    assert result.iterations == 0
+    assert calls
+    assert "unexpected boom" in str(calls[0])
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")

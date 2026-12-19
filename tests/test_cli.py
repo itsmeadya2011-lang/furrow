@@ -6,6 +6,7 @@ always replaced by :class:`FakeOrchestrator`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
-from furrow.cli.main import main
+from furrow.cli.main import _execute, _run_settings, main
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import RunState, StateStore
 
@@ -560,6 +561,27 @@ def test_start_stops_gracefully_on_keyboard_interrupt(
 
     assert result.exit_code == 0
     assert "Furrow stopped by user." in result.output
+
+
+def test_execute_handles_cancelled_run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """A cancelled run prints a friendly message and exits 1, not a traceback."""
+
+    async def cancel(_orchestrator: Any) -> RunResult:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("furrow.cli.main._run_and_release", cancel)
+
+    with pytest.raises(SystemExit) as exc_info:
+        _execute("build a thing", _run_settings(workspace=tmp_path), False)
+
+    assert exc_info.value.code == 1
+    output = capsys.readouterr().out
+    assert "Furrow stopped: run cancelled." in output
+    assert "Traceback" not in output
 
 
 def test_start_reports_failures(

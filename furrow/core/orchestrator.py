@@ -52,6 +52,8 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._resume_rejected = False
+        self._resume_stopped_reason = ""
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -83,6 +85,12 @@ class Orchestrator:
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
+                # A persisted plan rejection ("plan rejected: ...") means the
+                # last run could not execute its plan. Remember it so run()
+                # does not replan/reject the same bad plan forever on resume.
+                stopped_reason = str(getattr(st, "stopped_reason", "") or "")
+                self._resume_rejected = stopped_reason.startswith("plan rejected")
+                self._resume_stopped_reason = stopped_reason
             else:
                 self._resume_state_missing = True
 
@@ -174,7 +182,23 @@ class Orchestrator:
         self._run_error = ""
         self._say(f"[bold]Goal:[/bold] {self._escape(self._clip(self.original_goal))}")
 
-        while True:
+        if self._resume_rejected:
+            # A previous run rejected an unexecutable plan and persisted that
+            # rejection. On resume, do not replan/reject the same bad plan
+            # forever: stop now so execution falls through to the RunResult.
+            self._stopped_reason = self._resume_stopped_reason
+            self._run_error = self._stopped_reason
+            self.event_bus.emit(Event(type=EventType.ERROR, message=self._stopped_reason))
+            self.event_bus.emit(Event(
+                type=EventType.LOG,
+                message=(
+                    "run stopped: the persisted plan was rejected "
+                    f"({self._stopped_reason}). "
+                    "Run `furrow reset` or `furrow start` to re-plan."
+                ),
+            ))
+
+        while not self._resume_rejected:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
@@ -369,12 +393,13 @@ class Orchestrator:
                 old_desc = old.description
                 old_files = list(old.files)
                 old_deps = list(old.dependencies)
+                unchanged = (old_desc == pt.description and old_files == pt.files
+                             and old_deps == pt.dependencies)
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old_status == "completed":
-                    if (old_desc == pt.description and old_files == pt.files
-                            and old_deps == pt.dependencies):
+                    if unchanged:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:
@@ -382,11 +407,18 @@ class Orchestrator:
                         # new version a fresh per-version retry budget. The
                         # cumulative ``attempts`` counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "failed":
-                    if old.attempts <= max_retries:
-                        pt.status = "pending"
+                elif old_status == "failed":
+                    if unchanged:
+                        # Same work: the per-version retry budget decides. A
+                        # legacy state file may lack ``retry_attempts``; fall
+                        # back to the cumulative ``attempts`` counter then.
+                        spent = old.retry_attempts or old.attempts
+                        pt.status = "pending" if spent <= max_retries else "failed"
                     else:
-                        pt.status = "failed"
+                        # Re-scoped = new work: reset to pending with a fresh
+                        # per-version budget; the cumulative ``attempts``
+                        # counter keeps counting.
+                        pt.status = "pending"
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
@@ -408,8 +440,18 @@ class Orchestrator:
                 # repairs budgets restored from state files written by older
                 # versions that lack the ``retry_attempts`` field.
                 if old_status == "completed" and pt.status == "pending":
+                    # Re-scoped completed task: fresh per-version budget, cumulative
+                    # ``attempts`` counter keeps counting.
+                    old.retry_attempts = 0
+                elif old_status == "failed" and not unchanged and pt.status == "pending":
+                    # Re-scoped failed task: fresh per-version budget, cumulative
+                    # ``attempts`` counter keeps counting.
                     old.retry_attempts = 0
                 else:
+                    # Normal (non-re-scoped) tasks: sync the per-version budget to
+                    # the cumulative attempts counter. This also repairs budgets
+                    # restored from state files written by older versions that lack
+                    # the ``retry_attempts`` field.
                     old.retry_attempts = old.attempts
                 plan.tasks[index] = old
             else:
@@ -484,8 +526,13 @@ class Orchestrator:
         Emits an ERROR event, records the stopped reason and the run error, and
         bumps the cycle count back so a resume replans from the last persisted
         cycle. The rejected plan stays on the task list (cycle members are
-        already marked blocked by `_plan_waves`), nothing is executed, and no
-        state is written for this cycle.
+        already marked blocked by `_plan_waves`), nothing is executed.
+
+        Unlike a normal cycle, no task ran and no history entry was written, but
+        the rejection IS persisted: a RunState carrying the stopped reason is
+        saved so that `furrow resume` does not replan the same bad plan and
+        loop forever. If the state cannot be written, an ERROR event naming the
+        path is emitted and the run stops anyway.
         """
         self.event_bus.emit(Event(type=EventType.ERROR, message=f"plan rejected: {reason}"))
         self._stopped_reason = f"plan rejected: {reason}"
@@ -493,6 +540,28 @@ class Orchestrator:
         self._last_test_passed = None
         self.cycles -= 1
         self._accumulate_usage()
+
+        state = RunState(goal=self.goal, original_goal=self.original_goal,
+                         cycles=self.cycles, tasks=self.tasks, history=self.history,
+                         usage=self._usage, no_progress=self._no_progress,
+                         prev_sig=self._prev_sig, tests_run=self._tests_run,
+                         last_passed=None, last_skipped=False, last_summary="",
+                         stopped_reason=self._stopped_reason)
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # The run must still stop even if the rejection could not be
+            # persisted: report the failure (including the path) and do not
+            # emit STATE_SAVED, which would claim the state was saved.
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                      message=f"could not save state to {self.state_store.path}: {e}")
+            )
+        else:
+            self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                      data={"path": str(self.state_store.path)}))
 
     async def _execute(self, plan: Plan, waves: list[list[TaskModel]] | None = None) -> None:
         if waves is None:

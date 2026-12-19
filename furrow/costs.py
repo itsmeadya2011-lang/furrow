@@ -22,8 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from furrow.logging import get_logger
+
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a circular import
     from furrow.config import Usage
+
+logger = get_logger(__name__)
 
 
 class ModelPricing(BaseModel):
@@ -245,6 +249,7 @@ def estimate_cost(
     try:
         entry = price_for_model(model, pricing)
         if entry is None:
+            logger.warning("No pricing for model %r; estimating cost as 0.0", model)
             return 0.0
         cost = (
             _token_count(usage, "input_tokens") / 1_000_000.0

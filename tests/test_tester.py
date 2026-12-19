@@ -634,3 +634,49 @@ def test_test_command_does_not_inherit_stdin(tmp_path, monkeypatch):
     run(agent.run("goal", []))
 
     assert captured.get("stdin") is asyncio.subprocess.DEVNULL
+
+
+def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch):
+    """A failure line in the head of a long log survives output truncation.
+
+    The failure analysis runs on the untruncated output, so a failure printed
+    before 20000+ chars of filler is still reported even though the prompt only
+    sees the truncated tail.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    head = "FAILED tests/test_head.py::test_head - AssertionError: expected 1 got 2\n"
+    filler = ("x" * 30000).encode()
+    tail = (
+        "\n=========================== 1 failed, 2 passed in 0.12s "
+        "===========================\n"
+    )
+    stdout = head.encode() + filler + tail.encode()
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=stdout)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert res.skipped is False
+    assert any("test_head" in failure for failure in res.failures)
+    assert any("expected 1 got 2" in failure for failure in res.failures)
+    # Tail-truncation behaviour is preserved: prompt and summary only see the tail.
+    assert "[... output truncated ...]" in res.summary
+    assert head not in res.summary
+    assert head not in " ".join(res.failures)
+    assert client.prompts
+    prompt = client.prompts[0]
+    assert "[... output truncated ...]" in prompt
+    assert "1 failed" in prompt
+    assert head not in prompt

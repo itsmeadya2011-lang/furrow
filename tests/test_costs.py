@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
+import furrow.costs as costs_module
 from furrow.config import Usage
 from furrow.costs import (
     DEFAULT_PRICING,
@@ -147,6 +150,31 @@ def test_estimate_cost_uses_the_overrides() -> None:
 def test_estimate_cost_unknown_model_is_zero() -> None:
     usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
     assert estimate_cost("totally-unknown-model", usage) == 0.0
+
+
+def _warning_records(caplog) -> list:
+    return [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_estimate_cost_unknown_model_warns_and_returns_zero(caplog, monkeypatch) -> None:
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    # Capture via stdlib logging: get_logger returns a structlog logger when
+    # structlog is configured elsewhere, so swap in a stdlib logger for the test.
+    monkeypatch.setattr(costs_module, "logger", logging.getLogger("furrow.costs.test-unknown"))
+    with caplog.at_level(logging.WARNING):
+        cost = estimate_cost("totally-unknown-model", usage)
+    assert cost == 0.0
+    assert _warning_records(caplog)
+    assert "totally-unknown-model" in _warning_records(caplog)[0].getMessage()
+
+
+def test_estimate_cost_known_model_does_not_warn(caplog, monkeypatch) -> None:
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, calls=1)
+    monkeypatch.setattr(costs_module, "logger", logging.getLogger("furrow.costs.test-known"))
+    with caplog.at_level(logging.WARNING):
+        cost = estimate_cost("gpt-4o-mini", usage)
+    assert cost == 0.75
+    assert not _warning_records(caplog), "a known model must not warn"
 
 
 def test_estimate_cost_zero_tokens_is_zero() -> None:
