@@ -15,6 +15,8 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
+import httpx
+
 from furrow.cli.main import main
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import RunState, StateStore
@@ -1011,3 +1013,72 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+class _FakeResponse:
+    """A minimal httpx.Response stand-in for the stop command tests."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+def test_stop_success(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A successful stop prints a confirmation and exits 0."""
+    called: dict[str, str] = {}
+
+    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
+        called["url"] = url
+        return _FakeResponse({"stopped": True})
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop", "--host", "127.0.0.1", "--port", "9999"])
+
+    assert result.exit_code == 0
+    assert called["url"] == "http://127.0.0.1:9999/api/stop"
+    assert "Furrow run stopped." in result.output
+
+
+def test_stop_no_run_in_progress(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When no run is running, the command reports it and exits 0."""
+
+    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
+        return _FakeResponse({"stopped": False, "error": "no run in progress"})
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 0
+    assert "No run in progress: no run in progress" in result.output
+
+
+def test_stop_connection_error(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connection failure prints a red error and exits 1."""
+
+    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
+        raise httpx.ConnectError("connect failed")
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 1
+    assert "Could not connect to Furrow web server at 127.0.0.1:8000" in result.output
+
+
+def test_stop_other_exception(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any other exception prints a red error and exits 1."""
+
+    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("furrow.cli.main.httpx.post", fake_post)
+
+    result = runner.invoke(main, ["stop"])
+
+    assert result.exit_code == 1
+    assert "Furrow failed: boom" in result.output
