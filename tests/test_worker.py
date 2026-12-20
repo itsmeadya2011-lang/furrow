@@ -586,6 +586,9 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "echo hacked > /etc/passwd",
         "chmod -R 777 /",
         "chmod -r 777 /",
+        "rm -f /etc/passwd",
+        "chmod 777 /etc/passwd",
+        "truncate -s 0 /etc/passwd",
         # command substitutions hide the dangerous part of the command
         "echo $(rm -rf /)",
         "echo `rm -rf /`",
@@ -718,6 +721,12 @@ def test_is_command_denied_guard_level(tmp_path, tmp_path_factory, monkeypatch):
         "echo hi > ~/x",
         "echo hi > $HOME/x",
         "echo hi > ${HOME}/x",
+        "rm -f /etc/passwd",
+        "chmod 777 /etc/passwd",
+        "truncate -s 0 /etc/passwd",
+        "mkdir /tmp/furrow-outside",
+        "rmdir /tmp/furrow-outside",
+        "touch /tmp/furrow-outside",
     ]
     allowed_commands = [
         "pytest -q",
@@ -899,6 +908,67 @@ def test_is_command_denied_chmod_token_aware(tmp_path):
     ]
     allowed_commands = [
         "chmod -R 777 ./sub",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_path_writers_outside_workspace(tmp_path):
+    """Path-writing programs are checked regardless of destructive flags.
+
+    ``rm``/``chmod`` are denied whenever any target resolves outside the
+    workspace even without ``-r``/``-f`` (or, for ``chmod``, recursion), and
+    ``truncate``/``mkdir``/``rmdir``/``touch`` write or create paths through
+    arguments, so they must stay inside the workspace too. Option values such
+    as chmod's mode, truncate's size/mode and touch's date/reference are not
+    paths and must not cause a false denial.
+    """
+    denied_commands = [
+        "rm -f /etc/passwd",
+        "rm -r /etc",
+        "rm --recursive /tmp/x",
+        "rm -rf -- /tmp/x",
+        "rm -f ../outside",
+        "sudo rm -f /etc/passwd",
+        "timeout 10 rm -f /etc/passwd",
+        "chmod 777 /etc/passwd",
+        "chmod 777 -R /etc/passwd",
+        "chmod --recursive 777 /etc/passwd",
+        "sudo chmod 777 /etc/passwd",
+        "truncate -s 0 /etc/passwd",
+        "truncate --size=0 /etc/passwd",
+        "truncate -s 0 -m 666 /etc/passwd",
+        "sudo truncate -s 0 /etc/passwd",
+        "mkdir /tmp/newdir",
+        "mkdir -p /tmp/a/b",
+        "mkdir -m 777 /tmp/newdir",
+        "rmdir /tmp/olddir",
+        "touch /etc/newfile",
+        "touch -t 202001010000 /etc/newfile",
+        "touch -d 2020-01-01 /etc/newfile",
+        "touch -r /etc/passwd /etc/newfile",
+    ]
+    allowed_commands = [
+        "rm -f build/cache",
+        "rm -r build/tmp",
+        "rm -rf -- build",
+        "chmod 777 ./sub",
+        "chmod -R 777 ./sub",
+        "chmod --reference=/etc/passwd ./sub",
+        "truncate -s 0 build/out.bin",
+        "truncate --size=0 build/out.bin",
+        "mkdir build/new",
+        "mkdir -p build/new/sub",
+        "mkdir -m 777 build/new",
+        "rmdir build/old",
+        "touch build/x",
+        "touch -t 202001010000 build/x",
+        "touch -d 2020-01-01 build/x",
+        "touch -r /etc/passwd build/x",
+        "echo hi | tee build/out.txt",
+        "cp a.txt build/b.txt",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"

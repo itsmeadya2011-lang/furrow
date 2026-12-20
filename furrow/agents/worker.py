@@ -301,15 +301,12 @@ def _short_cluster_has(token: str, letters: str) -> bool:
     return any(ch in letters for ch in token[1:])
 
 
-def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+def _rm_path_targets(args: list[str]) -> list[str]:
+    """Return the paths ``rm`` deletes, skipping option tokens.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    ``rm`` has no option that takes a separate value, so every non-option
+    token is a target; ``--`` only ends option parsing and is not a target.
     """
-    recursive = False
-    force = False
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -319,59 +316,95 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
         targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
+    return targets
+
+
+def _chmod_path_targets(args: list[str]) -> list[str]:
+    """Return the paths ``chmod`` changes, skipping the MODE operand.
+
+    ``chmod`` takes a mode before its targets (``chmod 777 FILE``), so the
+    first non-option token is the mode and is not a path. With
+    ``--reference=FILE`` there is no mode operand; every remaining operand is
+    a path, and the referenced file is only read, so it is not a write target.
+    """
+    operands: list[str] = []
+    has_reference = False
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            operands.append(token)
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            if "=" in token:
+                key, value = token.split("=", 1)
+                if key == "--reference" and value:
+                    has_reference = True
+                i += 1
+                continue
+            if token == "--reference":
+                has_reference = True
+                i += 2 if i + 1 < len(args) else 1
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            # chmod's short options are flags (possibly clustered, e.g. -Rfv)
+            # and none of them takes a value.
+            i += 1
+            continue
+        operands.append(token)
+        i += 1
+    return operands if has_reference else operands[1:]
+
+
+def _path_target_escapes_workspace(target: str, workspace: Path) -> bool:
+    """Report whether a path argument is outside the workspace or dynamic.
+
+    A target containing a shell expansion (``$`` or a backtick) cannot be
+    resolved statically and is denied. Unlike the write-to-sink allowance used
+    by ``tee``/``cp``, ``/dev/null`` is not exempt here: deleting or changing
+    it is not harmless.
+    """
+    target = target.strip().strip("\"'")
+    if not target:
+        return False
+    if "$" in target or "`" in target:
+        return True
+    return not _target_inside_workspace(target, workspace)
+
+
+def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
+    """Report whether an ``rm`` deletes a path outside the workspace.
+
+    Every target is denied when it contains a shell expansion (``$`` or a
+    backtick) or resolves outside of the workspace, regardless of the
+    recursive/forced flags.
+    """
+    return any(
+        _path_target_escapes_workspace(target, workspace) for target in _rm_path_targets(args)
+    )
 
 
 def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
-    """Report whether a recursive ``chmod`` targets outside the workspace."""
-    recursive = False
-    targets: list[str] = []
-    options_done = False
-    for token in args:
-        if options_done:
-            targets.append(token)
-            continue
-        if token == "--":
-            options_done = True
-            continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token.startswith("--"):
-            continue
-        if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            continue
-        targets.append(token)
-    if recursive:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
+    """Report whether a ``chmod`` changes a path outside the workspace.
+
+    The MODE operand is skipped; every remaining target is denied when it
+    contains a shell expansion or resolves outside of the workspace, regardless
+    of the recursive flag.
+    """
+    return any(
+        _path_target_escapes_workspace(target, workspace) for target in _chmod_path_targets(args)
+    )
 
 
 def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
@@ -654,8 +687,22 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
-# Programs that write to path arguments rather than via shell redirections.
-_WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
+# Programs that write to path arguments rather than via shell redirections,
+# including the programs that create/delete/truncate paths.
+_WRITE_PATH_PROGRAMS = frozenset(
+    {
+        "tee",
+        "cp",
+        "mv",
+        "install",
+        "rm",
+        "chmod",
+        "truncate",
+        "mkdir",
+        "rmdir",
+        "touch",
+    }
+)
 
 
 def _git_subcommand(args: list[str]) -> str | None:
@@ -709,30 +756,43 @@ def _is_force_push(segment: str, normalized: str) -> bool:
     return any(a.startswith("+") or ":+" in a for a in push_args)
 
 
-def _copy_path_arguments(name: str, args: list[str]) -> tuple[list[str], list[str]]:
-    """Split ``cp``/``mv``/``install`` arguments into operands and target dirs.
+# Options that take a separate value for programs that write path arguments.
+# Short names are single letters; long names may be given as ``--opt=value``
+# or with the value in the next token. ``cp``/``mv``/``install`` also accept
+# ``-t``/``--target-directory``, whose value is a destination path and is
+# collected as a target directory rather than a mere option value.
+_PATH_VALUE_OPTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "tee": (frozenset(), frozenset({"--output-error"})),
+    "cp": (frozenset({"t"}), frozenset({"--target-directory", "--suffix"})),
+    "mv": (frozenset({"t"}), frozenset({"--target-directory", "--suffix"})),
+    "install": (
+        frozenset({"t", "m", "o", "g"}),
+        frozenset({"--target-directory", "--suffix", "--mode", "--owner", "--group"}),
+    ),
+    "truncate": (frozenset({"s", "m"}), frozenset({"--size", "--byte", "--bytes", "--mode"})),
+    "mkdir": (frozenset({"m"}), frozenset({"--mode"})),
+    "rmdir": (frozenset(), frozenset()),
+    "touch": (frozenset({"d", "r", "t"}), frozenset({"--date", "--reference", "--time"})),
+}
 
-    Option tokens are skipped, including the values of options that take
-    one: long options in ``--opt=value`` or separate-token form
-    (``--target-directory``, ``--suffix``, and for ``install`` also
-    ``--mode``/``--owner``/``--group``) and short options in clusters, where
-    a value-taking letter (``t`` for ``-t``/``--target-directory``, plus
-    ``S`` and, for ``install``, ``m``/``o``/``g``) either carries its value
-    attached as the rest of the token (``-t/tmp``, ``-t=/tmp``) or takes
-    the next token. The value of ``-t``/``--target-directory`` is collected
-    as a target directory: it IS a destination, not a mere option value.
-    The ``--`` terminator makes every following token an operand.
+
+def _path_write_arguments(name: str, args: list[str]) -> tuple[list[str], list[str]]:
+    """Split a path-writing program's arguments into operands and target dirs.
+
+    Option tokens are skipped, including the values of options that take one:
+    long options in ``--opt=value`` or separate-token form (``--target-directory``,
+    ``--suffix``, and for ``install`` also ``--mode``/``--owner``/``--group``)
+    and short options in clusters, where a value-taking letter (``t`` for
+    ``-t``/``--target-directory``, plus ``S`` and, for ``install``, ``m``/``o``/
+    ``g``, and for ``truncate``/``mkdir``/``touch`` their value-taking letters)
+    either carries its value attached as the rest of the token (``-t/tmp``,
+    ``-t=/tmp``) or takes the next token. The value of ``-t``/``--target-directory``
+    is collected as a target directory: it IS a destination, not a mere option
+    value. The ``--`` terminator makes every following token an operand.
+    Programs with no target directories (``tee``, ``truncate``, ``mkdir``,
+    ``rmdir``, ``touch``) simply return an empty target-directory list.
     """
-    short_value_opts = {
-        "cp": {"S"},
-        "mv": {"S"},
-        "install": {"S", "m", "o", "g"},
-    }.get(name, set())
-    long_value_opts = {
-        "cp": {"--suffix"},
-        "mv": {"--suffix"},
-        "install": {"--suffix", "--mode", "--owner", "--group"},
-    }.get(name, set())
+    short_value_opts, long_value_opts = _PATH_VALUE_OPTS.get(name, (frozenset(), frozenset()))
     operands: list[str] = []
     target_dirs: list[str] = []
     options_done = False
@@ -770,7 +830,7 @@ def _copy_path_arguments(name: str, args: list[str]) -> tuple[list[str], list[st
             letters = token[1:]
             consumed_next = False
             for pos, ch in enumerate(letters):
-                if ch == "t":
+                if name in {"cp", "mv", "install"} and ch == "t":
                     if pos < len(letters) - 1:
                         attached = letters[pos + 1 :]
                         if attached.startswith("="):
@@ -782,8 +842,6 @@ def _copy_path_arguments(name: str, args: list[str]) -> tuple[list[str], list[st
                         consumed_next = True
                     break
                 if ch in short_value_opts:
-                    # At the end of the cluster the value is the next token;
-                    # otherwise the rest of this token is the attached value.
                     consumed_next = pos == len(letters) - 1
                     break
             i += 2 if consumed_next else 1
@@ -797,38 +855,48 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     """Report whether a segment writes to a path argument outside the workspace.
 
     This catches programs that write files through arguments rather than shell
-    redirections (e.g. ``tee``). Non-option tokens are treated as path
-    arguments; a path outside the workspace or one that still contains a shell
-    expansion (``$`` or a backtick) is denied. A program with no path argument
-    is allowed.
+    redirections (e.g. ``tee``) and the programs that create, delete or truncate
+    paths (``rm``, ``chmod``, ``truncate``, ``mkdir``, ``rmdir``, ``touch``).
+    Non-option tokens are treated as path arguments; a path outside the
+    workspace or one that still contains a shell expansion (``$`` or a backtick)
+    is denied. A program with no path argument is allowed.
 
     For ``cp``/``install`` only the destination is validated: the
     ``-t``/``--target-directory`` value when one is given, otherwise the
     last operand (sources are only read). For ``mv`` every operand is
     validated (``target_dirs + operands``), because sources are deleted
-    too as well as written to the destination.
+    too as well as written to the destination. ``tee``/``truncate``/
+    ``mkdir``/``rmdir``/``touch`` validate every operand, and ``rm``/
+    ``chmod`` use their own token-aware parsers (``chmod`` skips its MODE
+    operand). Output sinks such as ``/dev/null`` stay allowed for programs
+    that only write discarded output, but not for destructive/creating ones.
     """
     parsed = _program_and_args(segment)
     if parsed is None:
         return False
     name, args = parsed
+    if name == "rm":
+        return _is_dangerous_rm(args, workspace)
+    if name == "chmod":
+        return _is_dangerous_chmod(args, workspace)
     if name not in _WRITE_PATH_PROGRAMS:
         return False
-    if name in {"cp", "mv", "install"}:
-        operands, target_dirs = _copy_path_arguments(name, args)
-        if name == "mv":
-            targets = target_dirs + operands
-        elif target_dirs:
-            targets = target_dirs
-        else:
-            targets = operands[-1:]
+    operands, target_dirs = _path_write_arguments(name, args)
+    if name == "mv":
+        targets = target_dirs + operands
+    elif name in {"cp", "install"}:
+        targets = target_dirs if target_dirs else operands[-1:]
     else:
-        targets = [token for token in args if not token.startswith("-")]
+        targets = operands
+    # /dev/null and friends are sinks, so writing to them is harmless; the
+    # destructive/creating programs are handled by the branches above and are
+    # not in this list, so they never reach this allowance.
+    allow_sink = name in {"tee", "cp", "mv", "install"}
     for token in targets:
         target = token.strip().strip("\"'")
         if not target:
             continue
-        if target in _SPECIAL_WRITE_TARGETS:
+        if allow_sink and target in _SPECIAL_WRITE_TARGETS:
             continue
         if "$" in target or "`" in target:
             return True
