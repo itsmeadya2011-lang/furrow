@@ -127,6 +127,33 @@ def test_clear_removes_file_and_is_idempotent(tmp_path: Path) -> None:
     assert store.exists() is False
 
 
+def test_clear_fsyncs_parent_directory_after_unlink(tmp_path: Path, monkeypatch) -> None:
+    import furrow.core.state as state_module
+
+    calls: list[Path] = []
+
+    def recording_fsync(directory: Path) -> None:
+        calls.append(directory)
+
+    monkeypatch.setattr(state_module, "_fsync_directory", recording_fsync)
+
+    store = StateStore(tmp_path / "s.json")
+    store.save(RunState(goal="g"))
+    assert store.exists() is True
+
+    calls.clear()
+    store.clear()
+    assert store.exists() is False
+    # fsync the parent directory exactly once after unlinking the state file.
+    assert calls == [tmp_path], calls
+
+    # A missing file is a no-op: no raise and no fsync.
+    calls.clear()
+    store.clear()
+    assert store.exists() is False
+    assert calls == [], calls
+
+
 def test_save_updates_updated_at(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "s.json")
     state = RunState(goal="g")

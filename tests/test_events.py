@@ -1,5 +1,6 @@
 """Tests for the event bus."""
 
+import asyncio
 import json
 import time
 
@@ -132,3 +133,27 @@ async def test_emit_async_delivers_event_to_subscribers() -> None:
     await bus.emit_async(event)
     got = await queue.get()
     assert got is event
+
+
+def test_dropped_count_increments_when_re_put_fails() -> None:
+    """A full queue that also fails the re-put must count the drop and not raise."""
+
+    class AlwaysFullQueue(asyncio.Queue):
+        """``put_nowait`` always raises QueueFull; ``get_nowait`` returns a dummy."""
+
+        def put_nowait(self, item: object) -> None:
+            raise asyncio.QueueFull
+
+        def get_nowait(self) -> object:
+            return object()
+
+    bus = EventBus()
+    queue = AlwaysFullQueue()
+    bus._subscribers.append(queue)
+
+    before = bus.dropped_count
+    bus.emit(Event(type=EventType.LOG, message="lost"))
+
+    # Exactly one drop is counted (never silently lost, never double counted).
+    assert bus.dropped_count == before + 1
+    assert bus.dropped_for(queue) == 1

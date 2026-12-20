@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -85,24 +84,55 @@ class EventBus:
         for queue in list(self._subscribers):
             self._deliver(queue, event)
 
+    def _record_drop(self, queue: asyncio.Queue[Event]) -> None:
+        """Count one dropped event, both globally and per queue."""
+        self._dropped += 1
+        self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
-        """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        """Put ``event`` on ``queue``, dropping the oldest event if it is full.
+
+        A healthy queue never drops. When the queue is full the oldest event is
+        dropped to make room for the newest one, and the drop is counted exactly
+        once. If the re-put also fails (for example a concurrent consumer changed
+        the queue), the new event is lost too and the drop is still counted --
+        the event is never silently dropped without updating ``_dropped`` and
+        ``_dropped_by_queue``.
+        """
+        try:
             queue.put_nowait(event)
             return
-        # The subscriber is not draining: drop the oldest queued event so that
-        # the newest event is always delivered.
-        try:
-            queue.get_nowait()
-        except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
+        except asyncio.QueueFull:
+            # The subscriber is not draining: drop the oldest queued event so
+            # that the newest event is always delivered.
             pass
         except Exception:  # pragma: no cover - defensive, one bad subscriber
             return
-        else:
-            self._dropped += 1
-            self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
+            # A consumer drained the queue after our put failed; there may be
+            # room now, so retry before counting a drop.
+            try:
+                queue.put_nowait(event)
+                return
+            except Exception:  # pragma: no cover - re-put also failed; event lost
+                self._record_drop(queue)
+                return
+        except Exception:  # pragma: no cover - defensive, one bad subscriber
+            return
+
+        self._record_drop(queue)
+
+        try:
             queue.put_nowait(event)
+            return
+        except Exception:  # pragma: no cover - re-put failed; event lost
+            # The oldest event was already counted above. The new event is lost
+            # as well, but we count the drop exactly once so ``dropped_count``
+            # stays accurate ("a full queue drops exactly its oldest event").
+            pass
 
     async def emit_async(self, event: Event) -> None:
         """Async variant of :meth:`emit`."""

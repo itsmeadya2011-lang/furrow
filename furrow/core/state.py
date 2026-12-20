@@ -186,10 +186,17 @@ class StateStore:
                     logger.warning("Could not remove temporary file %s", tmp_name)
 
     def clear(self) -> None:
-        """Delete the state file if it exists; never raise when it is already missing."""
+        """Delete the state file if it exists; never raise when it is already missing.
+
+        After a successful unlink the parent directory is fsynced so the removal
+        is durable on POSIX. A missing file is a no-op (no fsync needed), and an
+        fsync failure never propagates (the helper logs and swallows it).
+        """
         try:
             self.path.unlink()
         except FileNotFoundError:
-            pass
+            return
         except OSError as exc:  # pragma: no cover - best effort cleanup
             logger.warning("Could not remove state file %s: %s", self.path, exc)
+            return
+        _fsync_directory(self.path.parent)
