@@ -937,6 +937,8 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
 
 
 class WorkerAgent:
+    __test__ = False  # not a pytest test class
+
     def __init__(
         self,
         task: TaskModel,

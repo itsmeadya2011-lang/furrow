@@ -767,16 +767,17 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
-                if t.status == "failed":
-                    # The retry budget was exhausted in an earlier cycle and the
-                    # plan kept the task unchanged: it stays failed and is not
-                    # executed again.
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.LOG,
-                            message=f"task {t.id} already failed - not retrying",
+                if t.status in {"failed", "blocked"}:
+                    # A task that already failed with an exhausted retry budget,
+                    # or that is blocked (its dependencies failed or it is part
+                    # of a dependency cycle), must not be executed again.
+                    if t.status == "failed":
+                        self.event_bus.emit(
+                            Event(
+                                type=EventType.LOG,
+                                message=f"task {t.id} already failed - not retrying",
+                            )
                         )
-                    )
                     unavailable.add(t.id)
                     continue
                 if any(d in unavailable for d in t.dependencies):
