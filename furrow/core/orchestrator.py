@@ -178,6 +178,22 @@ class Orchestrator:
             return text.replace("[", "\\[")
         return str(escape(text))
 
+    @staticmethod
+    def _plan_signature(tasks: list[TaskModel]) -> str:
+        """Deterministic signature of a plan's tasks for the no-progress guard.
+
+        Includes each task's id, description, files and dependencies so that a
+        change to *only* files or *only* dependencies produces a different
+        signal (and resets the counter) instead of being masked by an identical
+        description.
+        """
+        parts: list[str] = []
+        for t in tasks:
+            files = ",".join(str(f) for f in (t.files or []))
+            deps = ",".join(str(d) for d in (t.dependencies or []))
+            parts.append(f"{t.id}:{t.description}:{files}:{deps}")
+        return "|".join(parts)
+
     async def run(self) -> RunResult:
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
@@ -219,7 +235,6 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self._run_error = self._stopped_reason
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
@@ -249,7 +264,6 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
                 self._run_error = self._stopped_reason
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
@@ -261,7 +275,6 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
                 self._run_error = self._stopped_reason
-                self.cycles -= 1
                 self._accumulate_usage()
                 break
             skipped = bool(getattr(test_result, "skipped", False))
@@ -309,7 +322,7 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            sig = self._plan_signature(plan.tasks)
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.

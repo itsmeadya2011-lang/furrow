@@ -1744,3 +1744,68 @@ async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, mon
     # Normal resume: the loop runs and stops on max_cycles, not on rejection.
     assert not result.stopped_reason.startswith("plan rejected")
     assert result.cycles == settings.max_cycles
+
+
+@pytest.mark.asyncio
+async def test_planner_failure_counts_the_attempted_cycle(tmp_path, monkeypatch):
+    """A planner failure counts the attempted cycle instead of rolling it back.
+
+    result.cycles / orch.cycles must be 1, the run stops with a "planner
+    failed" reason, and no state is saved for the failed cycle.
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(raise_valueerror=True)
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason.startswith("planner failed")
+    assert result.cycles == 1
+    assert orch.cycles == 1
+    assert not store.exists()
+
+
+def test_plan_signature_includes_files_and_dependencies():
+    """Identical tasks give equal signatures; changing only files or only
+    dependencies gives a different signature."""
+    base = [TaskModel(id="t1", description="do it", files=["a.txt"], dependencies=[])]
+    same = [TaskModel(id="t1", description="do it", files=["a.txt"], dependencies=[])]
+    only_files_diff = [TaskModel(id="t1", description="do it", files=["b.txt"], dependencies=[])]
+    only_deps_diff = [TaskModel(id="t1", description="do it", files=["a.txt"], dependencies=["t2"])]
+    assert Orchestrator._plan_signature(base) == Orchestrator._plan_signature(same)
+    assert Orchestrator._plan_signature(base) != Orchestrator._plan_signature(only_files_diff)
+    assert Orchestrator._plan_signature(base) != Orchestrator._plan_signature(only_deps_diff)
+
+
+@pytest.mark.asyncio
+async def test_changing_files_resets_no_progress_guard(tmp_path, monkeypatch):
+    """Changing only a task's files between cycles resets the no-progress counter.
+
+    The description is constant, so the old description-only signature would be
+    identical each cycle and the guard would trip on "no progress". With files
+    in the signature, each cycle's signature differs, the counter resets, and
+    the run stops on max_cycles instead of "no progress".
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+
+    class FilesPlanner:
+        def __init__(self):
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            return Plan(
+                tasks=[TaskModel(id="t1", description="do it", files=[f"file{self.calls}.txt"])],
+                rationale="r",
+            )
+
+    settings = make_settings(tmp_path, max_cycles=4)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FilesPlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.stopped_reason == "max_cycles reached"
+    assert result.cycles == 4
+    assert orch.planner.calls == 4
