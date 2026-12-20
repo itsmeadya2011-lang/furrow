@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from typing import ClassVar
 
 import pytest
 
@@ -20,6 +22,70 @@ class FakeWorker:
 
     async def run(self):
         return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+
+class TrackingWorker(FakeWorker):
+    instances: ClassVar[list[TrackingWorker]] = []
+    block_t2 = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls = 0
+        TrackingWorker.instances.append(self)
+
+    async def run(self):
+        self.calls += 1
+        if TrackingWorker.block_t2 and self.task.id == "t2":
+            await asyncio.Event().wait()
+        return await super().run()
+
+
+@pytest.mark.asyncio
+async def test_cancel_persists_completed_work_for_resume(tmp_path, monkeypatch):
+    """Cancelling mid-cycle persists finished work so a resume skips it."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", TrackingWorker)
+    TrackingWorker.instances = []
+    TrackingWorker.block_t2 = True
+    settings = make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2)
+    store = StateStore(tmp_path / "state.json")
+    tasks = [TaskModel(id="t1", description="one"), TaskModel(id="t2", description="two")]
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=tasks)
+    orch.tester = FakeTester(passed=False)
+
+    runner = asyncio.create_task(orch.run())
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        statuses = {t.id: t.status for t in orch.tasks}
+        if statuses.get("t1") == "completed" and statuses.get("t2") == "running":
+            break
+        await asyncio.sleep(0.01)
+    else:
+        runner.cancel()
+        pytest.fail("timed out waiting for t1 to finish and t2 to start")
+
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    saved = store.load()
+    assert saved is not None
+    assert saved.cycles == 0
+    saved_statuses = {t.id: t.status for t in saved.tasks}
+    assert saved_statuses["t1"] == "completed"
+    assert saved_statuses["t2"] == "running"
+
+    # Resume must skip t1 and only run t2.
+    TrackingWorker.block_t2 = False
+    TrackingWorker.instances = []
+    orch2 = Orchestrator(goal="g", settings=settings, state_store=store, resume=True)
+    orch2.planner = FakePlanner(tasks=tasks)
+    orch2.tester = FakeTester(passed=True)
+    result = await orch2.run()
+    assert result.passed is True
+    calls = {w.task.id: w.calls for w in TrackingWorker.instances}
+    assert calls.get("t1", 0) == 0
+    assert calls.get("t2", 0) == 1
 
 
 class FakePlanner:

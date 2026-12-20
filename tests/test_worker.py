@@ -366,6 +366,26 @@ async def test_run_command_timeout_no_output_is_exact_message(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_cancellation_kills_process_tree(tmp_path):
+    """Cancelling a running command kills its process tree (no orphan)."""
+    marker = tmp_path / "orphan.txt"
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 30})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    command = f"sh -c 'sleep 0.5; touch {marker}'"
+    runner = asyncio.create_task(agent._run_command(command))
+    await asyncio.sleep(0.2)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    # Give an orphaned process time to create its marker if the kill failed.
+    await asyncio.sleep(1.0)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_run_logs_unexpected_exception(tmp_path, monkeypatch):
     """Unexpected exceptions are logged before being turned into a failure result."""
     from furrow.agents import worker as worker_module

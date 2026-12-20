@@ -1269,17 +1269,28 @@ class WorkerAgent:
         except (OSError, ValueError, RuntimeError) as exc:
             return f"error: {exc}"
         communicate_task = asyncio.create_task(proc.communicate())
-        done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
-        if not done:
-            # Timed out: kill the whole process tree, then drain whatever output
-            # was buffered before the kill instead of discarding it.
+        try:
+            done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
+            if not done:
+                # Timed out: kill the whole process tree, then drain whatever output
+                # was buffered before the kill instead of discarding it.
+                await self._kill_process_tree(proc, new_session)
+                try:
+                    stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
+                except asyncio.TimeoutError:
+                    if not communicate_task.done():
+                        communicate_task.cancel()
+                    stdout, stderr = b"", b""
+            else:
+                stdout, stderr = await communicate_task
+        except asyncio.CancelledError:
+            # The run was cancelled while a command was running: stop the process
+            # tree before propagating so a stopped run cannot leave children
+            # behind, mutating the workspace after the user asked it to stop.
+            if not communicate_task.done():
+                communicate_task.cancel()
             await self._kill_process_tree(proc, new_session)
-            try:
-                stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                stdout, stderr = b"", b""
-        else:
-            stdout, stderr = await communicate_task
+            raise
         combined = self._format_command_output(stdout, stderr)
         if not done:
             # The process was killed by the timeout; its returncode (e.g.

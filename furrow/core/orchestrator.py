@@ -54,6 +54,15 @@ class Orchestrator:
         self._usage_seen: Usage = Usage()
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
+        self._cycle_complete = False
+        self._last_summary = ""
+        # Metadata of the last cycle that was actually persisted, used when a
+        # cancellation arrives before the current cycle finished.
+        self._persisted_no_progress = 0
+        self._persisted_prev_sig = ""
+        self._persisted_last_passed: bool | None = None
+        self._persisted_last_skipped = False
+        self._persisted_last_summary = ""
         self._resume_rejected = False
         self._resume_stopped_reason = ""
         if resume:
@@ -87,6 +96,15 @@ class Orchestrator:
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
+                self._last_summary = str(getattr(st, "last_summary", "") or "")
+                # Snapshot the metadata of the last persisted cycle so a
+                # cancellation before the current cycle finishes cannot
+                # overwrite it with partial, inconsistent values.
+                self._persisted_no_progress = self._no_progress
+                self._persisted_prev_sig = self._prev_sig
+                self._persisted_last_passed = self._last_test_passed
+                self._persisted_last_skipped = self._tests_skipped
+                self._persisted_last_summary = self._last_summary
                 # A persisted plan rejection ("plan rejected: ...") means the
                 # last run could not execute its plan. Remember it so run()
                 # does not replan/reject the same bad plan forever on resume.
@@ -179,6 +197,20 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
+        """Run the orchestrator, persisting progress if the run is cancelled.
+
+        Cancellation can land anywhere in the loop (planning, execution,
+        testing, or the final state write).  Saving the progress made so far
+        before re-raising lets ``furrow resume`` skip tasks that already
+        finished instead of redoing the aborted cycle.
+        """
+        try:
+            return await self._run()
+        except asyncio.CancelledError:
+            self._persist_on_cancel()
+            raise
+
+    async def _run(self) -> RunResult:
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -205,6 +237,7 @@ class Orchestrator:
             ))
 
         while not self._resume_rejected:
+            self._cycle_complete = False
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
@@ -280,6 +313,7 @@ class Orchestrator:
                 self._say(f"[red]Tests failed: {summary}[/red]")
             self._last_test_passed = test_result.passed
             self._tests_skipped = skipped
+            self._last_summary = test_result.summary
             if skipped:
                 # A skipped run (e.g. no test runner detected) is not a failure:
                 # keep the original goal and drop the stale feedback so the loop
@@ -297,6 +331,7 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            self._cycle_complete = True
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
                 cycle=self.cycles, goal=self.goal, plan_rationale=plan.rationale,
@@ -348,6 +383,11 @@ class Orchestrator:
             else:
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
+                self._persisted_no_progress = self._no_progress
+                self._persisted_prev_sig = self._prev_sig
+                self._persisted_last_passed = test_result.passed
+                self._persisted_last_skipped = skipped
+                self._persisted_last_summary = test_result.summary
             if guard_tripped:
                 break
 
@@ -382,6 +422,55 @@ class Orchestrator:
             usage=self._usage,
             files_changed=files_changed,
         )
+
+    def _persist_on_cancel(self) -> None:
+        """Persist the progress made so far when the run is cancelled.
+
+        Cancellation can land anywhere in a cycle.  If the current cycle's
+        test result is known, persist it as the current cycle; otherwise
+        persist the last completed cycle's metadata together with the tasks
+        touched so far.  The write is synchronous, so it still runs while the
+        task is being cancelled; a failure is reported as an ERROR event
+        instead of being swallowed.
+        """
+        if self._cycle_complete:
+            cycles = self.cycles
+            no_progress = self._no_progress
+            prev_sig = self._prev_sig
+            last_passed = self._last_test_passed
+            last_skipped = self._tests_skipped
+            last_summary = self._last_summary
+        else:
+            cycles = len(self.history)
+            no_progress = self._persisted_no_progress
+            prev_sig = self._persisted_prev_sig
+            last_passed = self._persisted_last_passed
+            last_skipped = self._persisted_last_skipped
+            last_summary = self._persisted_last_summary
+        state = RunState(
+            goal=self.goal,
+            original_goal=self.original_goal,
+            cycles=cycles,
+            tasks=self.tasks,
+            history=self.history,
+            usage=self._usage,
+            no_progress=no_progress,
+            prev_sig=prev_sig,
+            tests_run=self._tests_run,
+            last_passed=last_passed,
+            last_skipped=last_skipped,
+            last_summary=last_summary,
+            stopped_reason="run cancelled",
+        )
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                      message=f"could not save state to {self.state_store.path}: {exc}")
+            )
 
     def _context(self) -> str:
         if self._feedback:

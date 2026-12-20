@@ -288,8 +288,14 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
         pid = 12345
         returncode = None
 
+        def __init__(self) -> None:
+            self.killed = False
+            self._wake = asyncio.Event()
+
         async def communicate(self):
-            await asyncio.sleep(10)
+            if self.killed:
+                return b"", b""
+            await self._wake.wait()
             return b"", b""
 
         async def wait(self):
@@ -297,6 +303,8 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
             return self.returncode
 
         def kill(self):
+            self.killed = True
+            self._wake.set()
             self.returncode = -9
 
     async def fake_create_subprocess_exec(*args, **kwargs):
@@ -326,6 +334,88 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+def test_run_timeout_keeps_partial_output(tmp_path, monkeypatch):
+    """A timed-out suite keeps the output printed before the kill."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    class FakeProc:
+        pid = 12345
+        returncode = None
+        partial = b"FAILED tests/test_x.py::test_y - boom\n"
+
+        def __init__(self) -> None:
+            self.killed = False
+            self._wake = asyncio.Event()
+
+        async def communicate(self):
+            if self.killed:
+                return self.partial, b""
+            await self._wake.wait()
+            return self.partial, b""
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self._wake.set()
+            self.returncode = -9
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    def fake_killpg(pgid, sig):
+        raise OSError("no pgid")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+    monkeypatch.setattr("os.kill", lambda pid, sig=None: None)
+
+    client = FakeLLMClient(response='{"passed": false, "summary": "failed"}')
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=30)
+    settings = settings.model_copy(update={"test_timeout": 0.2})
+    agent = TesterAgent(client=client, settings=settings, workspace=tmp_path)
+
+    res = run(agent.run("goal", []))
+
+    assert isinstance(res, TestResult)
+    assert res.passed is False
+    assert "timed out" in res.summary.lower()
+    assert any("test_y" in failure and "boom" in failure for failure in res.failures)
+    # The partial output reached the analysis prompt, so the failure is actionable.
+    assert "test_x.py::test_y" in client.prompts[0]
+    assert "timed out after 0.2s" in client.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_run_cancellation_kills_test_process(tmp_path):
+    """Cancelling a running test command kills its process tree (no orphan)."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    marker = tmp_path / "orphan.txt"
+    settings = Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        request_timeout=30,
+        test_command=f"sh -c 'sleep 0.5; touch {marker}'",
+        test_timeout=30,
+    )
+    agent = TesterAgent(
+        client=FakeLLMClient(response='{"passed": true}'),
+        settings=settings,
+        workspace=tmp_path,
+    )
+    runner = asyncio.create_task(agent.run("goal", []))
+    await asyncio.sleep(0.2)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    # Give an orphaned process time to create its marker if the kill failed.
+    await asyncio.sleep(1.0)
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="child-PID polling requires POSIX signals")
@@ -485,16 +575,17 @@ def test_test_command_timeout_comes_from_test_timeout(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\n")
 
     recorded = {}
+    real_wait = asyncio.wait
 
-    async def fake_wait_for(awaitable, timeout=None):
+    async def fake_wait(aws, timeout=None):
         recorded["timeout"] = timeout
-        return await awaitable
+        return await real_wait(aws, timeout=None)
 
     async def fake_create_subprocess_exec(*args, **kwargs):
         return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-    monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
+    monkeypatch.setattr(asyncio, "wait", fake_wait)
 
     settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)
     settings = settings.model_copy(update={"test_timeout": 600.0})

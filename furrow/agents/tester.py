@@ -422,16 +422,39 @@ class TesterAgent:
                 stdout = b""
                 stderr = b""
             else:
+                # Keep one long-lived communicate task so a timeout can kill the
+                # process tree and still collect whatever the suite printed
+                # before the kill.  A plain `wait_for(proc.communicate())`
+                # cancels that coroutine on timeout and leaves its output
+                # unread, which throws away the diagnostics that matter most.
+                communicate_task = asyncio.create_task(proc.communicate())
                 try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
+                    done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
+                    if not done:
+                        await self._kill_process_tree(proc)
+                        timed_out = True
+                        returncode = 1
+                        try:
+                            stdout, stderr = await asyncio.wait_for(
+                                communicate_task, timeout=5.0
+                            )
+                        except asyncio.TimeoutError:
+                            if not communicate_task.done():
+                                communicate_task.cancel()
+                            stdout, stderr = b"", b""
+                        note_bytes = f"Test command timed out after {timeout:g}s.".encode()
+                        stderr = stderr + b"\n" + note_bytes if stderr else note_bytes
+                    else:
+                        stdout, stderr = await communicate_task
+                        returncode = proc.returncode if proc.returncode is not None else 0
+                except asyncio.CancelledError:
+                    # The run was cancelled while the test command was running:
+                    # stop the process tree before propagating so a cancelled
+                    # run cannot leave the test process (or its children) behind.
+                    if not communicate_task.done():
+                        communicate_task.cancel()
                     await self._kill_process_tree(proc)
-                    timed_out = True
-                    returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
-                else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
+                    raise
 
             full_output = (
                 stdout.decode("utf-8", errors="replace")
