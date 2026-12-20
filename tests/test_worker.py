@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -383,6 +384,64 @@ async def test_run_command_cancellation_kills_process_tree(tmp_path):
     # Give an orphaned process time to create its marker if the kill failed.
     await asyncio.sleep(1.0)
     assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_run_command_cancellation_during_drain_propagates(tmp_path, monkeypatch):
+    """Cancelling during the post-kill drain must propagate, not return a timeout."""
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 0.2})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        def __init__(self) -> None:
+            self.killed = False
+            self._killed = asyncio.Event()
+
+        async def communicate(self):
+            await self._killed.wait()
+            await asyncio.sleep(3.0)  # inside the 5s post-kill drain
+            return b"partial", b""
+
+        async def wait(self):
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self._killed.set()
+
+    holder: list[FakeProc] = []
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        proc = FakeProc()
+        holder.append(proc)
+        return proc
+
+    def fake_killpg(pgid, sig):
+        if holder:
+            holder[0].kill()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+    monkeypatch.setattr("os.killpg", fake_killpg)
+
+    runner = asyncio.create_task(agent._run_command("sleep 5"))
+    deadline = time.monotonic() + 2.0
+    while not (holder and holder[0].killed):
+        if time.monotonic() > deadline:
+            runner.cancel()
+            pytest.fail("timed out waiting for the command timeout/kill")
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.3)  # let the post-kill drain begin
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
 
 
 @pytest.mark.asyncio

@@ -409,7 +409,7 @@ class Orchestrator:
             {f for t in active for f in (getattr(t, "files_changed", None) or [])}
         )
         return RunResult(
-            passed=bool(self._last_test_passed),
+            passed=bool(self._last_test_passed) and not self._run_error,
             cycles=self.cycles,
             tasks_completed=completed,
             tasks_failed=failed,

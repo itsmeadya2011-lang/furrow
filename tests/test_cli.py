@@ -224,6 +224,23 @@ def test_resume_runs_orchestrator(
     assert "goal complete" in result.output
 
 
+def test_resume_accepts_model_and_applies_it(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """`furrow resume --model` overrides the planner/worker/tester models."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--model", "test-model"]
+    )
+
+    assert result.exit_code == 0
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.planner_model == "test-model"
+    assert settings.worker_model == "test-model"
+    assert settings.tester_model == "test-model"
+
+
 def test_start_json_emits_json_for_passing_run(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

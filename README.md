@@ -44,7 +44,7 @@ furrow start "Add JWT auth to the API"
 ```
 
 Options:
-- `--model` — override the LLM model (planner, worker, and tester models too)
+- `--model` — override the LLM model (planner, worker, and tester models too); accepted by `furrow start` and `furrow resume`
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh

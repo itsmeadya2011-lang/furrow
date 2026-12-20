@@ -1471,6 +1471,60 @@ async def test_duplicate_task_ids_are_rejected_before_execution(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_passed_is_false_when_a_later_cycle_hard_errors(tmp_path, monkeypatch):
+    """A hard error after a passing cycle must not report passed=True."""
+
+    class SequencePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("boom")
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 1  # cycle 1 completed; cycle 2 aborted before completing
+    assert result.error is not None
+    assert result.passed is False
+
+
+@pytest.mark.asyncio
+async def test_rejected_plan_save_failure_reports_error_and_does_not_claim_saved(
+    tmp_path, monkeypatch
+):
+    """A failed rejection-state write must not emit STATE_SAVED or crash the run."""
+    t1 = TaskModel(id="t1", description="one", dependencies=["t2"])
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "save", boom)
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert result.stopped_reason.startswith("plan rejected")
+    assert result.error == result.stopped_reason
+    events = drain(q)
+    assert not any(e.type == EventType.STATE_SAVED for e in events)
+    errors = [e for e in events if e.type == EventType.ERROR]
+    assert any(str(store.path) in e.message and "disk full" in e.message for e in errors)
+    assert not store.exists()
+
+
+@pytest.mark.asyncio
 async def test_failed_task_is_not_executed_again_in_a_later_cycle(tmp_path, monkeypatch):
     calls = []
 
