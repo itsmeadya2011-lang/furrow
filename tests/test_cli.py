@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -1131,3 +1133,31 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_python_m_furrow_help_lists_commands() -> None:
+    """``python -m furrow --help`` runs the CLI and lists its commands."""
+
+    result = subprocess.run(
+        [sys.executable, "-m", "furrow", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    for command in ("start", "status", "reset", "resume", "web"):
+        assert command in result.stdout, f"missing command {command!r} in:\n{result.stdout}"
+
+
+def test_python_m_furrow_start_help_exits_zero() -> None:
+    """``python -m furrow start --help`` exits 0."""
+
+    result = subprocess.run(
+        [sys.executable, "-m", "furrow", "start", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

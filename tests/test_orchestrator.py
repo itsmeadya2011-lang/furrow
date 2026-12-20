@@ -342,6 +342,71 @@ async def test_skipped_run_trips_no_progress_guard(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_unlimited_run_stops_when_same_completed_plan_and_passing_tests(
+    tmp_path, monkeypatch
+):
+    """An unlimited run with the same completed plan and passing tests stops
+    with "goal complete" after the cycle that executes no work."""
+    calls: list[str] = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return await super().run()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == ["t1"]
+    assert result.cycles == 2
+    assert result.stopped_reason == "goal complete"
+    assert result.passed is True
+    st = store.load()
+    assert st is not None
+    assert st.stopped_reason == "goal complete"
+
+
+@pytest.mark.asyncio
+async def test_unlimited_run_stops_when_all_tasks_terminal_and_nothing_runs(
+    tmp_path, monkeypatch
+):
+    """An unlimited run whose tasks are all terminal after a failed task stops
+    with "no progress" once nothing can execute anymore."""
+    calls: list[str] = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "t1":
+                return WorkerResult(
+                    summary="fail", success=False, files_changed=[], error="boom"
+                )
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="t1", description="one")
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    t1o = next(t for t in orch.tasks if t.id == "t1")
+    t2o = next(t for t in orch.tasks if t.id == "t2")
+    assert calls == ["t1"]
+    assert t1o.status == "failed"
+    assert t2o.status == "blocked"
+    assert result.cycles == 3
+    assert result.stopped_reason == "no progress"
+    assert result.tasks_blocked == 1
+
+
+@pytest.mark.asyncio
 async def test_state_persistence(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

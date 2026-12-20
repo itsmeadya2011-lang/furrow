@@ -10,6 +10,7 @@ import pytest
 from furrow.agents.prompts import WORKER_TOOLS
 from furrow.agents.worker import WorkerAgent, is_command_denied, resolve_in_workspace
 from furrow.config import Settings
+from furrow.core.processes import kill_process_tree
 from furrow.llm import LLMResponse, ToolCall
 
 
@@ -554,6 +555,54 @@ async def test_list_files_caps_subdirectory_entries(tmp_path):
     assert len(lines) == 501
     assert all(line.startswith("src/f") for line in lines[:500])
     assert "20 more entries not shown" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_list_files_skips_symlink_escape_and_keeps_internal_links(tmp_path):
+    """A symlink pointing outside the workspace must not appear in list_files.
+
+    The listing is resolved against the workspace, so escaping entries are
+    omitted (and counted in the omission note) while symlinks that stay inside
+    are still shown.  Both relative entries (what LLMClient returns) and
+    absolute entries (some clients) are covered.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text("TOPSECRET_TOKEN\n")
+    (ws / "ok.txt").write_text("inside\n")
+    try:
+        (ws / "escape.txt").symlink_to(outside)
+        (ws / "inside_link.txt").symlink_to(ws / "ok.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this platform")
+
+    settings = make_settings(ws)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="list")
+
+    # Absolute entries (FakeLLMClient.list_files returns absolute paths).
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+    out = await agent._list_files(".")
+    assert "escape.txt" not in out
+    assert "TOPSECRET_TOKEN" not in out
+    assert "ok.txt" in out
+    assert "inside_link.txt" in out
+
+    # Relative entries (what the real LLMClient.list_files returns).
+    agent = WorkerAgent(
+        task=task,
+        client=RelativeListFilesClient(ws, ["ok.txt", "escape.txt", "inside_link.txt"]),
+        settings=settings,
+        workspace=ws,
+    )
+    out = await agent._list_files(".")
+    assert "escape.txt" not in out
+    assert "ok.txt" in out
+    assert "inside_link.txt" in out
 
 
 @pytest.mark.asyncio
@@ -1766,7 +1815,7 @@ async def test_kill_process_tree_fallback_reaps_child():
             return 0
 
     fake = FakeProc()
-    await WorkerAgent._kill_process_tree(fake, False)
+    await kill_process_tree(fake, False)
     assert fake.killed is True
     assert fake.waited is True
 

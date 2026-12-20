@@ -274,6 +274,7 @@ class Orchestrator:
             if plan_error is not None:
                 self._reject_plan(plan_error)
                 break
+            attempts_before = {t.id: t.attempts for t in plan.tasks}
             try:
                 await self._execute(plan, waves)
             except asyncio.CancelledError:
@@ -285,6 +286,9 @@ class Orchestrator:
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            executed_this_cycle = any(
+                t.attempts > attempts_before.get(t.id, 0) for t in plan.tasks
+            )
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
@@ -345,12 +349,36 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
-            # A skipped run (no test runner) reports passed=True but gives the
-            # loop no verification signal, so it must trip the no-progress
-            # guard as well - otherwise the loop never stops.
+            # A cycle that executes no work and whose tasks are all terminal
+            # (completed/failed/blocked/skipped) cannot make progress: a fully
+            # completed plan with passing tests means the goal is complete;
+            # anything else (a skipped run, leftover failures) is genuine no
+            # progress that the guard must stop instead of looping forever.
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            stop_after_cycle = False
+            terminal = {"completed", "failed", "blocked", "skipped"}
+            if (
+                not executed_this_cycle
+                and all(t.status in terminal for t in plan.tasks)
+            ):
+                if (
+                    sig == self._prev_sig
+                    and all(t.status == "completed" for t in plan.tasks)
+                    and test_result.passed
+                    and not skipped
+                ):
+                    self._stopped_reason = "goal complete"
+                    stop_after_cycle = True
+                else:
+                    self._no_progress += 1
+                    if self._no_progress >= 2:
+                        self._stopped_reason = (
+                            "no test runner detected" if skipped else "no progress"
+                        )
+                        guard_tripped = True
+                    self._prev_sig = sig
+            elif no_signal and sig == self._prev_sig:
                 self._no_progress += 1
                 if self._no_progress >= 2:
                     self._stopped_reason = (
@@ -367,7 +395,8 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             stopped_reason=self._stopped_reason)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:
@@ -388,7 +417,7 @@ class Orchestrator:
                 self._persisted_last_passed = test_result.passed
                 self._persisted_last_skipped = skipped
                 self._persisted_last_summary = test_result.summary
-            if guard_tripped:
+            if guard_tripped or stop_after_cycle:
                 break
 
         if not self._stopped_reason:
@@ -674,6 +703,53 @@ class Orchestrator:
                 workers[task.id] = worker
             return worker
 
+        def fail_task(task: TaskModel, exc: BaseException) -> None:
+            """Record a task failure (raised exception or bad result) and emit events.
+
+            Handles the worker-raised, result-attribute-access, and
+            asyncio.gather-fallback paths uniformly: consumes one attempt,
+            applies the retry budget, sets error/finished_at/status, and emits
+            ERROR + TASK_FINISHED (retrying or terminal). ``asyncio.CancelledError``
+            is never passed here: callers re-raise it so cancellation is not a
+            task failure.
+            """
+            task.attempts += 1
+            task.retry_attempts += 1
+            task.error = f"{type(exc).__name__}: {exc}"
+            task.finished_at = datetime.now(timezone.utc).isoformat()
+            task.status = (
+                "pending" if task.retry_attempts <= max_retries else "failed"
+            )
+            self.event_bus.emit(
+                Event(
+                    type=EventType.ERROR,
+                    message=f"task {task.id} raised: {task.error}",
+                    data={"task": task.id, "error": task.error,
+                          "attempts": task.attempts},
+                )
+            )
+            self.event_bus.emit(
+                Event(
+                    type=EventType.TASK_FINISHED,
+                    data={
+                        "task": task.id,
+                        "success": False,
+                        "summary": str(task.error or ""),
+                    },
+                )
+            )
+            task_id = self._escape(task.id)
+            detail = self._escape(self._one_line(task.error))
+            if task.status == "pending":
+                self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+                self.event_bus.emit(
+                    Event(type=EventType.LOG,
+                         message=f"task {task.id} failed, retrying "
+                                 f"(attempt {task.retry_attempts} of {max_retries + 1})")
+                )
+            else:
+                self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
@@ -691,40 +767,7 @@ class Orchestrator:
                     # A raised exception is handled exactly like a worker that
                     # returned success=False: it consumes one attempt and follows
                     # the same retry / terminal-failure path.
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    fail_task(task, exc)
                     return
                 try:
                     success = bool(getattr(result, "success", False))
@@ -767,40 +810,7 @@ class Orchestrator:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    fail_task(task, exc)
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.
@@ -819,23 +829,7 @@ class Orchestrator:
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
-                    task.status = "failed"
-                    task.error = f"{type(res).__name__}: {res}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={"task": task.id, "success": False,
-                                  "summary": task.error},
-                        )
-                    )
+                    fail_task(task, res)
 
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""

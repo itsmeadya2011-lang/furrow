@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 from pathlib import Path
 from typing import Any
 
@@ -1129,12 +1127,20 @@ class WorkerAgent:
         prefix = "" if prefix in ("", ".") else prefix.rstrip("/") + "/"
         for e in entries[:MAX_LIST_ENTRIES]:
             entry = Path(e)
+            # Entries may be relative to the requested directory or absolute
+            # (some clients return absolute paths). Resolve every entry against
+            # the workspace so a symlink (or ``..``) cannot escape it; entries
+            # that resolve outside are omitted and counted in the note below.
+            candidate = entry if entry.is_absolute() else resolved / entry
+            safe = resolve_in_workspace(self.workspace, str(candidate))
+            if safe is None:
+                continue
             if entry.is_absolute():
                 # Absolute entry: resolve against the workspace as before.
                 try:
                     rels.append(str(entry.relative_to(base)))
                 except ValueError:
-                    rels.append(str(e))
+                    rels.append(str(safe.relative_to(base)))
             else:
                 # Relative entry: it is relative to the requested directory,
                 # so prefix with that directory's workspace-relative path.
@@ -1227,6 +1233,11 @@ class WorkerAgent:
     async def _run_command(self, command: str) -> str:
         if not command.strip():
             return "error: empty command"
+        # Imported lazily: importing furrow.core runs its __init__, which
+        # imports the orchestrator and therefore these agents (a module-level
+        # import would be circular).
+        from furrow.core.processes import kill_process_tree
+
         # The hardened check subsumes the legacy pattern list: it normalizes
         # the command, checks every segment against DENIED_COMMANDS and
         # DENIED_PROGRAMS, and denies force pushes and redirections outside
@@ -1274,7 +1285,7 @@ class WorkerAgent:
             if not done:
                 # Timed out: kill the whole process tree, then drain whatever output
                 # was buffered before the kill instead of discarding it.
-                await self._kill_process_tree(proc, new_session)
+                await kill_process_tree(proc, new_session)
                 try:
                     stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
                 except asyncio.TimeoutError:
@@ -1289,7 +1300,7 @@ class WorkerAgent:
             # behind, mutating the workspace after the user asked it to stop.
             if not communicate_task.done():
                 communicate_task.cancel()
-            await self._kill_process_tree(proc, new_session)
+            await kill_process_tree(proc, new_session)
             raise
         combined = self._format_command_output(stdout, stderr)
         if not done:
@@ -1313,27 +1324,3 @@ class WorkerAgent:
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         return combined
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
-        """Kill a timed-out command together with every process it spawned."""
-        if new_session:
-            try:
-                pgid = os.getpgid(proc.pid)
-            except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()

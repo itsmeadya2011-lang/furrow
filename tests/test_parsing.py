@@ -15,6 +15,31 @@ def test_fenced_json_block_parses():
     assert len(plan.tasks) == 1
 
 
+def test_strip_code_fences_single_block_with_info_string():
+    text = 'Before:\n```json\n{"a": 1}\n```\nAfter'
+    # A single fenced block yields its inner content (info string dropped),
+    # dropping the surrounding prose.
+    assert parsing.strip_code_fences(text) == '{"a": 1}\n'
+
+
+def test_strip_code_fences_single_block_without_info_string():
+    text = "```\nplain content\n```"
+    assert parsing.strip_code_fences(text) == "plain content\n"
+
+
+def test_strip_code_fences_text_without_fences_is_unchanged():
+    text = "just plain text\nwith two lines"
+    assert parsing.strip_code_fences(text) == text
+
+
+def test_strip_code_fences_multiple_blocks_removes_every_fence_line():
+    # Current behavior: when there is not exactly one fenced block, every
+    # fence line (opening or closing) is stripped and the remaining text is
+    # returned in order.
+    text = "intro\n```python\nfirst\n```\nmiddle\n```json\nsecond\n```\noutro"
+    assert parsing.strip_code_fences(text) == "intro\nfirst\nmiddle\nsecond\noutro"
+
+
 def test_json_surrounded_by_prose_parses():
     text = (
         "Here is the plan:\n"
