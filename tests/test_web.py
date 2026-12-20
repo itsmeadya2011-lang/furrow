@@ -780,7 +780,9 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    monkeypatch.setattr(
+        server, "_run_settings", lambda max_cycles=None, **kwargs: run_settings
+    )
 
     bus = server.EventBus()
     server._build_orchestrator("g", False, None, bus)
@@ -894,3 +896,152 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_api_start_applies_settings_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A POST /api/start payload with settings overrides reaches the orchestrator."""
+    response = client.post(
+        "/api/start",
+        json={
+            "goal": "build it",
+            "model": "claude-3-5-haiku",
+            "max_cycles": 2,
+            "max_parallel_tasks": 3,
+            "max_worker_iterations": 5,
+            "max_retries": 2,
+            "max_task_retries": 1,
+            "request_timeout": 60.0,
+            "command_timeout": 120.0,
+            "test_timeout": 300.0,
+            "max_tokens": 2048,
+        },
+    )
+
+    assert response.status_code == 200
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "claude-3-5-haiku"
+    assert run_settings.planner_model == "claude-3-5-haiku"
+    assert run_settings.worker_model == "claude-3-5-haiku"
+    assert run_settings.tester_model == "claude-3-5-haiku"
+    assert run_settings.max_cycles == 2
+    assert run_settings.max_parallel_tasks == 3
+    assert run_settings.max_worker_iterations == 5
+    assert run_settings.max_retries == 2
+    assert run_settings.max_task_retries == 1
+    assert run_settings.request_timeout == 60.0
+    assert run_settings.command_timeout == 120.0
+    assert run_settings.test_timeout == 300.0
+    assert run_settings.max_tokens == 2048
+
+
+def test_api_start_rejects_out_of_range_settings(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Out-of-range settings overrides are rejected with 422 and no run starts."""
+    response = client.post(
+        "/api/start", json={"goal": "x", "max_parallel_tasks": 0}
+    )
+    assert response.status_code == 422
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_applies_settings_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A websocket payload with settings overrides reaches the orchestrator."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {
+                "goal": "g",
+                "model": "claude-3-5-haiku",
+                "max_cycles": 2,
+                "max_parallel_tasks": 3,
+                "max_worker_iterations": 5,
+                "max_retries": 2,
+                "max_task_retries": 1,
+                "request_timeout": 60.0,
+                "command_timeout": 120.0,
+                "test_timeout": 300.0,
+                "max_tokens": 2048,
+            }
+        )
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "claude-3-5-haiku"
+    assert run_settings.max_cycles == 2
+    assert run_settings.max_parallel_tasks == 3
+    assert run_settings.max_worker_iterations == 5
+    assert run_settings.max_retries == 2
+    assert run_settings.max_task_retries == 1
+    assert run_settings.request_timeout == 60.0
+    assert run_settings.command_timeout == 120.0
+    assert run_settings.test_timeout == 300.0
+    assert run_settings.max_tokens == 2048
+
+
+def test_run_settings_applies_model_override() -> None:
+    """A model override propagates to planner/worker/tester models too."""
+    run_settings = server._run_settings(None, model="my-model")
+
+    assert run_settings.model == "my-model"
+    assert run_settings.planner_model == "my-model"
+    assert run_settings.worker_model == "my-model"
+    assert run_settings.tester_model == "my-model"
+
+
+def test_run_settings_rejects_out_of_range_overrides() -> None:
+    """Each out-of-range override is rejected by pydantic validation."""
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_parallel_tasks=0)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_worker_iterations=0)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_retries=-1)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_task_retries=-1)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, request_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, command_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, test_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(None, max_tokens=0)
+
+
+def test_build_orchestrator_passes_settings_overrides(
+    fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_build_orchestrator forwards settings overrides to _run_settings."""
+    bus = server.EventBus()
+    server._build_orchestrator(
+        "g", False, None, bus,
+        model="custom-model",
+        max_parallel_tasks=7,
+        max_task_retries=2,
+    )
+    assert fake_orchestrator.instances, "orchestrator must be instantiated"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "custom-model"
+    assert run_settings.planner_model == "custom-model"
+    assert run_settings.worker_model == "custom-model"
+    assert run_settings.tester_model == "custom-model"
+    assert run_settings.max_parallel_tasks == 7
+    assert run_settings.max_task_retries == 2
+
+
+def test_run_settings_without_override_is_shared_settings() -> None:
+    """No override returns the module-global settings object unchanged."""
+    assert server._run_settings(None) is server.settings
+    assert server._run_settings() is server.settings
