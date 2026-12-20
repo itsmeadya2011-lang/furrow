@@ -406,7 +406,10 @@ class Orchestrator:
                 # retry budgets and dependency outcomes are not lost across cycles.
                 if old_status == "completed":
                     if unchanged:
-                        pt.status = "completed"
+                        # Already completed in a previous cycle: skip re-execution
+                        # and report as skipped so the UI distinguishes it from
+                        # work completed in this run.
+                        pt.status = "skipped"
                         self._skip_ids.add(pt.id)
                     else:
                         # The work was re-scoped: reset to pending and give the
@@ -463,6 +466,9 @@ class Orchestrator:
             else:
                 self.tasks.append(pt)
         self._active_ids = {t.id for t in plan.tasks}
+        # Replace the task list with the merged plan so that tasks dropped from
+        # the plan in earlier cycles do not linger in self.tasks forever.
+        self.tasks = list(plan.tasks)
 
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
         ids = {t.id for t in tasks}
