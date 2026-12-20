@@ -17,8 +17,16 @@ class FakeLLMClient:
         self.responses = list(responses)
         self.calls = []
 
-    async def chat(self, messages, tools=None, system="", model=None):
-        self.calls.append({"messages": messages, "tools": tools, "system": system, "model": model})
+    async def chat(self, messages, tools=None, system="", model=None, provider=None):
+        self.calls.append(
+            {
+                "messages": messages,
+                "tools": tools,
+                "system": system,
+                "model": model,
+                "provider": provider,
+            }
+        )
         item = self.responses.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -72,8 +80,16 @@ class LoopingLLMClient(FakeLLMClient):
         super().__init__([response])
         self.response = response
 
-    async def chat(self, messages, tools=None, system="", model=None):
-        self.calls.append({"messages": messages, "tools": tools, "system": system, "model": model})
+    async def chat(self, messages, tools=None, system="", model=None, provider=None):
+        self.calls.append(
+            {
+                "messages": messages,
+                "tools": tools,
+                "system": system,
+                "model": model,
+                "provider": provider,
+            }
+        )
         return self.response
 
 
