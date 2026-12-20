@@ -774,6 +774,26 @@ def test_run_settings_rejects_an_out_of_range_max_cycles() -> None:
         server._run_settings(-1)
 
 
+def test_run_settings_falls_back_to_default_max_cycles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When a request omits max_cycles, _run_settings uses _DEFAULT_MAX_CYCLES."""
+    server._DEFAULT_MAX_CYCLES = 5
+    try:
+        run_settings = server._run_settings(None)
+        assert run_settings.max_cycles == 5
+    finally:
+        server._DEFAULT_MAX_CYCLES = None
+
+
+def test_run_settings_request_override_wins_over_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit request max_cycles overrides _DEFAULT_MAX_CYCLES."""
+    server._DEFAULT_MAX_CYCLES = 5
+    try:
+        run_settings = server._run_settings(2)
+        assert run_settings.max_cycles == 2
+    finally:
+        server._DEFAULT_MAX_CYCLES = None
+
+
 def test_build_orchestrator_uses_run_settings_for_the_state_store(
     fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -894,3 +914,52 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_references_files_changed(client: TestClient) -> None:
+    """The inline script renders each task's files_changed in its panel meta."""
+    body = client.get("/").text
+    script = body.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "task.files_changed" in script, "script does not read task.files_changed"
+    assert "'files: '" in script, "script does not label the files list"
+
+
+def test_api_status_includes_files_changed_per_task(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """GET /api/status returns per-task files_changed when present."""
+    client.post("/api/start", json={"goal": "build it"})
+    orch = fake_orchestrator.instances[0]
+    orch._status["tasks"] = [
+        {
+            "id": "1",
+            "status": "completed",
+            "description": "write hello",
+            "attempts": 1,
+            "files_changed": ["hello.py"],
+        }
+    ]
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] is not None
+    tasks = body["status"]["tasks"]
+    assert len(tasks) == 1
+    assert tasks[0]["files_changed"] == ["hello.py"]
+
+
+def test_api_status_files_changed_defaults_to_empty_list(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Tasks without files_changed are tolerated by the status endpoint."""
+    client.post("/api/start", json={"goal": "build it"})
+    orch = fake_orchestrator.instances[0]
+    orch._status["tasks"] = [
+        {"id": "1", "status": "completed", "description": "write hello", "attempts": 1}
+    ]
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    body = response.json()
+    tasks = body["status"]["tasks"]
+    assert len(tasks) == 1
+    assert tasks[0].get("files_changed") is None or tasks[0]["files_changed"] == []

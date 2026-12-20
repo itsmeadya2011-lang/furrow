@@ -484,12 +484,18 @@ def resume(
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
-def web(host: str, port: int) -> None:
+@click.option(
+    "--max-cycles",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Default max cycles for runs started via the web UI (0 = unlimited).",
+)
+def web(host: str, port: int, max_cycles: int | None) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run
 
     try:
-        run(host=host, port=port)
+        run(host=host, port=port, max_cycles=max_cycles)
     except KeyboardInterrupt:
         raise
     except SystemExit as exc:

@@ -269,6 +269,55 @@ def test_web_reports_friendly_error_on_system_exit(
     assert "Furrow failed:" in result.output
 
 
+def test_web_passes_max_cycles_to_server(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow web --max-cycles`` passes max_cycles to server.run()."""
+    captured: dict[str, Any] = {}
+
+    def capture_run(host: str = "127.0.0.1", port: int = 8000, max_cycles: int | None = None) -> None:
+        captured["host"] = host
+        captured["port"] = port
+        captured["max_cycles"] = max_cycles
+
+    monkeypatch.setattr("furrow.web.server.run", capture_run)
+
+    result = runner.invoke(main, ["web", "--max-cycles", "3"])
+
+    assert result.exit_code == 0
+    assert captured["max_cycles"] == 3
+
+
+def test_web_defaults_max_cycles_to_none(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --max-cycles, server.run() receives max_cycles=None."""
+    captured: dict[str, Any] = {}
+
+    def capture_run(host: str = "127.0.0.1", port: int = 8000, max_cycles: int | None = None) -> None:
+        captured["host"] = host
+        captured["port"] = port
+        captured["max_cycles"] = max_cycles
+
+    monkeypatch.setattr("furrow.web.server.run", capture_run)
+
+    result = runner.invoke(main, ["web"])
+
+    assert result.exit_code == 0
+    assert captured["max_cycles"] is None
+
+
+def test_web_rejects_negative_max_cycles(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow web --max-cycles -1`` is rejected by click's IntRange(min=0)."""
+    monkeypatch.setattr("furrow.web.server.run", lambda *a, **k: None)
+
+    result = runner.invoke(main, ["web", "--max-cycles", "-1"])
+
+    assert result.exit_code != 0
+
+
 def test_start_exits_1_on_failed_run(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

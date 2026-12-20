@@ -34,6 +34,10 @@ app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05
 
+# Default max_cycles for runs started through the web UI/API when the request
+# payload does not specify one. Set by ``run()`` from the ``furrow web`` CLI.
+_DEFAULT_MAX_CYCLES: int | None = None
+
 DEFAULT_CURRENT: dict[str, Any] = {
     "running": False,
     "orchestrator": None,
@@ -257,6 +261,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesChanged = task.files_changed || [];
+      if (filesChanged.length > 0) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + filesChanged.join(', ');
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -486,7 +496,12 @@ def _run_settings(max_cycles: int | None) -> Settings:
     pydantic validation and would happily build a ``Settings`` object with an
     out-of-range value (a negative ``max_cycles`` for instance).  The module
     level ``settings`` object is never modified: a new one is built instead.
+
+    When ``max_cycles`` is not supplied by the request, falls back to the
+    default set by ``furrow web --max-cycles`` (if any).
     """
+    if max_cycles is None:
+        max_cycles = _DEFAULT_MAX_CYCLES
     if max_cycles is None:
         return settings
     return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
@@ -779,6 +794,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         bus.unsubscribe(queue)
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the Furrow web server."""
+def run(host: str = "127.0.0.1", port: int = 8000, max_cycles: int | None = None) -> None:
+    """Start the Furrow web server.
+
+    ``max_cycles`` is used as the default cycle limit for runs started through
+    the web UI or API when the request payload does not specify one.
+    """
+    global _DEFAULT_MAX_CYCLES
+    _DEFAULT_MAX_CYCLES = max_cycles
     uvicorn.run(app, host=host, port=port)
