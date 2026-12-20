@@ -181,6 +181,51 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
+def _history_payload(state: RunState) -> dict[str, Any]:
+    """Build the machine-readable payload for ``furrow history --json``."""
+    return {
+        "original_goal": state.original_goal,
+        "cycles": state.cycles,
+        "stopped_reason": state.stopped_reason,
+        "tests_run": state.tests_run,
+        "history": [entry.model_dump(mode="json") for entry in state.history],
+    }
+
+
+def _print_history(state: RunState) -> None:
+    """Print the per-cycle history of a saved run."""
+    click.echo(f"History for: {state.original_goal or state.goal}")
+    click.echo(f"  Cycles: {state.cycles}  Tests run: {state.tests_run}")
+    if state.stopped_reason:
+        click.echo(f"  Stopped: {state.stopped_reason}")
+    if not state.history:
+        click.echo("  (no completed cycles)")
+        return
+    for entry in state.history:
+        click.echo("")
+        click.echo(f"Cycle {entry.cycle} - {entry.timestamp}")
+        click.echo(f"  Goal: {entry.goal}")
+        if entry.plan_rationale:
+            click.echo(f"  Plan: {entry.plan_rationale}")
+        if entry.test_summary:
+            if entry.tests_passed is True:
+                verdict = "PASSED"
+            elif entry.tests_passed is False:
+                verdict = "FAILED"
+            else:
+                verdict = "UNKNOWN"
+            click.echo(f"  Tests: {verdict} - {entry.test_summary}")
+        if entry.task_summaries:
+            click.echo("  Tasks:")
+            for summary in entry.task_summaries:
+                click.echo(f"    {summary}")
+        if entry.usage.calls:
+            click.echo(
+                f"  Usage: {entry.usage.calls} calls, "
+                f"{entry.usage.total_tokens} tokens"
+            )
+
+
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -379,6 +424,32 @@ def status(workspace: Path | None, as_json: bool) -> None:
         click.echo("No furrow run state found.")
         return
     _print_state(state)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run history as a JSON object instead of a human-readable summary.",
+)
+def history(workspace: Path | None, as_json: bool) -> None:
+    """Show the per-cycle history of the last saved run."""
+    run_settings = _run_settings(workspace=workspace)
+    state = StateStore(run_settings.state_path()).load()
+    if state is None:
+        click.echo("No furrow run state found.")
+        return
+    if as_json:
+        click.echo(json.dumps(_history_payload(state), indent=2, sort_keys=True))
+        return
+    _print_history(state)
 
 
 @main.command()

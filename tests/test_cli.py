@@ -18,7 +18,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import _execute, _run_settings, main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -181,6 +181,91 @@ def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
 
     assert result.exit_code == 0
     assert json.loads(result.output) == {"state": None}
+
+
+def _write_state_with_history(workspace: Path) -> RunState:
+    """Persist a run state with two completed cycles inside *workspace*."""
+    state = RunState(
+        goal="ship it\n\nfix the failures",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="ship it",
+                plan_rationale="split the work",
+                task_summaries=["t1: do the thing (completed)"],
+                tests_passed=True,
+                test_summary="1 passed",
+                usage=Usage(input_tokens=10, output_tokens=20, calls=2),
+            ),
+            HistoryEntry(
+                cycle=2,
+                goal="ship it\n\nfix the failures",
+                plan_rationale="retry the failing test",
+                task_summaries=["t1: do the thing (completed)"],
+                tests_passed=False,
+                test_summary="1 failed",
+            ),
+        ],
+    )
+    StateStore(workspace / ".furrow" / "state.json").save(state)
+    return state
+
+
+def test_history_prints_every_cycle(runner: CliRunner, tmp_path: Path) -> None:
+    """``history`` shows each persisted cycle with its plan, tests, tasks and usage."""
+    _write_state_with_history(tmp_path)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "History for: ship it" in result.output
+    assert "Cycle 1" in result.output
+    assert "Cycle 2" in result.output
+    assert "split the work" in result.output
+    assert "retry the failing test" in result.output
+    assert "Tests: PASSED - 1 passed" in result.output
+    assert "Tests: FAILED - 1 failed" in result.output
+    assert "t1: do the thing (completed)" in result.output
+    assert "2 calls" in result.output
+
+
+def test_history_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) -> None:
+    """``history --json`` prints only a JSON object with the per-cycle entries."""
+    _write_state_with_history(tmp_path)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["original_goal"] == "ship it"
+    assert payload["cycles"] == 2
+    assert payload["stopped_reason"] == ""
+    assert [entry["cycle"] for entry in payload["history"]] == [1, 2]
+    assert payload["history"][0]["plan_rationale"] == "split the work"
+    assert payload["history"][0]["usage"]["input_tokens"] == 10
+    assert payload["history"][1]["tests_passed"] is False
+
+
+def test_history_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No furrow run state found" in result.output
+
+
+def test_history_without_completed_cycles(runner: CliRunner, tmp_path: Path) -> None:
+    """A state with cycles but no completed cycles still prints a clear header."""
+    RunState(goal="g", original_goal="g").model_dump()
+    StateStore(tmp_path / ".furrow" / "state.json").save(RunState(goal="g", original_goal="g"))
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "History for: g" in result.output
+    assert "(no completed cycles)" in result.output
 
 
 def test_reset_without_state(runner: CliRunner, tmp_path: Path) -> None:

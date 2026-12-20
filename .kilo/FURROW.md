@@ -98,7 +98,7 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 ## Usage
 
 - **Kilo**: Run `/furrow <goal>` to start the Kilo orchestrator loop.
-- **CLI**: `furrow start "<goal>"`, `furrow status`, `furrow reset`, `furrow resume`, `furrow web` (default http://127.0.0.1:8000); use `--json` with `furrow start`/`furrow resume` to print the run `RunResult` as JSON with unchanged exit codes.
+- **CLI**: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow resume`, `furrow web` (default http://127.0.0.1:8000); use `--json` with `furrow start`/`furrow resume` to print the run `RunResult` as JSON with unchanged exit codes, and with `furrow history` to print the persisted per-cycle history as JSON.
 - **Web API/WebSocket**: `GET /api/state`, `GET /api/status`, `POST /api/start`, `WS /ws` streams events and ends with `{"type": "done", ...}`.
 
 ## Future Work
