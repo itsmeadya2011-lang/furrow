@@ -1224,6 +1224,13 @@ class WorkerAgent:
         self.files_changed.add(rel)
         return f"deleted {path}"
 
+    async def _snapshot_files(self) -> set[str]:
+        try:
+            entries = await asyncio.to_thread(self.client.list_files, self.workspace)
+        except (OSError, ValueError, RuntimeError):
+            return set()
+        return set(entries)
+
     async def _run_command(self, command: str) -> str:
         if not command.strip():
             return "error: empty command"
@@ -1237,6 +1244,7 @@ class WorkerAgent:
             shlex.split(command)
         except ValueError:
             return "error: could not parse command"
+        before = await self._snapshot_files()
         timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
         # On POSIX the command runs in its own session/process group so that a
         # timeout can kill the whole tree (children and grandchildren included)
@@ -1280,6 +1288,10 @@ class WorkerAgent:
                 stdout, stderr = b"", b""
         else:
             stdout, stderr = await communicate_task
+        after = await self._snapshot_files()
+        new_files = after - before
+        if new_files:
+            self.files_changed.update(new_files)
         combined = self._format_command_output(stdout, stderr)
         if not done:
             # The process was killed by the timeout; its returncode (e.g.

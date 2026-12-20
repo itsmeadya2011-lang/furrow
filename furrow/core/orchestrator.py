@@ -427,6 +427,8 @@ class Orchestrator:
                         pt.status = "pending"
                 elif old.status == "blocked":
                     pt.status = "blocked"
+                elif old_status == "skipped":
+                    pt.status = "skipped"
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -778,6 +780,9 @@ class Orchestrator:
                         )
                     )
                     unavailable.add(t.id)
+                    continue
+                elif t.status == "skipped":
+                    # Already skipped - don't re-execute, don't block dependents
                     continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
