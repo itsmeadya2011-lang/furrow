@@ -56,10 +56,13 @@ Options:
 - `--command-timeout S` — worker `run_command` timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
+- `--json` — print the run result as a single JSON object on stdout instead of the human-readable summary; accepted by `furrow start` and `furrow resume`
 
 If `goal` is omitted, Furrow will prompt for it.
 
 The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) or when a hard error occurs (planner/execution/tester failure or a rejected plan) — even when no tests ran — and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed). When the run reported an error, the summary also prints an `Error:` line.
+
+Add `--json` to print the run's `RunResult` as a single JSON object on stdout instead of the human-readable summary. Human/progress output is suppressed so stdout is pure JSON, and exit codes are unchanged: `1` when the run ends `FAILED` (tests ran and did not pass) or with a hard error, `0` for `PASSED`, `SKIPPED` and `NOT RUN`. The object has the `RunResult` fields `passed`, `cycles`, `tasks_completed`, `tasks_failed`, `tasks_blocked`, `tests_run`, `summary`, `stopped_reason`, `skipped`, `error`, `usage`, and `files_changed`. For example: `furrow start "Add JWT auth" --json | jq '.stopped_reason'`.
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.
@@ -90,7 +93,7 @@ furrow resume
 furrow resume --workspace /path/to/project --max-cycles 5
 ```
 
-The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`.
+The exit codes are the same as for `furrow start`: `1` when the resumed run ends `FAILED`, `0` for `PASSED`, `SKIPPED` and `NOT RUN`. Add `--json` to print the run's `RunResult` as a single JSON object on stdout instead of the human-readable summary (human/progress output suppressed, exit codes unchanged); the fields are the `RunResult` fields listed for `furrow start`. For example: `furrow resume --json | jq '.stopped_reason'`.
 
 ### `furrow web`
 Serve the web UI and stream orchestrator events.
@@ -130,6 +133,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
+| `FURROW_TEST_COMMAND` | (none) | Explicit test command run instead of auto-detection; blank/empty values mean auto-detect |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |
 | `FURROW_MODEL_PRICING` | (built-in table) | JSON object mapping model ids to `{"input_per_million": ..., "output_per_million": ...}` prices |

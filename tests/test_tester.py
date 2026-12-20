@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+import time
+
+import pytest
 
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
@@ -86,7 +90,43 @@ def test_detect_cargo(tmp_path):
     (tmp_path / "Cargo.toml").write_text("[package]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
-    assert cmd is not None and "cargo" in cmd
+    assert cmd == ["cargo", "test", "-q"]
+
+
+def test_detect_go_mod(tmp_path):
+    """A workspace with go.mod and no Node/Cargo/tests markers runs `go test`."""
+    (tmp_path / "go.mod").write_text("module example.com/m\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["go", "test", "./..."]
+
+
+def test_detect_tests_dir_with_pyproject_uses_pytest(tmp_path):
+    """tests/ plus pyproject.toml returns pytest (Python markers win)."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_packagejson_with_test_script_and_pnpm_lock(tmp_path):
+    """package.json test script with pnpm-lock.yaml returns pnpm, not npm."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: 5\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["pnpm", "test", "--silent"]
+
+
+def test_detect_packagejson_with_test_script_and_yarn_lock(tmp_path):
+    """package.json test script with yarn.lock returns yarn."""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')
+    (tmp_path / "yarn.lock").write_text("# yarn lockfile\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["yarn", "test", "--silent"]
 
 
 def test_detect_empty(tmp_path):
@@ -286,6 +326,51 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert res.passed is False
     assert "timed out" in res.summary.lower()
     assert killed["pg"] is True or killed["kill"] is True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="child-PID polling requires POSIX signals")
+def test_run_real_subprocess_timeout_kills_child(tmp_path):
+    """A real subprocess that outlives test_timeout is killed and reported as timed out.
+
+    A wrapper script writes its PID (then execs sleep) so the test can poll
+    os.kill(pid, 0) and confirm the child is gone after the agent kills it. No
+    network is used: a stub LLM client is provided but never consulted.
+    """
+    pid_file = tmp_path / "child.pid"
+    wrapper = tmp_path / "wrapper.sh"
+    wrapper.write_text(
+        "#!/bin/sh\nprintf '%s' \"$$\" > " + str(pid_file) + "\nexec sleep 5\n",
+        encoding="utf-8",
+    )
+    os.chmod(wrapper, 0o755)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    settings = Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        request_timeout=30,
+        test_command=str(wrapper),
+        test_timeout=0.5,
+    )
+    agent = TesterAgent(client=client, settings=settings, workspace=tmp_path)
+    res = run(agent.run("goal", []))
+
+    assert isinstance(res, TestResult)
+    assert res.passed is False
+    assert "timed out" in res.summary.lower()
+
+    # The child must be gone, not left running as an orphan.
+    pid = int(pid_file.read_text().strip())
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            return  # exists but not signalable by us; treat as gone
+        time.sleep(0.05)
+    raise AssertionError(f"child process {pid} still alive after test timeout")
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):

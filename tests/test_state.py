@@ -238,8 +238,11 @@ def test_load_returns_none_for_valid_json_of_the_wrong_shape(tmp_path: Path) -> 
 
 def test_load_deeply_nested_json_returns_none(tmp_path: Path) -> None:
     path = tmp_path / "s.json"
-    # Create a deeply nested JSON array that triggers RecursionError
-    deep_json = "[" * 5000 + "]" * 5000
+    # Create a deeply nested JSON array that exceeds the recursion limit so
+    # model_validate_json raises (caught by load) instead of returning the wrong
+    # shape.  N=5000 parses fine on Python 3.13 and only passed by accident via
+    # the top-level-array shape check; N=10000 reliably triggers the path.
+    deep_json = "[" * 10000 + "]" * 10000
     path.write_text(deep_json, encoding="utf-8")
     store = StateStore(path)
 

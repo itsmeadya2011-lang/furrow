@@ -193,7 +193,7 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
+def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = False) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
     orchestrator = Orchestrator(
@@ -201,6 +201,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
         settings=run_settings,
         state_store=store,
         resume=resume,
+        quiet=as_json,
     )
     try:
         result = asyncio.run(_run_and_release(orchestrator))
@@ -213,7 +214,11 @@ def _execute(goal: str, run_settings: Settings, resume: bool) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
-    _print_summary(result)
+    if as_json:
+        # Machine-readable output: pure JSON on stdout, no human-readable summary.
+        click.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _print_summary(result)
     if getattr(result, "error", None):
         sys.exit(1)
     skipped = bool(getattr(result, "skipped", False))
@@ -293,6 +298,12 @@ def main() -> None:
     default=None,
     help=MAX_TOKENS_HELP,
 )
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run result as JSON instead of a human-readable summary.",
+)
 def start(
     goal: str | None,
     model: str | None,
@@ -307,6 +318,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     if goal is None:
@@ -331,7 +343,7 @@ def start(
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
         sys.exit(1)
-    _execute(goal=goal, run_settings=run_settings, resume=resume)
+    _execute(goal=goal, run_settings=run_settings, resume=resume, as_json=as_json)
 
 
 @main.command()
@@ -443,6 +455,12 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=MAX_TOKENS_HELP,
 )
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run result as JSON instead of a human-readable summary.",
+)
 def resume(
     workspace: Path | None,
     max_cycles: int | None,
@@ -454,6 +472,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    as_json: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
     try:
@@ -478,7 +497,7 @@ def resume(
         click.secho("No furrow run state found to resume.", fg="red")
         sys.exit(1)
     goal = state.original_goal or state.goal
-    _execute(goal=goal, run_settings=run_settings, resume=True)
+    _execute(goal=goal, run_settings=run_settings, resume=True, as_json=as_json)
 
 
 @main.command()

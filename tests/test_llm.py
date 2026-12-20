@@ -135,6 +135,99 @@ def test_to_anthropic_messages_user_tool_result():
     ]
 
 
+def test_to_anthropic_messages_skips_malformed_tool_use_blocks():
+    """Malformed tool_use blocks (missing/non-string/empty id or name) are
+    omitted instead of raising; valid blocks in the same message are kept."""
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "I will edit the file."},
+                {
+                    "type": "tool_use",
+                    # missing id
+                    "name": "write_file",
+                    "input": {"path": "a.txt", "content": "hi"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "t2",
+                    # missing name
+                    "input": {"path": "b.txt"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "",
+                    "name": "write_file",
+                },
+                {
+                    "type": "tool_use",
+                    "id": 123,
+                    "name": "write_file",
+                },
+                {
+                    "type": "tool_use",
+                    "id": "t3",
+                    "name": "",
+                },
+                {
+                    "type": "tool_use",
+                    "id": "t4",
+                    "name": None,
+                },
+                {
+                    "type": "tool_use",
+                    "id": "t5",
+                    "name": "write_file",
+                    "input": {"path": "c.txt"},
+                },
+            ],
+        }
+    ]
+    assert to_anthropic_messages(messages) == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "I will edit the file."},
+                {
+                    "type": "tool_use",
+                    "id": "t5",
+                    "name": "write_file",
+                    "input": {"path": "c.txt"},
+                },
+            ],
+        }
+    ]
+
+
+def test_to_anthropic_messages_skips_malformed_tool_result_blocks():
+    """Malformed tool_result blocks (missing/non-string/empty tool_use_id) are
+    omitted instead of raising; valid blocks in the same message are kept."""
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "content": "ok"},  # missing tool_use_id
+                {"type": "tool_result", "tool_use_id": "", "content": "ok"},  # empty id
+                {"type": "tool_result", "tool_use_id": 7, "content": "ok"},  # non-string id
+                {"type": "text", "text": "here is the result"},
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                {"type": "tool_use", "id": "t2", "name": "write_file", "input": {"path": "a.txt"}},
+            ],
+        }
+    ]
+    assert to_anthropic_messages(messages) == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "here is the result"},
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                {"type": "tool_use", "id": "t2", "name": "write_file", "input": {"path": "a.txt"}},
+            ],
+        }
+    ]
+
+
 def test_to_openai_messages_plain_user_text():
     messages = [{"role": "user", "content": "hello world"}]
     assert to_openai_messages(messages) == [{"role": "user", "content": "hello world"}]

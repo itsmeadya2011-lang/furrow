@@ -236,6 +236,25 @@ async def test_no_progress_guard(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_no_progress_guard_stops_at_cycle_three(tmp_path, monkeypatch):
+    """Same plan every cycle, tester always fails, max_cycles=3.
+
+    Cycle 1 sets the signature (counter stays 0); cycle 2 bumps it to 1;
+    cycle 3 bumps it to 2 and trips the guard, so the run stops at exactly
+    3 cycles with ``stopped_reason == "no progress"``.
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.stopped_reason == "no progress"
+    assert result.cycles == 3
+
+
+@pytest.mark.asyncio
 async def test_skipped_run_trips_no_progress_guard(tmp_path, monkeypatch):
     """A skipped run is a no-signal cycle and must stop instead of looping.
 
@@ -350,6 +369,44 @@ async def test_status_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_status_includes_tests_run_and_error_keys(tmp_path, monkeypatch):
+    """A normal successful run exposes the new status keys."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert "tests_run" in status
+    assert "error" in status
+    assert status["tests_run"] == 1
+    assert status["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_reports_error_and_tests_run_when_planner_raises(
+    tmp_path, monkeypatch
+):
+    """A hard error (planner raises) is surfaced in status() along with tests_run."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(raise_valueerror=True)
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert "tests_run" in status
+    assert "error" in status
+    assert status["tests_run"] == 0
+    assert status["error"] is not None
+    assert status["error"].startswith("planner failed")
+    assert status["stopped_reason"] == status["error"]
+
+
+@pytest.mark.asyncio
 async def test_console_reports_progress(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
@@ -387,6 +444,37 @@ async def test_console_reports_failed_task(tmp_path, monkeypatch):
     printed = "\n".join(console.messages)
     assert "Task t1 failed: boom" in printed
     assert "Tests failed: s" in printed
+
+
+@pytest.mark.asyncio
+async def test_quiet_suppresses_console_output(tmp_path, monkeypatch):
+    """``quiet=True`` makes _say return early; the default still prints."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+
+    # quiet=True: nothing is printed to the console.
+    settings = make_settings(tmp_path / "quiet", max_cycles=1)
+    store = StateStore(tmp_path / "quiet" / "state.json")
+    quiet_orch = Orchestrator(goal="g", settings=settings, state_store=store, quiet=True)
+    quiet_orch.planner = FakePlanner()
+    quiet_orch.tester = FakeTester(passed=True)
+    quiet_console = RecordingConsole()
+    monkeypatch.setattr(quiet_orch, "_console", lambda: quiet_console)
+    result = await quiet_orch.run()
+    assert result.cycles == 1
+    assert quiet_console.messages == []
+
+    # default (quiet=False): console output still happens.
+    settings2 = make_settings(tmp_path / "default", max_cycles=1)
+    store2 = StateStore(tmp_path / "default" / "state.json")
+    orch = Orchestrator(goal="g", settings=settings2, state_store=store2)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    console = RecordingConsole()
+    monkeypatch.setattr(orch, "_console", lambda: console)
+    await orch.run()
+    printed = "\n".join(console.messages)
+    assert "Goal: g" in printed
+    assert "Stopped: max_cycles reached" in printed
 
 
 def drain(queue):

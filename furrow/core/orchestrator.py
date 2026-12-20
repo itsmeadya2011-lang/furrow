@@ -22,7 +22,8 @@ _MAX_TEXT = 120
 class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
-                 event_bus: EventBus | None = None, resume: bool = False) -> None:
+                 event_bus: EventBus | None = None, resume: bool = False, *,
+                 quiet: bool = False) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -44,6 +45,7 @@ class Orchestrator:
         self._stopped_reason = ""
         self._run_error = ""
         self._resume = resume
+        self._quiet = quiet
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
         self._console_obj: Any = _UNSET
@@ -127,6 +129,8 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "tests_run": self._tests_run,
+            "error": self._run_error or None,
         }
 
     def _console(self) -> Any:
@@ -142,6 +146,8 @@ class Orchestrator:
 
     def _say(self, message: str) -> None:
         """Print a progress message; a broken console must never break the run."""
+        if self._quiet:
+            return
         console = self._console()
         if console is None:
             return

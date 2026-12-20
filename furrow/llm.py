@@ -172,21 +172,30 @@ def to_openai_tools(tools: list[dict]) -> list[dict]:
     return converted
 
 
-def _anthropic_block(block: dict) -> dict:
+def _anthropic_block(block: dict) -> dict | None:
     btype = block.get("type")
     if btype == "text":
         return {"type": "text", "text": block.get("text", "")}
     if btype == "tool_use":
+        tid = block.get("id")
+        name = block.get("name")
+        if not (isinstance(tid, str) and tid):
+            return None
+        if not (isinstance(name, str) and name):
+            return None
         return {
             "type": "tool_use",
-            "id": block["id"],
-            "name": block["name"],
+            "id": tid,
+            "name": name,
             "input": block.get("input", {}),
         }
     if btype == "tool_result":
+        tool_use_id = block.get("tool_use_id")
+        if not (isinstance(tool_use_id, str) and tool_use_id):
+            return None
         return {
             "type": "tool_result",
-            "tool_use_id": block["tool_use_id"],
+            "tool_use_id": tool_use_id,
             "content": block.get("content", ""),
         }
     return dict(block)
@@ -199,8 +208,9 @@ def to_anthropic_messages(messages: list[dict]) -> list[dict]:
         role = message["role"]
         content = message.get("content")
         if isinstance(content, list):
+            blocks = [_anthropic_block(block) for block in content]
             converted.append(
-                {"role": role, "content": [_anthropic_block(block) for block in content]}
+                {"role": role, "content": [block for block in blocks if block is not None]}
             )
         else:
             converted.append({"role": role, "content": content})

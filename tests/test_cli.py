@@ -36,6 +36,7 @@ class FakeOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        quiet: bool = False,
     ) -> None:
         FakeOrchestrator.init_kwargs = {
             "goal": goal,
@@ -44,8 +45,10 @@ class FakeOrchestrator:
             "state_store": state_store,
             "event_bus": event_bus,
             "resume": resume,
+            "quiet": quiet,
         }
         self.goal = goal
+        self.quiet = quiet
 
     async def run(self) -> RunResult:
         if FakeOrchestrator.error is not None:
@@ -219,6 +222,82 @@ def test_resume_runs_orchestrator(
     assert fake_orchestrator.init_kwargs["goal"] == "ship it"
     assert "PASSED" in result.output
     assert "goal complete" in result.output
+
+
+def test_start_json_emits_json_for_passing_run(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start --json`` prints pure JSON (no summary) and exits 0 for a passing run."""
+    fake_orchestrator.result = _make_result(
+        passed=True,
+        cycles=2,
+        tasks_completed=2,
+        tests_run=3,
+        stopped_reason="goal complete",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 0
+    assert "Run summary" not in result.output
+    payload = json.loads(result.output)
+    assert payload["passed"] is True
+    assert payload["cycles"] == 2
+    assert payload["tasks_completed"] == 2
+    assert payload["stopped_reason"] == "goal complete"
+
+
+def test_start_json_emits_json_for_failing_run(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start --json`` prints valid JSON with passed=false and exits 1 for a failing run."""
+    fake_orchestrator.result = _make_result(
+        passed=False, cycles=1, tasks_completed=0, tests_run=5
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["passed"] is False
+
+
+def test_start_json_emits_json_containing_error(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start --json`` prints valid JSON containing the error and exits 1."""
+    fake_orchestrator.result = RunResult(
+        passed=False,
+        cycles=1,
+        tasks_completed=0,
+        summary="stopped: planner failed: boom",
+        stopped_reason="planner failed: boom",
+        error="planner failed: boom",
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["error"] == "planner failed: boom"
+
+
+def test_resume_json_emits_valid_json(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``resume --json`` prints valid JSON for a persisted run and propagates quiet."""
+    _write_state(tmp_path)
+    fake_orchestrator.result = _make_result(
+        passed=True, cycles=2, tasks_completed=2, tests_run=3
+    )
+
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["quiet"] is True
+    payload = json.loads(result.output)
+    assert payload["passed"] is True
 
 
 def test_start_max_cycles_negative_rejected(
@@ -955,9 +1034,11 @@ class ClientReleasingOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        quiet: bool = False,
     ) -> None:
         ClientReleasingOrchestrator.instances.append(self)
         self.goal = goal
+        self.quiet = quiet
         self.client = RecordingClient()
 
     async def run(self) -> RunResult:
