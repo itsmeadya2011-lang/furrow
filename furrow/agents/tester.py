@@ -24,6 +24,10 @@ logger = get_logger(__name__)
 # available (the setting is read defensively, see ``resolve_test_timeout``).
 DEFAULT_TEST_TIMEOUT = 600.0
 
+# Bounded wait for the killed test process to be reaped. Without it a process
+# that does not release the subprocess wait promptly would hang the agent.
+KILL_PROCESS_TIMEOUT = 5.0
+
 # Keywords that mark a line as reporting a failure.
 _FAILURE_KEYWORDS = (
     "fail",
@@ -196,8 +200,10 @@ class TesterAgent:
         else:  # pragma: no cover - non-POSIX fallback
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
+        # Always bound the wait: a process that does not reap promptly must not
+        # hang the agent. The timeout is suppressed so the caller can continue.
+        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError, OSError):
+            await asyncio.wait_for(proc.wait(), timeout=KILL_PROCESS_TIMEOUT)
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -422,16 +428,34 @@ class TesterAgent:
                 stdout = b""
                 stderr = b""
             else:
+                communicate_task = asyncio.create_task(proc.communicate())
                 try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    await self._kill_process_tree(proc)
-                    timed_out = True
-                    returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
-                else:
-                    returncode = proc.returncode if proc.returncode is not None else 0
+                    done, _pending = await asyncio.wait(
+                        {communicate_task}, timeout=timeout
+                    )
+                    if communicate_task in done:
+                        stdout, stderr = await communicate_task
+                        returncode = proc.returncode if proc.returncode is not None else 0
+                    else:
+                        # Timed out: kill the process tree, then collect whatever
+                        # output was flushed before or during the kill.
+                        await self._kill_process_tree(proc)
+                        timed_out = True
+                        returncode = 1
+                        try:
+                            stdout, stderr = await asyncio.wait_for(
+                                communicate_task, timeout=1.0
+                            )
+                        except asyncio.TimeoutError:
+                            # The task still has not completed: report empty
+                            # output and keep the existing timed-out summary.
+                            stdout = b""
+                            stderr = f"Test command timed out after {timeout:g}s.".encode()
+                except asyncio.CancelledError:
+                    # The enclosing task was cancelled: stop waiting for output
+                    # and propagate the cancellation to the caller.
+                    communicate_task.cancel()
+                    raise
 
             full_output = (
                 stdout.decode("utf-8", errors="replace")

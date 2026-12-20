@@ -57,6 +57,23 @@ MAX_LIST_ENTRIES = 500
 # Maximum number of characters returned by the ``read_file`` tool.
 MAX_READ_CHARS = 20000
 
+# Bounded waits used when a timed-out command must be killed and reaped. If a
+# process does not release its wait handle promptly the worker must not hang;
+# it then falls back to a direct kill.
+COMMUNICATE_TIMEOUT_AFTER_KILL = 5.0
+KILL_PROCESS_TIMEOUT = 5.0
+
+
+def _kill_wait_timeout() -> float:
+    """Effective bound for waits after killing a process.
+
+    Both defaults are the same. Returning the smaller value means overriding
+    either constant shortens every post-kill wait, which keeps tests fast and
+    deterministic.
+    """
+    return min(COMMUNICATE_TIMEOUT_AFTER_KILL, KILL_PROCESS_TIMEOUT)
+
+
 # Maximum number of matches returned by the ``search`` tool.
 MAX_SEARCH_RESULTS = 200
 
@@ -1275,8 +1292,15 @@ class WorkerAgent:
             # was buffered before the kill instead of discarding it.
             await self._kill_process_tree(proc, new_session)
             try:
-                stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
+                stdout, stderr = await asyncio.wait_for(
+                    communicate_task, timeout=_kill_wait_timeout()
+                )
             except (asyncio.CancelledError, asyncio.TimeoutError):
+                # The command never drained: cancel the communicate task so it
+                # cannot leak as a pending task, then report empty output with
+                # the timeout summary.
+                if not communicate_task.done():
+                    communicate_task.cancel()
                 stdout, stderr = b"", b""
         else:
             stdout, stderr = await communicate_task
@@ -1317,12 +1341,17 @@ class WorkerAgent:
                 except (OSError, AttributeError):
                     pass
                 else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
+                    # Bounded wait: a process that does not reap promptly must
+                    # not hang the worker, so fall through to the direct kill.
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=_kill_wait_timeout())
+                        return
+                    except (asyncio.TimeoutError, ProcessLookupError, OSError):
+                        pass
+        # Fallback: no process group available (or killing it failed, or the
+        # process did not reap within the bounded wait).
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()
+        with contextlib.suppress(ProcessLookupError, OSError, asyncio.TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=_kill_wait_timeout())

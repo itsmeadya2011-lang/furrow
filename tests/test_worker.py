@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -1690,6 +1691,105 @@ async def test_kill_process_tree_fallback_reaps_child():
     await WorkerAgent._kill_process_tree(fake, False)
     assert fake.killed is True
     assert fake.waited is True
+
+
+@pytest.mark.asyncio
+async def test_kill_process_tree_falls_through_when_wait_hangs(monkeypatch):
+    """Regression: a killpg success that cannot reap promptly must fall through.
+
+    The old code returned after the bounded wait even when it timed out,
+    skipping the direct kill and leaving a possible zombie.
+    """
+    from furrow.agents import worker as worker_module
+
+    monkeypatch.setattr(worker_module, "KILL_PROCESS_TIMEOUT", 0.2)
+    monkeypatch.setattr(worker_module.os, "getpgid", lambda pid: 4242)
+    monkeypatch.setattr(worker_module.os, "killpg", lambda pgid, sig: None)
+
+    class HangThenReapProc:
+        pid = 4242
+
+        def __init__(self):
+            self.killed = False
+            self.wait_calls = 0
+            self._done = asyncio.Event()
+
+        def kill(self):
+            self.killed = True
+            self._done.set()
+
+        async def wait(self):
+            self.wait_calls += 1
+            await self._done.wait()
+            return 0 if self.killed else -9
+
+    proc = HangThenReapProc()
+    start = time.monotonic()
+    await WorkerAgent._kill_process_tree(proc, True)
+    elapsed = time.monotonic() - start
+
+    assert proc.killed is True, "fallback direct kill must run after the wait times out"
+    assert proc.wait_calls == 2
+    assert elapsed < 1.5, f"took {elapsed:.1f}s, expected bounded fall-through"
+
+
+@pytest.mark.asyncio
+async def test_run_command_timeout_cancels_pending_communicate(tmp_path, monkeypatch):
+    """A command that never drains still returns the timeout result.
+
+    Regression: the post-kill wait did not explicitly cancel the communicate
+    task, so a stuck communicate could leak as a pending task.
+    """
+    from furrow.agents import worker as worker_module
+
+    monkeypatch.setattr(worker_module, "COMMUNICATE_TIMEOUT_AFTER_KILL", 0.2)
+    monkeypatch.setattr(worker_module, "KILL_PROCESS_TIMEOUT", 0.2)
+    monkeypatch.setattr(worker_module.os, "getpgid", lambda pid: 4242)
+    monkeypatch.setattr(worker_module.os, "killpg", lambda pgid, sig: None)
+
+    class NeverDrainingProc:
+        pid = 4242
+
+        def __init__(self):
+            self.communicate_task = None
+            self.communicate_cancelled = False
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return -9
+
+        async def communicate(self):
+            self.communicate_task = asyncio.current_task()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                self.communicate_cancelled = True
+                raise
+            return b"", b""
+
+    proc = NeverDrainingProc()
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    settings = make_settings(tmp_path).model_copy(update={"command_timeout": 0.2})
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+
+    out = await agent._run_command("sleep 5")
+
+    assert out == "command timed out"
+    assert proc.communicate_task is not None
+    assert proc.communicate_cancelled is True
+    assert proc.communicate_task.cancelled()
+    pending = {t for t in asyncio.all_tasks() if not t.done()}
+    assert proc.communicate_task not in pending
 
 
 @pytest.mark.asyncio

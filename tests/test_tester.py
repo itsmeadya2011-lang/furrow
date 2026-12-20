@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import sys
 import time
 
@@ -328,6 +329,42 @@ def test_run_timeout_kills_process_group(tmp_path, monkeypatch):
     assert killed["pg"] is True or killed["kill"] is True
 
 
+@pytest.mark.asyncio
+async def test_kill_process_tree_returns_when_wait_hangs(monkeypatch):
+    """A process that does not reap within the bounded wait must not hang."""
+    from furrow.agents import tester as tester_module
+
+    monkeypatch.setattr(tester_module, "KILL_PROCESS_TIMEOUT", 0.2)
+    monkeypatch.setattr(tester_module.os, "getpgid", lambda pid: 4242)
+    killpg_calls = []
+
+    def fake_killpg(pgid, sig):
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(tester_module.os, "killpg", fake_killpg)
+
+    class HangProc:
+        pid = 4242
+
+        def __init__(self):
+            self._done = asyncio.Event()
+
+        def kill(self):
+            self._done.set()
+
+        async def wait(self):
+            await self._done.wait()
+            return 0
+
+    proc = HangProc()
+    start = time.monotonic()
+    await TesterAgent._kill_process_tree(proc)
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.5, f"took {elapsed:.1f}s, expected bounded wait"
+    assert killpg_calls == [(4242, signal.SIGKILL)], "killpg kill path must be attempted"
+
+
 @pytest.mark.skipif(os.name != "posix", reason="child-PID polling requires POSIX signals")
 def test_run_real_subprocess_timeout_kills_child(tmp_path):
     """A real subprocess that outlives test_timeout is killed and reported as timed out.
@@ -371,6 +408,44 @@ def test_run_real_subprocess_timeout_kills_child(tmp_path):
             return  # exists but not signalable by us; treat as gone
         time.sleep(0.05)
     raise AssertionError(f"child process {pid} still alive after test timeout")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="real subprocess timeout requires POSIX")
+def test_timeout_preserves_partial_output(tmp_path):
+    """Output produced before a timeout survives in the prompt and analysis.
+
+    A real subprocess prints a distinctive line, then sleeps past test_timeout.
+    The killed run must not discard that partial output: the recorded LLM
+    prompt (and thus the failure analysis) must contain it, and the run must
+    be reported as timed out without hanging.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    script = tmp_path / "slow_test.sh"
+    script.write_text("#!/bin/sh\nprintf 'partial line\\n'\nsleep 5\n", encoding="utf-8")
+    os.chmod(script, 0o755)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    settings = Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        request_timeout=30,
+        test_command=str(script),
+        test_timeout=0.5,
+    )
+    agent = TesterAgent(client=client, settings=settings, workspace=tmp_path)
+
+    start = time.time()
+    res = run(agent.run("goal", []))
+    elapsed = time.time() - start
+
+    assert isinstance(res, TestResult)
+    assert res.passed is False
+    assert res.skipped is False
+    assert "timed out" in res.summary.lower()
+    assert client.prompts
+    assert "partial line" in client.prompts[0]
+    assert elapsed < 5.0, f"test did not finish quickly: {elapsed:.1f}s"
 
 
 def test_failed_command_is_never_reported_as_passed(tmp_path, monkeypatch):
@@ -486,15 +561,15 @@ def test_test_command_timeout_comes_from_test_timeout(tmp_path, monkeypatch):
 
     recorded = {}
 
-    async def fake_wait_for(awaitable, timeout=None):
+    async def fake_wait(fs, timeout=None):
         recorded["timeout"] = timeout
-        return await awaitable
+        return (set(fs), set())
 
     async def fake_create_subprocess_exec(*args, **kwargs):
         return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-    monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
+    monkeypatch.setattr(asyncio, "wait", fake_wait)
 
     settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)
     settings = settings.model_copy(update={"test_timeout": 600.0})
