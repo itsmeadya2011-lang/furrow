@@ -41,6 +41,7 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    state_file: str | None = None,
     *,
     max_parallel_tasks: int | None = None,
     max_worker_iterations: int | None = None,
@@ -68,6 +69,8 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if state_file is not None:
+        updates["state_file"] = state_file
     if max_parallel_tasks is not None:
         updates["max_parallel_tasks"] = max_parallel_tasks
     if max_worker_iterations is not None:
@@ -299,6 +302,11 @@ def main() -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--state-file",
+    default=None,
+    help="Path to the run state file (relative to workspace; default: .furrow/state.json).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -318,6 +326,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    state_file: str | None,
     as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -331,6 +340,7 @@ def start(
             model=model,
             max_cycles=max_cycles,
             workspace=workspace,
+            state_file=state_file,
             max_parallel_tasks=max_parallel_tasks,
             max_worker_iterations=max_worker_iterations,
             max_retries=max_retries,
@@ -456,6 +466,11 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--state-file",
+    default=None,
+    help="Path to the run state file (relative to workspace; default: .furrow/state.json).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -472,6 +487,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    state_file: str | None,
     as_json: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
@@ -479,6 +495,7 @@ def resume(
         run_settings = _run_settings(
             max_cycles=max_cycles,
             workspace=workspace,
+            state_file=state_file,
             max_parallel_tasks=max_parallel_tasks,
             max_worker_iterations=max_worker_iterations,
             max_retries=max_retries,
