@@ -256,6 +256,20 @@ def test_history_without_state(runner: CliRunner, tmp_path: Path) -> None:
     assert "No furrow run state found" in result.output
 
 
+def test_history_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    """``history --json`` prints the empty history object (not human text) with no state."""
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output) == {
+        "original_goal": "",
+        "cycles": 0,
+        "stopped_reason": "",
+        "tests_run": 0,
+        "history": [],
+    }
+
+
 def test_history_without_completed_cycles(runner: CliRunner, tmp_path: Path) -> None:
     """A state with cycles but no completed cycles still prints a clear header."""
     RunState(goal="g", original_goal="g").model_dump()

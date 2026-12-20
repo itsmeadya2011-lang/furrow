@@ -181,8 +181,20 @@ def _print_state(state: RunState) -> None:
         click.echo("Tasks:  (none)")
 
 
-def _history_payload(state: RunState) -> dict[str, Any]:
-    """Build the machine-readable payload for ``furrow history --json``."""
+def _history_payload(state: RunState | None) -> dict[str, Any]:
+    """Build the machine-readable payload for ``furrow history --json``.
+
+    A ``None`` state (no saved run) yields the empty history object so
+    machine-readable consumers get valid JSON instead of human text.
+    """
+    if state is None:
+        return {
+            "original_goal": "",
+            "cycles": 0,
+            "stopped_reason": "",
+            "tests_run": 0,
+            "history": [],
+        }
     return {
         "original_goal": state.original_goal,
         "cycles": state.cycles,
@@ -444,6 +456,10 @@ def history(workspace: Path | None, as_json: bool) -> None:
     run_settings = _run_settings(workspace=workspace)
     state = StateStore(run_settings.state_path()).load()
     if state is None:
+        if as_json:
+            # Machine-readable output: the empty history object instead of human text.
+            click.echo(json.dumps(_history_payload(None), indent=2, sort_keys=True))
+            return
         click.echo("No furrow run state found.")
         return
     if as_json:

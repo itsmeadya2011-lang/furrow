@@ -86,7 +86,7 @@ furrow history --workspace /path/to/project
 furrow history --json
 ```
 
-With `--json`, prints a single JSON object with `original_goal`, `cycles`, `stopped_reason`, `tests_run` and a `history` array containing one object per completed cycle (including its `usage`). With no saved state it prints `No furrow run state found.` and exits 0.
+With `--json`, prints a single JSON object with `original_goal`, `cycles`, `stopped_reason`, `tests_run` and a `history` array containing one object per completed cycle (including its `usage`). With no saved state, human mode prints `No furrow run state found.` while `--json` prints the empty history object (`{"original_goal": "", "cycles": 0, "stopped_reason": "", "tests_run": 0, "history": []}`); both exit 0.
 
 ### `furrow reset`
 Delete the persisted run state (`.furrow/state.json`) so the next `furrow start` begins fresh instead of resuming the previous run. It is idempotent: running it when there is no saved state succeeds without error.
