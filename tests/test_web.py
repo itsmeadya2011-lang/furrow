@@ -780,7 +780,7 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    monkeypatch.setattr(server, "_run_settings", lambda max_cycles, test_command=None: run_settings)
 
     bus = server.EventBus()
     server._build_orchestrator("g", False, None, bus)
@@ -790,6 +790,49 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     state_store = kwargs["state_store"]
     assert state_store.path == run_settings.state_path()
     assert state_store.path != server.settings.state_path()
+
+
+def test_build_orchestrator_passes_test_command_to_settings(
+    fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_build_orchestrator`` forwards ``test_command`` into the run settings."""
+    base = server.settings.model_copy(update={"test_command": None})
+    captured: dict[str, Any] = {}
+
+    def fake_run_settings(max_cycles: int | None, test_command: str | None = None):
+        captured["max_cycles"] = max_cycles
+        captured["test_command"] = test_command
+        return base.model_copy(update={"test_command": test_command})
+
+    monkeypatch.setattr(server, "_run_settings", fake_run_settings)
+
+    bus = server.EventBus()
+    server._build_orchestrator("g", False, 3, bus, "pytest -q tests/")
+
+    assert fake_orchestrator.instances, "orchestrator must be instantiated"
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.test_command == "pytest -q tests/"
+    assert captured["test_command"] == "pytest -q tests/"
+    assert captured["max_cycles"] == 3
+
+
+def test_build_orchestrator_without_test_command_keeps_the_default(
+    fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omitting ``test_command`` leaves the settings' test command untouched."""
+    base = server.settings.model_copy(update={"test_command": None})
+
+    def fake_run_settings(max_cycles: int | None, test_command: str | None = None):
+        return base
+
+    monkeypatch.setattr(server, "_run_settings", fake_run_settings)
+
+    bus = server.EventBus()
+    server._build_orchestrator("g", False, None, bus)
+
+    assert fake_orchestrator.instances, "orchestrator must be instantiated"
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.test_command is None
 
 
 def test_api_start_rejects_a_non_string_goal(

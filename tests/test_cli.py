@@ -493,6 +493,7 @@ def test_start_without_model_keeps_agent_defaults(
         ("--max-retries", "transient LLM errors"),
         ("--max-task-retries", "before it is marked failed"),
         ("--model", "also the planner, worker and tester models"),
+        ("--test-command", "test command"),
     ],
 )
 def test_help_text_describes_retry_and_model_semantics(
@@ -567,6 +568,66 @@ def test_resume_tuning_flags_reach_settings(
     assert getattr(run_settings, field) == expected
     # The global settings must not be mutated by a single run.
     assert getattr(global_settings, field) == before
+
+
+def test_start_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` reaches the run settings for ``start``."""
+    from furrow.config import settings as global_settings
+
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--workspace", str(tmp_path), "--test-command", "pytest -q tests/"],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -q tests/"
+    assert global_settings.test_command == before
+
+
+def test_resume_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` reaches the run settings for ``resume``."""
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        [
+            "resume",
+            "--workspace",
+            str(tmp_path),
+            "--test-command",
+            "pytest -q tests/",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -q tests/"
+    assert global_settings.test_command == before
+
+
+def test_start_blank_test_command_is_none(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """A blank ``--test-command`` is normalised to None (auto-detect)."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--workspace", str(tmp_path), "--test-command", ""],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command is None
 
 
 _START_OUT_OF_RANGE_FLAGS = [

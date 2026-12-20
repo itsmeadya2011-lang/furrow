@@ -50,6 +50,7 @@ def _run_settings(
     command_timeout: float | None = None,
     test_timeout: float | None = None,
     max_tokens: int | None = None,
+    test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -84,6 +85,8 @@ def _run_settings(
         updates["test_timeout"] = test_timeout
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
+    if test_command is not None:
+        updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -299,6 +302,11 @@ def main() -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Explicit test command (blank/empty means auto-detect).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -318,6 +326,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    test_command: str | None,
     as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -339,6 +348,7 @@ def start(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            test_command=test_command,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
@@ -456,6 +466,11 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Explicit test command (blank/empty means auto-detect).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -472,6 +487,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    test_command: str | None,
     as_json: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
@@ -487,6 +503,7 @@ def resume(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            test_command=test_command,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
