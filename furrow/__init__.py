@@ -2,5 +2,6 @@
 
 from furrow.config import Settings
 from furrow.llm import LLMClient
+from furrow.plugins import emit_hook, register_hook, unregister_hook
 
-__all__ = ["LLMClient", "Settings"]
+__all__ = ["LLMClient", "Settings", "emit_hook", "register_hook", "unregister_hook"]
