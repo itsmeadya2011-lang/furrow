@@ -437,6 +437,7 @@ _START_TUNING_FLAGS = [
     ("--command-timeout", "60.0", "command_timeout", 60.0),
     ("--test-timeout", "120.0", "test_timeout", 120.0),
     ("--max-tokens", "8192", "max_tokens", 8192),
+    ("--test-command", "pytest -x -v", "test_command", "pytest -x -v"),
 ]
 
 
@@ -488,6 +489,64 @@ def test_resume_tuning_flags_reach_settings(
     assert getattr(run_settings, field) == expected
     # The global settings must not be mutated by a single run.
     assert getattr(global_settings, field) == before
+
+
+def test_start_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    from furrow.config import settings as global_settings
+
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--workspace", str(tmp_path), "--test-command", "pytest -x -v"],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -x -v"
+    assert global_settings.test_command == before
+
+
+def test_resume_test_command_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main,
+        [
+            "resume",
+            "--workspace",
+            str(tmp_path),
+            "--test-command",
+            "pytest -x -v",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -x -v"
+    assert global_settings.test_command == before
+
+
+def test_blank_test_command_becomes_none(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """A blank --test-command is normalized to None by the settings validator."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--workspace", str(tmp_path), "--test-command", "   "],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command is None
 
 
 _START_OUT_OF_RANGE_FLAGS = [
