@@ -334,6 +334,8 @@ class TesterAgent:
                 f"The test command timed out after {timeout:g}s and was killed; "
                 "the test run did not finish."
             )
+            if combined.strip():
+                status += "\nOutput before kill:\n" + combined
         elif returncode != 0:
             status = f"The test command exited with status {returncode}; the test run failed."
         else:
@@ -422,14 +424,24 @@ class TesterAgent:
                 stdout = b""
                 stderr = b""
             else:
+                communicate_task = asyncio.create_task(proc.communicate())
                 try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                    stdout, stderr = await asyncio.wait_for(
+                        asyncio.shield(communicate_task), timeout=timeout
+                    )
                 except asyncio.TimeoutError:
+                    # Timed out: kill the whole process tree, then drain
+                    # whatever output was buffered before the kill instead of
+                    # discarding it, so partial test output is still reported.
                     await self._kill_process_tree(proc)
                     timed_out = True
                     returncode = 1
-                    stdout = b""
-                    stderr = f"Test command timed out after {timeout:g}s.".encode()
+                    try:
+                        stdout, stderr = await asyncio.wait_for(
+                            communicate_task, timeout=5.0
+                        )
+                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                        stdout, stderr = b"", b""
                 else:
                     returncode = proc.returncode if proc.returncode is not None else 0
 

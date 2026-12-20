@@ -552,6 +552,41 @@ def test_run_settings_rejects_out_of_range_value_directly() -> None:
     assert global_settings.max_parallel_tasks == before
 
 
+def test_run_settings_passes_test_command_through() -> None:
+    """``--test-command`` reaches the run settings via ``test_command``."""
+    from furrow.cli.main import _run_settings
+
+    settings = _run_settings(test_command="pytest -x -q")
+    assert settings.test_command == "pytest -x -q"
+
+    # The blank-string normalizer turns "" into None.
+    settings = _run_settings(test_command="")
+    assert settings.test_command is None
+
+
+def test_start_passes_test_command_to_orchestrator(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--test-command`` on `start` is forwarded to run settings."""
+    runner.invoke(main, ["start", "build a thing", "--test-command", "pytest -q"])
+
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.test_command == "pytest -q"
+
+
+def test_resume_passes_test_command_to_orchestrator(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--test-command`` on `resume` is forwarded to run settings."""
+    _write_state(tmp_path)
+    runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--test-command", "pytest -q"]
+    )
+
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.test_command == "pytest -q"
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

@@ -426,6 +426,55 @@ def test_test_command_timeout_comes_from_test_timeout(tmp_path, monkeypatch):
     assert res.passed is True
 
 
+def test_test_timeout_preserves_partial_output_on_timeout(tmp_path, monkeypatch):
+    """A timed-out test still returns output produced before the kill."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    released = asyncio.Event()
+
+    async def fake_communicate():
+        await released.wait()
+        return b"partial output line\n", b""
+
+    async def fake_kill_process_tree(_self, proc):
+        # Simulate the process being killed: release the communicate() call
+        # so it returns the partial output that was buffered before the kill.
+        released.set()
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            return await fake_communicate()
+
+        async def wait(self):
+            return -9
+
+        def kill(self):
+            pass
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(TesterAgent, "_kill_process_tree", fake_kill_process_tree)
+
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)
+    settings = settings.model_copy(update={"test_timeout": 0.2})
+    agent = TesterAgent(
+        client=FakeLLMClient(response='{"passed": true, "summary": "all green"}'),
+        settings=settings,
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert "partial output line" in res.summary
+    assert "timed out" in res.summary.lower()
+
+
 def test_test_timeout_defaults_to_a_dedicated_value(tmp_path):
     """Without an explicit `test_timeout` the tester still gets its own timeout."""
     settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=1.0)

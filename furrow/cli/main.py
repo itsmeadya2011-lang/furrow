@@ -49,6 +49,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -82,6 +83,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     merged = {**settings.model_dump(), **updates}
@@ -288,6 +291,11 @@ def main() -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Override the auto-detected test command (e.g. 'pytest -q', 'npm test').",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -306,6 +314,7 @@ def start(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -326,6 +335,7 @@ def start(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
         )
     except ValidationError as exc:
@@ -438,6 +448,11 @@ def reset(workspace: Path | None) -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Override the auto-detected test command (e.g. 'pytest -q', 'npm test').",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -453,6 +468,7 @@ def resume(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
 ) -> None:
     """Resume the persisted Furrow run."""
@@ -467,6 +483,7 @@ def resume(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
         )
     except ValidationError as exc:
