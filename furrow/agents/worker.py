@@ -301,77 +301,74 @@ def _short_cluster_has(token: str, letters: str) -> bool:
     return any(ch in letters for ch in token[1:])
 
 
-def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+def _operands(args: list[str]) -> list[str]:
+    """Return the non-option operands of an ``rm``/``chmod`` argument list.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    Tokens after the ``--`` terminator are operands. Before it, option tokens
+    (anything starting with ``-``, including ``--long`` options and short
+    clusters such as ``-rf``) are skipped. Every remaining token is an
+    operand. For ``chmod`` the mode is the first non-option operand and is
+    kept as an operand: a valid mode is a literal that resolves inside the
+    workspace, and including it keeps the check fail-closed on malformed
+    invocations.
     """
-    recursive = False
-    force = False
-    targets: list[str] = []
+    operands: list[str] = []
     options_done = False
     for token in args:
         if options_done:
-            targets.append(token)
+            operands.append(token)
             continue
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
-        targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
+        operands.append(token)
+    return operands
+
+
+def _operands_outside_workspace(operands: list[str], workspace: Path) -> bool:
+    """Report whether any operand escapes the workspace or cannot be resolved.
+
+    An operand that still contains a shell expansion (``$`` or a backtick) is
+    denied fail-closed, because the shell expands it before the command runs.
+    Any other operand that does not resolve inside the workspace is denied as
+    well.
+    """
+    for operand in operands:
+        if "$" in operand or "`" in operand:
+            return True
+        if not _target_inside_workspace(operand, workspace):
+            return True
     return False
+
+
+def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
+    """Report whether an ``rm`` invocation targets anything outside the workspace.
+
+    Every operand must resolve inside the workspace, whether or not the
+    command is recursive or forced. ``rm /etc/passwd`` and ``rm -r /`` are
+    denied just like ``rm -rf /``. An invocation with no operands
+    (``rm -rf --``) is allowed.
+    """
+    operands = _operands(args)
+    if not operands:
+        return False
+    return _operands_outside_workspace(operands, workspace)
 
 
 def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
-    """Report whether a recursive ``chmod`` targets outside the workspace."""
-    recursive = False
-    targets: list[str] = []
-    options_done = False
-    for token in args:
-        if options_done:
-            targets.append(token)
-            continue
-        if token == "--":
-            options_done = True
-            continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token.startswith("--"):
-            continue
-        if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            continue
-        targets.append(token)
-    if recursive:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
+    """Report whether a ``chmod`` invocation targets anything outside the workspace.
+
+    Every operand (including the mode) must resolve inside the workspace,
+    whether or not the command is recursive. ``chmod 777 /etc/passwd`` is
+    denied just like ``chmod -R 777 /``. An invocation with no operands is
+    allowed.
+    """
+    operands = _operands(args)
+    if not operands:
+        return False
+    return _operands_outside_workspace(operands, workspace)
 
 
 def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:

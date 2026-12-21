@@ -656,6 +656,7 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "rm -rf /*",
         "echo hi; rm -rf /",
         "rm -fr /",
+        "rm /etc/passwd",
         ":(){:|:&};:",
         "mkfs.ext4 /dev/sda",
         "dd if=/dev/zero of=/dev/sda",
@@ -665,6 +666,7 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "echo hacked > /etc/passwd",
         "chmod -R 777 /",
         "chmod -r 777 /",
+        "chmod 777 /etc/passwd",
         # command substitutions hide the dangerous part of the command
         "echo $(rm -rf /)",
         "echo `rm -rf /`",
@@ -969,6 +971,36 @@ def test_is_command_denied_rm_token_aware(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_rm_workspace_scope(tmp_path):
+    """Every ``rm`` operand must stay inside the workspace, regardless of flags.
+
+    Non-recursive and non-forced deletes outside the workspace are denied, and
+    an invocation with no operands stays allowed.
+    """
+    denied_commands = [
+        "rm /etc/passwd",
+        "rm -r /",
+        "rm -r /etc",
+        "rm -f ../outside.txt",
+        'rm -rf "$HOME"',
+        "sudo rm /etc/passwd",
+        "timeout 5 rm /etc/passwd",
+    ]
+    allowed_commands = [
+        "rm build",
+        "rm -f build",
+        "rm -r build",
+        "rm -rf build",
+        "rm -rf --",
+        f"rm -rf {tmp_path}/build",
+        "rm -rf build/sub",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_chmod_token_aware(tmp_path):
     """Recursive ``chmod`` outside the workspace is caught token-aware."""
     denied_commands = [
@@ -978,6 +1010,29 @@ def test_is_command_denied_chmod_token_aware(tmp_path):
     ]
     allowed_commands = [
         "chmod -R 777 ./sub",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_chmod_workspace_scope(tmp_path):
+    """Every ``chmod`` operand (including the mode) must stay inside the workspace.
+
+    A non-recursive chmod outside the workspace is denied, as is a recursive
+    one. In-workspace targets stay allowed.
+    """
+    denied_commands = [
+        "chmod 777 /etc/passwd",
+        "chmod 777 -R /etc",
+        "chmod 777 ../outside",
+        "sudo chmod 777 /etc/passwd",
+    ]
+    allowed_commands = [
+        "chmod 644 allowed.txt",
+        "chmod -R 777 ./sub",
+        "chmod 777 build",
     ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
