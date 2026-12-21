@@ -257,6 +257,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const files = task.files_changed;
+      if (files && files.length) {
+        const changed = document.createElement('span');
+        changed.textContent = '  |  files: ' + files.join(', ');
+        meta.appendChild(changed);
+      }
+      const started = task.started_at;
+      const finished = task.finished_at;
+      if (started || finished) {
+        const times = document.createElement('span');
+        times.textContent = '  |  ' +
+          (started ? 'started: ' + truncate(started, 16) : '') +
+          (finished ? '  finished: ' + truncate(finished, 16) : '');
+        meta.appendChild(times);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);

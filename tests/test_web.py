@@ -894,3 +894,91 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_renders_files_changed(client: TestClient) -> None:
+    """The inline script displays task files_changed in the panel meta row."""
+    script = _inline_script(client)
+    assert "files:" in script, "script does not render files_changed"
+    assert "task.files_changed" in script, "script does not read task.files_changed"
+
+
+def test_index_script_renders_task_timestamps(client: TestClient) -> None:
+    """The inline script displays started_at/finished_at timestamps in the panel meta row."""
+    script = _inline_script(client)
+    assert "started_at" in script, "script does not read task.started_at"
+    assert "finished_at" in script, "script does not read task.finished_at"
+    assert "started:" in script, "script does not render started timestamp"
+    assert "finished:" in script, "script does not render finished timestamp"
+
+
+def test_api_status_returns_task_files_changed_and_timestamps(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """GET /api/status passes through task files_changed and timestamps."""
+    from datetime import datetime, timezone
+
+    from furrow.config import TaskModel
+
+    # Build an orchestrator instance whose status includes tasks with
+    # files_changed and timestamps.
+    orch = fake_orchestrator.__new__(fake_orchestrator)
+    orch._status = {
+        "goal": "build it",
+        "original_goal": "build it",
+        "cycles": 1,
+        "stopped_reason": "goal complete",
+        "tasks": [
+            {
+                "id": "t1",
+                "description": "do thing one",
+                "status": "completed",
+                "attempts": 1,
+                "files_changed": ["src/foo.py", "tests/test_foo.py"],
+                "started_at": datetime(2026, 12, 21, 22, 30, tzinfo=timezone.utc).isoformat(),
+                "finished_at": datetime(2026, 12, 21, 22, 31, tzinfo=timezone.utc).isoformat(),
+                "result": "done",
+                "error": None,
+            },
+            {
+                "id": "t2",
+                "description": "do thing two",
+                "status": "running",
+                "attempts": 1,
+                "files_changed": [],
+                "started_at": datetime(2026, 12, 21, 22, 32, tzinfo=timezone.utc).isoformat(),
+                "finished_at": None,
+                "result": None,
+                "error": None,
+            },
+        ],
+    }
+    server._CURRENT.update(
+        {
+            "running": False,
+            "orchestrator": orch,
+            "result": None,
+            "task": None,
+            "error": None,
+        }
+    )
+
+    try:
+        response = client.get("/api/status")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] is not None
+        tasks = body["status"]["tasks"]
+        assert len(tasks) == 2
+
+        t1 = tasks[0]
+        assert t1["files_changed"] == ["src/foo.py", "tests/test_foo.py"]
+        assert t1["started_at"] is not None
+        assert t1["finished_at"] is not None
+
+        t2 = tasks[1]
+        assert t2["files_changed"] == []
+        assert t2["started_at"] is not None
+        assert t2["finished_at"] is None
+    finally:
+        server._reset_registry()
