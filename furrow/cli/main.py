@@ -510,12 +510,100 @@ def resume(
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
-def web(host: str, port: int) -> None:
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model (also the planner, worker and tester models).",
+)
+@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_PARALLEL_TASKS_HELP,
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_WORKER_ITERATIONS_HELP,
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_RETRIES_HELP,
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_TASK_RETRIES_HELP,
+)
+@click.option(
+    "--request-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=REQUEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--command-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=COMMAND_TIMEOUT_HELP,
+)
+@click.option(
+    "--test-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=TEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--max-tokens",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_TOKENS_HELP,
+)
+def web(
+    host: str,
+    port: int,
+    model: str | None,
+    max_cycles: int | None,
+    workspace: Path | None,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    request_timeout: float | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
+    max_tokens: int | None,
+) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run
 
     try:
-        run(host=host, port=port)
+        run(
+            host=host,
+            port=port,
+            model=model,
+            max_cycles=max_cycles,
+            workspace=str(workspace) if workspace is not None else None,
+            max_parallel_tasks=max_parallel_tasks,
+            max_worker_iterations=max_worker_iterations,
+            max_retries=max_retries,
+            max_task_retries=max_task_retries,
+            request_timeout=request_timeout,
+            command_timeout=command_timeout,
+            test_timeout=test_timeout,
+            max_tokens=max_tokens,
+        )
     except KeyboardInterrupt:
         raise
     except SystemExit as exc:

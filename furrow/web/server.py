@@ -40,10 +40,17 @@ DEFAULT_CURRENT: dict[str, Any] = {
     "result": None,
     "task": None,
     "error": None,
+    "bus": None,
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
 _CURRENT: dict[str, Any] = dict(DEFAULT_CURRENT)
+
+# Settings overrides applied by the ``furrow web`` CLI command.  These are
+# merged into the run settings on top of the module-level ``settings`` object,
+# so a web server started with ``--model``/``--max-cycles``/etc. uses those
+# values for every run it serves.
+_WEB_SETTINGS_OVERRIDES: dict[str, Any] = {}
 
 # Strong references to background tasks so they are never garbage collected
 # while they are still pending.
@@ -486,10 +493,15 @@ def _run_settings(max_cycles: int | None) -> Settings:
     pydantic validation and would happily build a ``Settings`` object with an
     out-of-range value (a negative ``max_cycles`` for instance).  The module
     level ``settings`` object is never modified: a new one is built instead.
+    Overrides from the ``furrow web`` CLI command (``_WEB_SETTINGS_OVERRIDES``)
+    are applied first, then the per-request ``max_cycles`` wins.
     """
-    if max_cycles is None:
+    if not _WEB_SETTINGS_OVERRIDES and max_cycles is None:
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    merged = {**settings.model_dump(), **_WEB_SETTINGS_OVERRIDES}
+    if max_cycles is not None:
+        merged["max_cycles"] = max_cycles
+    return Settings.model_validate(merged)
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -513,6 +525,7 @@ def _on_run_done(task: asyncio.Task[RunResult]) -> None:
         _CURRENT["running"] = bool(current is not None and not current.done())
         return
     _CURRENT["running"] = False
+    _CURRENT["bus"] = None
     if task.cancelled():
         _CURRENT["error"] = "run cancelled"
         return
@@ -532,6 +545,7 @@ def _clear_running_flag(task: asyncio.Task[RunResult]) -> None:
     """Clear the "running" flag when ``task`` is the run that owns the registry."""
     if _CURRENT.get("task") is task:
         _CURRENT["running"] = False
+        _CURRENT["bus"] = None
 
 
 def _cancel_run(task: asyncio.Task[RunResult]) -> None:
@@ -666,6 +680,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             "result": None,
             "task": run_task,
             "error": None,
+            "bus": bus,
         }
     )
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
@@ -688,87 +703,103 @@ async def api_stop() -> JSONResponse:
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Run a goal and stream every event it emits to the client."""
     await websocket.accept()
-    bus = EventBus()
-    queue = bus.subscribe()
+    bus: EventBus | None = None
+    queue: asyncio.Queue[Event] | None = None
     run_task: asyncio.Task[RunResult] | None = None
     try:
-        try:
-            payload = await websocket.receive_json()
-        except WebSocketDisconnect:
-            return
-        except (RuntimeError, ValueError):
-            await _send_error(websocket, "expected a JSON object with a goal")
-            return
-        try:
-            request = SocketRequest.model_validate(payload)
-        except ValidationError as validation_error:
-            # A rejected payload (an out-of-range ``max_cycles`` for instance)
-            # must be answered with an error frame and must never start a run.
-            await _send_error(websocket, _describe_validation_error(validation_error))
-            return
-        except ValueError:
-            await _send_error(websocket, "expected a JSON object with a goal")
-            return
-        goal = request.goal.strip()
-        resume = request.resume
-        if not goal and not resume:
-            await _send_error(websocket, "goal is required")
-            return
         if _CURRENT.get("running"):
-            # A run is already in flight: refuse to start a second one instead
-            # of overwriting the registry entry of the running one.
-            await _send_error(websocket, "a run is already in progress")
-            return
-        try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
-        except ValidationError as validation_error:
-            # Defence in depth: the run settings are validated, so an invalid
-            # override can never reach the orchestrator.
-            await _send_error(websocket, _describe_validation_error(validation_error))
-            return
-        run_task = asyncio.create_task(_run_orchestrator(orchestrator))
-        _TASKS.add(run_task)
-        run_task.add_done_callback(_on_run_done)
-        _CURRENT.update(
-            {
-                "running": True,
-                "orchestrator": orchestrator,
-                "result": None,
-                "task": run_task,
-                "error": None,
-            }
-        )
+            # A run is already in flight: join its bus to stream progress
+            # instead of starting a second run.
+            bus = _CURRENT.get("bus")
+            if bus is None:
+                await _send_error(websocket, "a run is already in progress")
+                return
+            queue = bus.subscribe()
+        else:
+            # No run in progress: expect a goal payload and start one.
+            try:
+                payload = await websocket.receive_json()
+            except WebSocketDisconnect:
+                return
+            except (RuntimeError, ValueError):
+                await _send_error(websocket, "expected a JSON object with a goal")
+                return
+            try:
+                request = SocketRequest.model_validate(payload)
+            except ValidationError as validation_error:
+                # A rejected payload (an out-of-range ``max_cycles`` for
+                # instance) must be answered with an error frame and must
+                # never start a run.
+                await _send_error(websocket, _describe_validation_error(validation_error))
+                return
+            except ValueError:
+                await _send_error(websocket, "expected a JSON object with a goal")
+                return
+            goal = request.goal.strip()
+            resume = request.resume
+            if not goal and not resume:
+                await _send_error(websocket, "goal is required")
+                return
+            bus = EventBus()
+            queue = bus.subscribe()
+            try:
+                orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            except ValidationError as validation_error:
+                # Defence in depth: the run settings are validated, so an
+                # invalid override can never reach the orchestrator.
+                await _send_error(websocket, _describe_validation_error(validation_error))
+                return
+            run_task = asyncio.create_task(_run_orchestrator(orchestrator))
+            _TASKS.add(run_task)
+            run_task.add_done_callback(_on_run_done)
+            _CURRENT.update(
+                {
+                    "running": True,
+                    "orchestrator": orchestrator,
+                    "result": None,
+                    "task": run_task,
+                    "error": None,
+                    "bus": bus,
+                }
+            )
+        # Stream events from the bus to the client.  Monitor the task we
+        # started (if any), otherwise the task owned by the registry.
+        monitor_task = run_task if run_task is not None else _CURRENT.get("task")
         while True:
-            if run_task.done() and queue.empty():
+            if (
+                monitor_task is not None
+                and monitor_task.done()
+                and queue is not None
+                and queue.empty()
+            ):
                 break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=POLL_INTERVAL)
             except asyncio.TimeoutError:
                 continue
             await websocket.send_json(event.to_dict())
-        if run_task is None:  # pragma: no cover - defensive
-            return
-        # The run is over: clear the flag right away instead of waiting for the
-        # done-callback to be processed.
-        _clear_running_flag(run_task)
-        if run_task.cancelled():
-            return
-        exc = run_task.exception()
-        if exc is not None:
-            logger.error("Furrow run failed: %s", exc)
-            await _send_error(websocket, f"run failed: {exc}")
-            return
-        result = run_task.result()
-        await websocket.send_json(
-            {
-                "type": "done",
-                "message": result.summary,
-                "data": result.model_dump(mode="json"),
-            }
-        )
+        if monitor_task is not None and not monitor_task.cancelled():
+            exc = monitor_task.exception()
+            if exc is not None:
+                logger.error("Furrow run failed: %s", exc)
+                await _send_error(websocket, f"run failed: {exc}")
+                return
+            result = monitor_task.result()
+            await websocket.send_json(
+                {
+                    "type": "done",
+                    "message": result.summary,
+                    "data": result.model_dump(mode="json"),
+                }
+            )
+        # Only clear the flag if we own the task; the done-callback handles
+        # cleanup for runs we merely joined.
+        if run_task is not None:
+            _clear_running_flag(run_task)
     except asyncio.CancelledError:
         # The client went away (or the server is shutting down): stop the run
-        # and make sure the server does not stay stuck in the "running" state.
+        # we started (if any) and make sure the server does not stay stuck in
+        # the "running" state.
         if run_task is not None and not run_task.done():
             _cancel_run(run_task)
         raise
@@ -776,9 +807,55 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         if run_task is not None and not run_task.done():
             _cancel_run(run_task)
     finally:
-        bus.unsubscribe(queue)
+        if bus is not None and queue is not None:
+            bus.unsubscribe(queue)
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the Furrow web server."""
+def run(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    model: str | None = None,
+    max_cycles: int | None = None,
+    workspace: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
+) -> None:
+    """Start the Furrow web server.
+
+    CLI options override the corresponding settings for every run served by
+    this web instance.  They are merged into ``_WEB_SETTINGS_OVERRIDES`` and
+    picked up by ``_run_settings`` when each run starts.
+    """
+    _WEB_SETTINGS_OVERRIDES.clear()
+    if model is not None:
+        _WEB_SETTINGS_OVERRIDES["model"] = model
+        _WEB_SETTINGS_OVERRIDES["planner_model"] = model
+        _WEB_SETTINGS_OVERRIDES["worker_model"] = model
+        _WEB_SETTINGS_OVERRIDES["tester_model"] = model
+    if max_cycles is not None:
+        _WEB_SETTINGS_OVERRIDES["max_cycles"] = max_cycles
+    if workspace is not None:
+        _WEB_SETTINGS_OVERRIDES["workspace"] = workspace
+    if max_parallel_tasks is not None:
+        _WEB_SETTINGS_OVERRIDES["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        _WEB_SETTINGS_OVERRIDES["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        _WEB_SETTINGS_OVERRIDES["max_retries"] = max_retries
+    if max_task_retries is not None:
+        _WEB_SETTINGS_OVERRIDES["max_task_retries"] = max_task_retries
+    if request_timeout is not None:
+        _WEB_SETTINGS_OVERRIDES["request_timeout"] = request_timeout
+    if command_timeout is not None:
+        _WEB_SETTINGS_OVERRIDES["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        _WEB_SETTINGS_OVERRIDES["test_timeout"] = test_timeout
+    if max_tokens is not None:
+        _WEB_SETTINGS_OVERRIDES["max_tokens"] = max_tokens
     uvicorn.run(app, host=host, port=port)
