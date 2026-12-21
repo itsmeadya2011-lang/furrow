@@ -388,12 +388,29 @@ def status(workspace: Path | None, as_json: bool) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
-def reset(workspace: Path | None) -> None:
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the result as JSON instead of a human-readable summary.",
+)
+def reset(workspace: Path | None, as_json: bool) -> None:
     """Delete the persisted Furrow run state."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    if store.exists():
+    cleared = store.exists()
+    if cleared:
         store.clear()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {"cleared": cleared, "path": str(store.path)},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if cleared:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
