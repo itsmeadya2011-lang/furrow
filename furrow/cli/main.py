@@ -25,6 +25,7 @@ from furrow.llm import release_client
 from furrow.logging import configure_logging
 
 WORKSPACE_HELP = "Project directory the agent works in."
+STATE_FILE_HELP = "Path to the persisted run-state file (relative to the workspace)."
 MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 
 MAX_PARALLEL_TASKS_HELP = "Maximum number of tasks executed in parallel (>= 1)."
@@ -41,6 +42,7 @@ def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
+    state_file: str | None = None,
     *,
     max_parallel_tasks: int | None = None,
     max_worker_iterations: int | None = None,
@@ -57,6 +59,7 @@ def _run_settings(
     instance is constructed for this run only. A provided ``model`` overrides
     ``planner_model``, ``worker_model`` and ``tester_model`` as well as
     ``model`` itself, so the `--model` flag actually reaches the agents.
+    A provided ``state_file`` overrides the persisted run-state path.
     """
     updates: dict[str, Any] = {}
     if model is not None:
@@ -68,6 +71,8 @@ def _run_settings(
         updates["max_cycles"] = max_cycles
     if workspace is not None:
         updates["workspace"] = Path(workspace)
+    if state_file is not None:
+        updates["state_file"] = state_file
     if max_parallel_tasks is not None:
         updates["max_parallel_tasks"] = max_parallel_tasks
     if max_worker_iterations is not None:
@@ -249,6 +254,11 @@ def main() -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+@click.option(
+    "--state-file",
+    default=None,
+    help=STATE_FILE_HELP,
+)
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
 @click.option(
     "--max-parallel-tasks",
@@ -309,6 +319,7 @@ def start(
     model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
+    state_file: str | None,
     resume: bool,
     max_parallel_tasks: int | None,
     max_worker_iterations: int | None,
@@ -331,6 +342,7 @@ def start(
             model=model,
             max_cycles=max_cycles,
             workspace=workspace,
+            state_file=state_file,
             max_parallel_tasks=max_parallel_tasks,
             max_worker_iterations=max_worker_iterations,
             max_retries=max_retries,
@@ -354,14 +366,19 @@ def start(
     help=WORKSPACE_HELP,
 )
 @click.option(
+    "--state-file",
+    default=None,
+    help=STATE_FILE_HELP,
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
     help="Print the persisted run state as JSON instead of a human-readable summary.",
 )
-def status(workspace: Path | None, as_json: bool) -> None:
+def status(workspace: Path | None, state_file: str | None, as_json: bool) -> None:
     """Show the state of the persisted Furrow run."""
-    run_settings = _run_settings(workspace=workspace)
+    run_settings = _run_settings(workspace=workspace, state_file=state_file)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if as_json:
@@ -388,9 +405,14 @@ def status(workspace: Path | None, as_json: bool) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
-def reset(workspace: Path | None) -> None:
+@click.option(
+    "--state-file",
+    default=None,
+    help=STATE_FILE_HELP,
+)
+def reset(workspace: Path | None, state_file: str | None) -> None:
     """Delete the persisted Furrow run state."""
-    run_settings = _run_settings(workspace=workspace)
+    run_settings = _run_settings(workspace=workspace, state_file=state_file)
     store = StateStore(run_settings.state_path())
     if store.exists():
         store.clear()
@@ -405,6 +427,11 @@ def reset(workspace: Path | None) -> None:
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
     help=WORKSPACE_HELP,
+)
+@click.option(
+    "--state-file",
+    default=None,
+    help=STATE_FILE_HELP,
 )
 @click.option(
     "--model",
@@ -468,6 +495,7 @@ def reset(workspace: Path | None) -> None:
 )
 def resume(
     workspace: Path | None,
+    state_file: str | None,
     model: str | None,
     max_cycles: int | None,
     max_parallel_tasks: int | None,
@@ -486,6 +514,7 @@ def resume(
             model=model,
             max_cycles=max_cycles,
             workspace=workspace,
+            state_file=state_file,
             max_parallel_tasks=max_parallel_tasks,
             max_worker_iterations=max_worker_iterations,
             max_retries=max_retries,
