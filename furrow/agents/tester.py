@@ -244,12 +244,26 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
-            if (self.workspace / "pnpm-lock.yaml").is_file():
+            # Fallback: npm test if package.json exists.
+            # Don't fall back to npm when the project is clearly a Python project,
+            # otherwise a pyproject.toml project that happens to have a package.json
+            # (e.g. for frontend tooling) would be misdetected as Node.js.
+            python_markers_fallback = (
+                "pyproject.toml",
+                "pytest.ini",
+                "setup.cfg",
+                "tox.ini",
+                "requirements.txt",
+            )
+            if any((self.workspace / m).is_file() for m in python_markers_fallback):
+                # Fall through to Python detection below.
+                pass
+            elif (self.workspace / "pnpm-lock.yaml").is_file():
                 return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
+            elif (self.workspace / "yarn.lock").is_file():
                 return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+            else:
+                return ["npm", "test", "--silent"]
 
         python_markers = [
             "pyproject.toml",
