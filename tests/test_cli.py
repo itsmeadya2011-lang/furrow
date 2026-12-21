@@ -230,9 +230,7 @@ def test_resume_accepts_model_and_applies_it(
     """`furrow resume --model` overrides the planner/worker/tester models."""
     _write_state(tmp_path)
 
-    result = runner.invoke(
-        main, ["resume", "--workspace", str(tmp_path), "--model", "test-model"]
-    )
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--model", "test-model"])
 
     assert result.exit_code == 0
     settings = fake_orchestrator.init_kwargs["settings"]
@@ -268,9 +266,7 @@ def test_start_json_emits_json_for_failing_run(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
     """``start --json`` prints valid JSON with passed=false and exits 1 for a failing run."""
-    fake_orchestrator.result = _make_result(
-        passed=False, cycles=1, tasks_completed=0, tests_run=5
-    )
+    fake_orchestrator.result = _make_result(passed=False, cycles=1, tasks_completed=0, tests_run=5)
 
     result = runner.invoke(main, ["start", "build a thing", "--json"])
 
@@ -304,9 +300,7 @@ def test_resume_json_emits_valid_json(
 ) -> None:
     """``resume --json`` prints valid JSON for a persisted run and propagates quiet."""
     _write_state(tmp_path)
-    fake_orchestrator.result = _make_result(
-        passed=True, cycles=2, tasks_completed=2, tests_run=3
-    )
+    fake_orchestrator.result = _make_result(passed=True, cycles=2, tasks_completed=2, tests_run=3)
 
     result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--json"])
 
@@ -330,9 +324,7 @@ def test_resume_max_cycles_negative_rejected(
 ) -> None:
     _write_state(tmp_path)
 
-    result = runner.invoke(
-        main, ["resume", "--workspace", str(tmp_path), "--max-cycles", "-1"]
-    )
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--max-cycles", "-1"])
 
     assert result.exit_code != 0
 
@@ -943,9 +935,7 @@ def test_summary_handles_a_result_without_the_new_fields(
     assert "PASSED" in output
 
 
-def test_status_shows_per_task_files_changed(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_status_shows_per_task_files_changed(runner: CliRunner, tmp_path: Path) -> None:
     state = RunState(
         goal="ship it",
         original_goal="ship it",

@@ -679,9 +679,7 @@ async def api_stop() -> JSONResponse:
     if running and isinstance(task, asyncio.Task) and not task.done():
         _cancel_run(task)
         return JSONResponse(status_code=200, content={"stopped": True})
-    return JSONResponse(
-        status_code=200, content={"stopped": False, "error": "no run in progress"}
-    )
+    return JSONResponse(status_code=200, content={"stopped": False, "error": "no run in progress"})
 
 
 @app.websocket("/ws")

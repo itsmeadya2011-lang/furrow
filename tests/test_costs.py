@@ -208,7 +208,7 @@ def test_token_count_handles_non_finite_and_huge() -> None:
         input_tokens = float("nan")
 
     class _Huge:
-        input_tokens = 10 ** 400
+        input_tokens = 10**400
 
     class _Neg:
         input_tokens = -5

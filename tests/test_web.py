@@ -142,9 +142,7 @@ def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def isolated_server(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> Iterator[Path]:
+def isolated_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     """Point the server at a temporary workspace and reset the run registry."""
     run_settings = settings.model_copy(update={"workspace": tmp_path})
     monkeypatch.setattr(server, "settings", run_settings)
@@ -236,9 +234,7 @@ def test_index_status_header_elements_bound_in_script(client: TestClient) -> Non
     script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
 
     for element_id in ("goal-display", "cycle", "state", "stopped-reason", "usage"):
-        assert f"getElementById('{element_id}')" in script, (
-            f"script does not bind to #{element_id}"
-        )
+        assert f"getElementById('{element_id}')" in script, f"script does not bind to #{element_id}"
 
 
 def test_index_script_resets_summary_when_a_run_starts(client: TestClient) -> None:
@@ -533,10 +529,7 @@ def test_index_script_does_not_poll_status(client: TestClient) -> None:
     )
 
     # Event-driven refreshes are preserved.
-    assert (
-        "if (msg.type === 'task_started' || msg.type === 'task_finished') {"
-        in script
-    )
+    assert "if (msg.type === 'task_started' || msg.type === 'task_finished') {" in script
     assert "if (msg.type === 'done') {" in script
 
 
@@ -827,6 +820,7 @@ def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:
 
 async def test_api_stop_cancels_running_task(client: TestClient) -> None:
     """POST /api/stop with a running task cancels it and returns stopped True."""
+
     # Create a real asyncio task that we can verify gets cancelled
     async def dummy_coro() -> None:
         await asyncio.sleep(10)
@@ -857,6 +851,7 @@ async def test_api_stop_cancels_running_task(client: TestClient) -> None:
 
 async def test_api_stop_does_nothing_when_task_already_done(client: TestClient) -> None:
     """POST /api/stop with an already-done task reports stopped False."""
+
     async def dummy_coro() -> str:
         return "done"
 

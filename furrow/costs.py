@@ -251,12 +251,9 @@ def estimate_cost(
         if entry is None:
             logger.warning("No pricing for model %r; estimating cost as 0.0", model)
             return 0.0
-        cost = (
-            _token_count(usage, "input_tokens") / 1_000_000.0
-            * float(entry.input_per_million)
-            + _token_count(usage, "output_tokens") / 1_000_000.0
-            * float(entry.output_per_million)
-        )
+        cost = _token_count(usage, "input_tokens") / 1_000_000.0 * float(
+            entry.input_per_million
+        ) + _token_count(usage, "output_tokens") / 1_000_000.0 * float(entry.output_per_million)
         if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
