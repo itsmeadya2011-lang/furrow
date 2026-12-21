@@ -533,6 +533,7 @@ _START_TUNING_FLAGS = [
     ("--command-timeout", "60.0", "command_timeout", 60.0),
     ("--test-timeout", "120.0", "test_timeout", 120.0),
     ("--max-tokens", "8192", "max_tokens", 8192),
+    ("--test-command", "pytest -q", "test_command", "pytest -q"),
 ]
 
 
@@ -646,6 +647,22 @@ def test_run_settings_rejects_out_of_range_value_directly() -> None:
         _run_settings(max_parallel_tasks=0)
 
     assert global_settings.max_parallel_tasks == before
+
+
+def test_run_settings_blank_test_command_is_none() -> None:
+    """A blank --test-command is normalized to None (auto-detection)."""
+    from furrow.cli.main import _run_settings
+
+    settings = _run_settings(test_command="   ")
+    assert settings.test_command is None
+
+
+def test_run_settings_nonblank_test_command_passthrough() -> None:
+    """A non-blank --test-command reaches settings unchanged."""
+    from furrow.cli.main import _run_settings
+
+    settings = _run_settings(test_command="pytest -q tests/unit")
+    assert settings.test_command == "pytest -q tests/unit"
 
 
 def test_start_stops_gracefully_on_keyboard_interrupt(
