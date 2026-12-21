@@ -110,8 +110,28 @@ def _result_line(
     return ("FAILED - tests did not pass.", "red")
 
 
+def _print_dry_run(result: RunResult) -> None:
+    """Print the plan a dry run would execute, without executing it."""
+    click.echo("Dry run - nothing was executed and no tests were run.")
+    click.echo(f"  Tasks: {len(result.plan)}")
+    for index, wave in enumerate(result.waves, start=1):
+        click.echo(f"  Wave {index}: {', '.join(wave)}")
+    for task in result.plan:
+        details = f"  {task.id}: [{task.status}] {task.description}"
+        if task.dependencies:
+            details += f"  (depends on: {', '.join(task.dependencies)})"
+        if task.files:
+            details += f"  (files: {', '.join(task.files)})"
+        click.echo(details)
+    if result.error:
+        click.secho(f"  Error: {result.error}", fg="red")
+
+
 def _print_summary(result: RunResult) -> None:
     """Print the summary of a finished run."""
+    if getattr(result, "dry_run", False):
+        _print_dry_run(result)
+        return
     click.echo("Run summary")
     click.echo(f"  Cycles:          {result.cycles}")
     click.echo(f"  Tasks completed: {result.tasks_completed}")
@@ -193,15 +213,23 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = False) -> None:
+def _execute(
+    goal: str,
+    run_settings: Settings,
+    resume: bool,
+    as_json: bool = False,
+    dry_run: bool = False,
+) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
+    orchestrator_kwargs: dict[str, Any] = {"dry_run": True} if dry_run else {}
     orchestrator = Orchestrator(
         goal=goal,
         settings=run_settings,
         state_store=store,
         resume=resume,
         quiet=as_json,
+        **orchestrator_kwargs,
     )
     try:
         result = asyncio.run(_run_and_release(orchestrator))
@@ -221,6 +249,10 @@ def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = Fa
         _print_summary(result)
     if getattr(result, "error", None):
         sys.exit(1)
+    if dry_run:
+        # A plan-only run succeeded as long as a plan could be produced; the
+        # summary above reports it without claiming that any work was done.
+        sys.exit(0)
     skipped = bool(getattr(result, "skipped", False))
     tests_run = getattr(result, "tests_run", 0) or 0
     if skipped or result.passed or tests_run == 0:
@@ -304,6 +336,12 @@ def main() -> None:
     is_flag=True,
     help="Print the run result as JSON instead of a human-readable summary.",
 )
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Plan only: print the merged plan and its execution waves, then stop without "
+    "executing tasks or running tests.",
+)
 def start(
     goal: str | None,
     model: str | None,
@@ -319,8 +357,13 @@ def start(
     test_timeout: float | None,
     max_tokens: int | None,
     as_json: bool,
+    dry_run: bool,
 ) -> None:
-    """Start a Furrow run for GOAL (prompted for when omitted)."""
+    """Start a Furrow run for GOAL (prompted for when omitted).
+
+    With --dry-run, Furrow plans the work and prints the resulting plan and
+    execution waves, then stops without executing any task or running tests.
+    """
     if goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
@@ -343,7 +386,8 @@ def start(
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
         sys.exit(1)
-    _execute(goal=goal, run_settings=run_settings, resume=resume, as_json=as_json)
+    _execute(goal=goal, run_settings=run_settings, resume=resume, as_json=as_json,
+             dry_run=dry_run)
 
 
 @main.command()

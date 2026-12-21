@@ -57,12 +57,34 @@ Options:
 - `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
 - `--json` — print the run result as a single JSON object on stdout instead of the human-readable summary; accepted by `furrow start` and `furrow resume`
+- `--dry-run` — plan only: print the merged plan and its execution waves, then stop without executing tasks or running tests; accepted by `furrow start` (not `furrow resume`, which always continues the persisted run)
 
 If `goal` is omitted, Furrow will prompt for it.
 
 The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) or when a hard error occurs (planner/execution/tester failure or a rejected plan) — even when no tests ran — and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed). When the run reported an error, the summary also prints an `Error:` line.
 
 Add `--json` to print the run's `RunResult` as a single JSON object on stdout instead of the human-readable summary. Human/progress output is suppressed so stdout is pure JSON, and exit codes are unchanged: `1` when the run ends `FAILED` (tests ran and did not pass) or with a hard error, `0` for `PASSED`, `SKIPPED` and `NOT RUN`. The object has the `RunResult` fields `passed`, `cycles`, `tasks_completed`, `tasks_failed`, `tasks_blocked`, `tests_run`, `summary`, `stopped_reason`, `skipped`, `error`, `usage`, and `files_changed`. For example: `furrow start "Add JWT auth" --json | jq '.stopped_reason'`.
+
+### `furrow start "<goal>" --dry-run`
+
+Plan only: Furrow builds the merged plan (including tasks that already completed would be skipped) and prints its execution waves and per-task details, then stops without running any worker or tester and without writing state. This is useful for checking what a run would do before spending LLM and tool budget.
+
+```bash
+furrow start "Add JWT auth" --dry-run
+```
+
+Output:
+
+```text
+Dry run - nothing was executed and no tests were run.
+  Tasks: 2
+  Wave 1: 1
+  Wave 2: 2
+  1: [pending] add login endpoint  (files: src/auth.py)
+  2: [pending] add logout endpoint  (depends on: 1)
+```
+
+`--dry-run` exits `0` when a plan was produced (including when every task is already completed and would be skipped) and `1` when the plan cannot be executed (duplicate task ids or a dependency cycle) or a hard error occurs. With `--json`, the output is a single JSON object containing the usual `RunResult` fields plus `dry_run: true`, `plan` (the merged tasks with status/dependencies/files) and `waves` (the execution order); human-readable output is suppressed so stdout is pure JSON.
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.

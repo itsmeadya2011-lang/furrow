@@ -154,6 +154,84 @@ def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries
 
 
 @pytest.mark.asyncio
+async def test_dry_run_plans_without_executing_or_saving(tmp_path, monkeypatch):
+    """A dry run plans and reports waves, but never executes, tests or saves."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", TrackingWorker)
+    TrackingWorker.instances = []
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, dry_run=True)
+    orch.planner = FakePlanner(
+        [
+            TaskModel(id="1", description="one"),
+            TaskModel(id="2", description="two", dependencies=["1"]),
+        ]
+    )
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.dry_run is True
+    assert result.stopped_reason == "dry run"
+    assert result.tests_run == 0
+    assert [t.id for t in result.plan] == ["1", "2"]
+    assert result.waves == [["1"], ["2"]]
+    assert TrackingWorker.instances == []
+    assert store.exists() is False
+
+
+@pytest.mark.asyncio
+async def test_dry_run_rejects_cyclic_plan_without_persisting(tmp_path, monkeypatch):
+    """A dry run reports an unexecutable plan instead of persisting the rejection."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", TrackingWorker)
+    TrackingWorker.instances = []
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, dry_run=True)
+    orch.planner = FakePlanner(
+        [
+            TaskModel(id="1", description="one", dependencies=["2"]),
+            TaskModel(id="2", description="two", dependencies=["1"]),
+        ]
+    )
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.dry_run is True
+    assert result.error is not None
+    assert "dependency cycle" in result.error
+    assert result.plan == []
+    assert result.waves == []
+    assert TrackingWorker.instances == []
+    assert store.exists() is False
+
+
+@pytest.mark.asyncio
+async def test_dry_run_does_not_modify_existing_state(tmp_path, monkeypatch):
+    """A dry run leaves any previously persisted run untouched."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", TrackingWorker)
+    TrackingWorker.instances = []
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    store.save(
+        RunState(
+            goal="old goal",
+            original_goal="old goal",
+            cycles=5,
+            tasks=[TaskModel(id="z", description="old work", status="completed")],
+        )
+    )
+    orch = Orchestrator(goal="new goal", settings=settings, state_store=store, dry_run=True)
+    orch.planner = FakePlanner([TaskModel(id="1", description="new work")])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.dry_run is True
+    assert result.stopped_reason == "dry run"
+    saved = store.load()
+    assert saved is not None
+    assert saved.cycles == 5
+    assert [t.id for t in saved.tasks] == ["z"]
+    assert TrackingWorker.instances == []
+
+
+@pytest.mark.asyncio
 async def test_loops_three_cycles(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=3)

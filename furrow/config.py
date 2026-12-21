@@ -155,6 +155,12 @@ class RunResult(BaseModel):
     error: str | None = None
     usage: Usage = Field(default_factory=Usage)
     files_changed: list[str] = Field(default_factory=list)
+    # True for a dry run: the plan was produced but nothing was executed.
+    dry_run: bool = False
+    # The merged plan that a dry run would execute (empty for normal runs).
+    plan: list[TaskModel] = Field(default_factory=list)
+    # Dependency waves for the dry-run plan, in execution order.
+    waves: list[list[str]] = Field(default_factory=list)
 
 
 class Settings(BaseSettings):

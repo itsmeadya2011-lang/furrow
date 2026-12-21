@@ -23,7 +23,7 @@ class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False, *,
-                 quiet: bool = False) -> None:
+                 quiet: bool = False, dry_run: bool = False) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -46,6 +46,7 @@ class Orchestrator:
         self._run_error = ""
         self._resume = resume
         self._quiet = quiet
+        self._dry_run = dry_run
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
         self._console_obj: Any = _UNSET
@@ -261,6 +262,10 @@ class Orchestrator:
             unit = "task" if planned == 1 else "tasks"
             self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
             if not plan.tasks:
+                if self._dry_run:
+                    return self._dry_run_result(
+                        "dry run: goal complete (no tasks planned)", []
+                    )
                 self.event_bus.emit(
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
@@ -271,6 +276,27 @@ class Orchestrator:
             plan_error = self._plan_problem(plan.tasks)
             if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
                 plan_error = "dependency cycle"
+            if self._dry_run:
+                if plan_error is not None:
+                    self.event_bus.emit(
+                        Event(type=EventType.ERROR, message=f"plan rejected: {plan_error}")
+                    )
+                    self._accumulate_usage()
+                    # A dry run must not persist a rejected plan: it changes no
+                    # work and must not affect a later `furrow resume`.
+                    return RunResult(
+                        passed=False,
+                        cycles=self.cycles,
+                        tests_run=0,
+                        summary=f"dry run: plan rejected ({plan_error})",
+                        stopped_reason="dry run",
+                        error=f"plan rejected: {plan_error}",
+                        usage=self._usage,
+                        dry_run=True,
+                    )
+                return self._dry_run_result(
+                    f"dry run: {len(self.tasks)} task(s) planned", waves
+                )
             if plan_error is not None:
                 self._reject_plan(plan_error)
                 break
@@ -421,6 +447,30 @@ class Orchestrator:
             error=self._run_error or None,
             usage=self._usage,
             files_changed=files_changed,
+        )
+
+    def _dry_run_result(self, summary: str, waves: list[list[TaskModel]]) -> RunResult:
+        """Build the result for a dry run: the merged plan and its waves only.
+
+        No task is executed, no test runs and no state is written, so a dry run
+        cannot change what `furrow status` or `furrow resume` sees.  The planner
+        call that produced the plan is the only LLM usage charged to the run.
+        """
+        self._accumulate_usage()
+        self._say("[yellow]Dry run: planning only; no tasks will be executed or tested.[/yellow]")
+        self.event_bus.emit(Event(type=EventType.LOG, message="dry run: no tasks executed"))
+        return RunResult(
+            passed=False,
+            cycles=self.cycles,
+            tasks_completed=0,
+            tasks_failed=0,
+            tests_run=0,
+            summary=summary,
+            stopped_reason="dry run",
+            usage=self._usage,
+            dry_run=True,
+            plan=list(self.tasks),
+            waves=[[t.id for t in wave] for wave in waves],
         )
 
     def _persist_on_cancel(self) -> None:

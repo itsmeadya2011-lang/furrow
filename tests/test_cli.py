@@ -37,6 +37,7 @@ class FakeOrchestrator:
         event_bus: Any = None,
         resume: bool = False,
         quiet: bool = False,
+        dry_run: bool = False,
     ) -> None:
         FakeOrchestrator.init_kwargs = {
             "goal": goal,
@@ -46,6 +47,7 @@ class FakeOrchestrator:
             "event_bus": event_bus,
             "resume": resume,
             "quiet": quiet,
+            "dry_run": dry_run,
         }
         self.goal = goal
         self.quiet = quiet
@@ -297,6 +299,76 @@ def test_start_json_emits_json_containing_error(
     assert result.exit_code == 1
     payload = json.loads(result.output)
     assert payload["error"] == "planner failed: boom"
+
+
+def test_start_dry_run_prints_the_plan_and_exits_zero(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`start --dry-run` prints the merged plan and waves and exits 0."""
+    fake_orchestrator.result = _make_result(
+        passed=False,
+        cycles=1,
+        dry_run=True,
+        plan=[
+            TaskModel(id="1", description="one"),
+            TaskModel(id="2", description="two", dependencies=["1"]),
+        ],
+        waves=[["1"], ["2"]],
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--dry-run"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["dry_run"] is True
+    assert "Dry run" in result.output
+    assert "Tasks: 2" in result.output
+    assert "Wave 1: 1" in result.output
+    assert "Wave 2: 2" in result.output
+    assert "1: [pending] one" in result.output
+    assert "2: [pending] two  (depends on: 1)" in result.output
+
+
+def test_start_dry_run_json_includes_the_plan(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """`start --dry-run --json` emits pure JSON with the plan and waves."""
+    fake_orchestrator.result = _make_result(
+        passed=False,
+        cycles=1,
+        stopped_reason="dry run",
+        dry_run=True,
+        plan=[TaskModel(id="1", description="one")],
+        waves=[["1"]],
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--dry-run", "--json"])
+
+    assert result.exit_code == 0
+    assert "Dry run" not in result.output
+    payload = json.loads(result.output)
+    assert payload["dry_run"] is True
+    assert payload["stopped_reason"] == "dry run"
+    assert [task["id"] for task in payload["plan"]] == ["1"]
+    assert payload["waves"] == [["1"]]
+
+
+def test_start_dry_run_with_an_error_exits_one(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A dry run that rejects the plan still reports failure with status 1."""
+    fake_orchestrator.result = _make_result(
+        passed=False,
+        cycles=1,
+        dry_run=True,
+        error="plan rejected: duplicate task ids: t1",
+        plan=[],
+        waves=[],
+    )
+
+    result = runner.invoke(main, ["start", "build a thing", "--dry-run"])
+
+    assert result.exit_code == 1
+    assert "plan rejected" in result.output
 
 
 def test_resume_json_emits_valid_json(
