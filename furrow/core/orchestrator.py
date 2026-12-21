@@ -514,7 +514,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -542,6 +542,11 @@ class Orchestrator:
                     # Re-scoped failed task: fresh per-version budget, cumulative
                     # ``attempts`` counter keeps counting.
                     old.retry_attempts = 0
+                elif old_status == "failed" and unchanged and pt.status == "pending":
+                    # Same work being retried: keep the per-version retry_attempts
+                    # so the remaining retry budget is correctly tracked across
+                    # cycles instead of being overwritten by the cumulative count.
+                    pass
                 else:
                     # Normal (non-re-scoped) tasks: sync the per-version budget to
                     # the cumulative attempts counter. This also repairs budgets
