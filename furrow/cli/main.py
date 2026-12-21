@@ -39,6 +39,9 @@ MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
 
 def _run_settings(
     model: str | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
     *,
@@ -57,6 +60,8 @@ def _run_settings(
     instance is constructed for this run only. A provided ``model`` overrides
     ``planner_model``, ``worker_model`` and ``tester_model`` as well as
     ``model`` itself, so the `--model` flag actually reaches the agents.
+    Individual agent model flags (``--planner-model``, ``--worker-model``,
+    ``--tester-model``) take precedence over `--model` for their respective agent.
     """
     updates: dict[str, Any] = {}
     if model is not None:
@@ -64,6 +69,12 @@ def _run_settings(
         updates["planner_model"] = model
         updates["worker_model"] = model
         updates["tester_model"] = model
+    if planner_model is not None:
+        updates["planner_model"] = planner_model
+    if worker_model is not None:
+        updates["worker_model"] = worker_model
+    if tester_model is not None:
+        updates["tester_model"] = tester_model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
     if workspace is not None:
@@ -242,6 +253,21 @@ def main() -> None:
     default=None,
     help="Override the LLM model (also the planner, worker and tester models).",
 )
+@click.option(
+    "--planner-model",
+    default=None,
+    help="Override the planner LLM model (takes precedence over --model).",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    help="Override the worker LLM model (takes precedence over --model).",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    help="Override the tester LLM model (takes precedence over --model).",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -307,6 +333,9 @@ def main() -> None:
 def start(
     goal: str | None,
     model: str | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     max_cycles: int | None,
     workspace: Path | None,
     resume: bool,
@@ -329,6 +358,9 @@ def start(
     try:
         run_settings = _run_settings(
             model=model,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
             max_cycles=max_cycles,
             workspace=workspace,
             max_parallel_tasks=max_parallel_tasks,
@@ -411,6 +443,21 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help="Override the LLM model (also the planner, worker and tester models).",
 )
+@click.option(
+    "--planner-model",
+    default=None,
+    help="Override the planner LLM model (takes precedence over --model).",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    help="Override the worker LLM model (takes precedence over --model).",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    help="Override the tester LLM model (takes precedence over --model).",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--max-parallel-tasks",
@@ -469,6 +516,9 @@ def reset(workspace: Path | None) -> None:
 def resume(
     workspace: Path | None,
     model: str | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     max_cycles: int | None,
     max_parallel_tasks: int | None,
     max_worker_iterations: int | None,
@@ -484,6 +534,9 @@ def resume(
     try:
         run_settings = _run_settings(
             model=model,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
             max_cycles=max_cycles,
             workspace=workspace,
             max_parallel_tasks=max_parallel_tasks,
