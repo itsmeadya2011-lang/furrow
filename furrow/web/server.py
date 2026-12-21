@@ -458,6 +458,15 @@ class StartRequest(BaseModel):
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
+    model: str | None = None
+    max_parallel_tasks: int | None = Field(default=None, ge=1)
+    max_worker_iterations: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
+    max_task_retries: int | None = Field(default=None, ge=0)
+    request_timeout: float | None = Field(default=None, gt=0)
+    command_timeout: float | None = Field(default=None, gt=0)
+    test_timeout: float | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 class SocketRequest(BaseModel):
@@ -466,6 +475,15 @@ class SocketRequest(BaseModel):
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
     resume: bool = False
+    model: str | None = None
+    max_parallel_tasks: int | None = Field(default=None, ge=1)
+    max_worker_iterations: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
+    max_task_retries: int | None = Field(default=None, ge=0)
+    request_timeout: float | None = Field(default=None, gt=0)
+    command_timeout: float | None = Field(default=None, gt=0)
+    test_timeout: float | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 def _reset_registry() -> None:
@@ -479,17 +497,49 @@ def _state_store() -> StateStore:
     return StateStore(settings.state_path())
 
 
-def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+def _run_settings(
+    max_cycles: int | None = None,
+    model: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
+) -> Settings:
+    """Settings for a run, with optional overrides.
 
-    The merged settings are *validated*: ``model_copy(update=...)`` skips the
-    pydantic validation and would happily build a ``Settings`` object with an
-    out-of-range value (a negative ``max_cycles`` for instance).  The module
+    Every non-None override is merged into a copy of the module-level settings
+    and the merged mapping is validated before it is returned.  The module
     level ``settings`` object is never modified: a new one is built instead.
     """
-    if max_cycles is None:
+    updates: dict[str, Any] = {}
+    if max_cycles is not None:
+        updates["max_cycles"] = max_cycles
+    if model is not None:
+        updates["model"] = model
+    if max_parallel_tasks is not None:
+        updates["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
+    if request_timeout is not None:
+        updates["request_timeout"] = request_timeout
+    if command_timeout is not None:
+        updates["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        updates["test_timeout"] = test_timeout
+    if max_tokens is not None:
+        updates["max_tokens"] = max_tokens
+    if not updates:
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    merged = {**settings.model_dump(), **updates}
+    return Settings.model_validate(merged)
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -575,10 +625,30 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str, resume: bool, max_cycles: int | None, bus: EventBus,
+    model: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store."""
-    run_settings = _run_settings(max_cycles)
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        model=model,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        request_timeout=request_timeout,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+        max_tokens=max_tokens,
+    )
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -648,7 +718,18 @@ async def api_start(request: StartRequest) -> JSONResponse:
             )
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(
+            goal, request.resume, request.max_cycles, bus,
+            model=request.model,
+            max_parallel_tasks=request.max_parallel_tasks,
+            max_worker_iterations=request.max_worker_iterations,
+            max_retries=request.max_retries,
+            max_task_retries=request.max_task_retries,
+            request_timeout=request.request_timeout,
+            command_timeout=request.command_timeout,
+            test_timeout=request.test_timeout,
+            max_tokens=request.max_tokens,
+        )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds ``max_cycles``,
         # but an invalid run must never start.
@@ -720,7 +801,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await _send_error(websocket, "a run is already in progress")
             return
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(
+                goal, resume, request.max_cycles, bus,
+                model=request.model,
+                max_parallel_tasks=request.max_parallel_tasks,
+                max_worker_iterations=request.max_worker_iterations,
+                max_retries=request.max_retries,
+                max_task_retries=request.max_task_retries,
+                request_timeout=request.request_timeout,
+                command_timeout=request.command_timeout,
+                test_timeout=request.test_timeout,
+                max_tokens=request.max_tokens,
+            )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.

@@ -367,7 +367,8 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             stopped_reason=self._stopped_reason)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:
@@ -514,6 +515,13 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
+                elif old_status == "skipped":
+                    # Skipped is terminal: an unchanged task stays skipped, a
+                    # re-scoped one becomes pending and is re-planned.
+                    if unchanged:
+                        pt.status = "skipped"
+                    else:
+                        pt.status = "pending"
                 elif old.status == "blocked":
                     pt.status = "blocked"
                 else:
@@ -556,8 +564,8 @@ class Orchestrator:
     def _plan_waves(self, tasks: list[TaskModel]) -> list[list[TaskModel]]:
         ids = {t.id for t in tasks}
         waves: list[list[TaskModel]] = []
-        done: set[str] = set()
-        remaining = list(tasks)
+        done: set[str] = {t.id for t in tasks if t.status == "skipped"}
+        remaining = [t for t in tasks if t.status != "skipped"]
         while remaining:
             wave = [t for t in remaining if all(d in done or d not in ids for d in t.dependencies)]
             if not wave:
@@ -678,6 +686,10 @@ class Orchestrator:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
+                return
+            if task.status == "skipped":
+                self.event_bus.emit(Event(type=EventType.LOG,
+                                        message=f"task {task.id} skipped - not executing"))
                 return
             async with sem:
                 task.status = "running"
