@@ -23,7 +23,7 @@ class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False, *,
-                 quiet: bool = False) -> None:
+                 quiet: bool = False, dry_run: bool = False) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -46,6 +46,7 @@ class Orchestrator:
         self._run_error = ""
         self._resume = resume
         self._quiet = quiet
+        self._dry_run = dry_run
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
         self._console_obj: Any = _UNSET
@@ -267,6 +268,17 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            if self._dry_run:
+                # Dry run: report the planned tasks without executing or testing.
+                planned = len(plan.tasks)
+                unit = "task" if planned == 1 else "tasks"
+                self._say(f"Plan: {self._escape(self._clip(plan.rationale))} ({planned} {unit})")
+                for pt in plan.tasks:
+                    deps = f" (depends on: {', '.join(pt.dependencies)})" if pt.dependencies else ""
+                    files = f" [{', '.join(pt.files)}]" if pt.files else ""
+                    self._say(f"  {pt.id}: {pt.description}{files}{deps}")
+                self._stopped_reason = "dry run (plan only)"
+                break
             waves = self._plan_waves(plan.tasks)
             plan_error = self._plan_problem(plan.tasks)
             if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
