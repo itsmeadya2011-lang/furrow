@@ -367,7 +367,8 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             stopped_reason=self._stopped_reason)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:
@@ -389,6 +390,21 @@ class Orchestrator:
                 self._persisted_last_skipped = skipped
                 self._persisted_last_summary = test_result.summary
             if guard_tripped:
+                break
+
+            # Cost budget enforcement: stop the run if cumulative LLM spend
+            # exceeds the configured cap. State was already saved above so
+            # resume can pick up exactly where we left off.
+            if (
+                self.settings.max_cost_usd > 0
+                and self._usage.cost_usd > self.settings.max_cost_usd
+            ):
+                self._stopped_reason = (
+                    f"max cost reached: ${self._usage.cost_usd:.6f} "
+                    f"> ${self.settings.max_cost_usd:.6f}"
+                )
+                self._run_error = self._stopped_reason
+                self.event_bus.emit(Event(type=EventType.ERROR, message=self._stopped_reason))
                 break
 
         if not self._stopped_reason:
@@ -460,7 +476,7 @@ class Orchestrator:
             last_passed=last_passed,
             last_skipped=last_skipped,
             last_summary=last_summary,
-            stopped_reason="run cancelled",
+            stopped_reason=self._stopped_reason or "run cancelled",
         )
         try:
             self.state_store.save(state)

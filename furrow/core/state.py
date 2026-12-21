@@ -69,6 +69,7 @@ class RunState(BaseModel):
     last_skipped: bool = False
     last_summary: str = ""
     stopped_reason: str = ""
+    stopped_reason: str = ""
 
 
 def state_path_for(

@@ -258,6 +258,26 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      const started = text(task.started_at) || '';
+      if (started) {
+        const startedSpan = document.createElement('span');
+        startedSpan.textContent = '  started: ' + started;
+        meta.appendChild(startedSpan);
+      }
+      const finished = text(task.finished_at) || '';
+      if (finished) {
+        const finishedSpan = document.createElement('span');
+        finishedSpan.textContent = '  finished: ' + finished;
+        meta.appendChild(finishedSpan);
+      }
+
+      const filesChanged = text(task.files_changed);
+      if (filesChanged && filesChanged !== '[]') {
+        const filesSpan = document.createElement('span');
+        filesSpan.textContent = '  files: ' + filesChanged;
+        meta.appendChild(filesSpan);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
