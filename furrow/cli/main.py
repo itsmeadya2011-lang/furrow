@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import json
 import sys
 from pathlib import Path
@@ -229,10 +230,30 @@ def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = Fa
         sys.exit(1)
 
 
+def _furrow_version() -> str:
+    """Return the installed Furrow version, or a sensible fallback.
+
+    The version is read from the installed package metadata so it stays in
+    sync with ``pyproject.toml``. When the package is not installed via pip
+    (e.g. run straight from source) a hard-coded fallback is used instead of
+    crashing.
+    """
+    try:
+        return importlib.metadata.version("furrow")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.1.0"
+
+
 @click.group()
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
+
+
+@main.command()
+def version() -> None:
+    """Show the Furrow version."""
+    click.echo(_furrow_version())
 
 
 @main.command()

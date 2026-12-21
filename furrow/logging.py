@@ -24,7 +24,6 @@ try:
     import structlog
     _STRUCTLOG_AVAILABLE = True
 except ImportError:
-    structlog = None  # type: ignore[assignment]
     _STRUCTLOG_AVAILABLE = False
 
 

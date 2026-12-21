@@ -1131,3 +1131,21 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_version_command_prints_version(runner: CliRunner) -> None:
+    """``furrow version`` prints a version-looking string and exits 0."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert re.search(r"\d+\.\d+\.\d+", result.output)
+
+
+def test_version_output_is_deterministic(runner: CliRunner) -> None:
+    """``furrow version`` prints the same output on every invocation."""
+    first = runner.invoke(main, ["version"])
+    second = runner.invoke(main, ["version"])
+
+    assert first.exit_code == 0
+    assert second.exit_code == 0
+    assert first.output == second.output
