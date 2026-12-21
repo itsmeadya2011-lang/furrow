@@ -204,6 +204,14 @@ def test_index_contains_ui_hooks(client: TestClient) -> None:
     assert 'id="tasks"' in html
 
 
+def test_index_has_max_cycles_input(client: TestClient) -> None:
+    """The served page exposes a max-cycles input and sends it in the WS payload."""
+    html = client.get("/").text
+
+    assert 'id="max-cycles"' in html
+    assert 'max_cycles' in html
+
+
 def test_index_uses_text_content_for_untrusted_text(client: TestClient) -> None:
     """Task text is assigned via textContent, never innerHTML interpolation."""
     html = client.get("/").text

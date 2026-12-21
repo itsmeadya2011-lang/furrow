@@ -138,6 +138,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
+  <input id="max-cycles" type="number" min="0" placeholder="max cycles (0=unlimited)" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -157,6 +158,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <script>
   const logEl = document.getElementById('log');
   const goalEl = document.getElementById('goal');
+  const maxCyclesEl = document.getElementById('max-cycles');
   const tasksEl = document.getElementById('tasks');
   const goalDisplayEl = document.getElementById('goal-display');
   const cycleEl = document.getElementById('cycle');
@@ -431,10 +433,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    connect({ goal: goalEl.value, resume: false, max_cycles: maxCyclesEl.value ? parseInt(maxCyclesEl.value, 10) : undefined });
   };
   document.getElementById('resume').onclick = function () {
-    connect({ goal: goalEl.value, resume: true });
+    connect({ goal: goalEl.value, resume: true, max_cycles: maxCyclesEl.value ? parseInt(maxCyclesEl.value, 10) : undefined });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;

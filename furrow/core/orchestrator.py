@@ -197,16 +197,18 @@ class Orchestrator:
         return str(escape(text))
 
     async def run(self) -> RunResult:
-        """Run the orchestrator, persisting progress if the run is cancelled.
+        """Run the orchestrator, persisting progress if the run is cancelled
+        or interrupted.
 
-        Cancellation can land anywhere in the loop (planning, execution,
-        testing, or the final state write).  Saving the progress made so far
-        before re-raising lets ``furrow resume`` skip tasks that already
-        finished instead of redoing the aborted cycle.
+        Cancellation (``asyncio.CancelledError``) or a keyboard interrupt
+        (``KeyboardInterrupt``, e.g. Ctrl+C) can land anywhere in the loop.
+        Saving the progress made so far before re-raising lets ``furrow
+        resume`` skip tasks that already finished instead of redoing the
+        aborted cycle.
         """
         try:
             return await self._run()
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeyboardInterrupt):
             self._persist_on_cancel()
             raise
 

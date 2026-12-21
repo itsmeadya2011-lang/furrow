@@ -1864,3 +1864,45 @@ async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, mon
     # Normal resume: the loop runs and stops on max_cycles, not on rejection.
     assert not result.stopped_reason.startswith("plan rejected")
     assert result.cycles == settings.max_cycles
+
+
+@pytest.mark.asyncio
+async def test_keyboard_interrupt_persists_completed_tasks_for_resume(tmp_path, monkeypatch):
+    """A KeyboardInterrupt during a run persists state so resume skips completed work."""
+
+    class KITester:
+        async def run(self, goal, tasks):
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    tasks = [TaskModel(id="t1", description="one"), TaskModel(id="t2", description="two")]
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=tasks)
+    orch.tester = KITester()
+
+    with pytest.raises(KeyboardInterrupt):
+        await orch.run()
+
+    saved = store.load()
+    assert saved is not None
+    saved_statuses = {t.id: t.status for t in saved.tasks}
+    assert saved_statuses["t1"] == "completed"
+    assert saved_statuses["t2"] == "completed"
+
+    # Resume should skip both tasks (already completed).
+    calls: list[str] = []
+
+    class CountingWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return await super().run()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CountingWorker)
+    orch2 = Orchestrator(goal="g", settings=settings, state_store=store, resume=True)
+    orch2.planner = FakePlanner(tasks=tasks)
+    orch2.tester = FakeTester(passed=True)
+    result = await orch2.run()
+    assert result.passed is True
+    assert calls == []  # no worker ran: both tasks were already completed
