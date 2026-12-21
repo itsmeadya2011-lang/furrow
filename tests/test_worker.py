@@ -1231,6 +1231,130 @@ def test_is_command_denied_cp_mv_install_write_paths(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_path_mutating_programs(tmp_path):
+    """Path-mutating programs validate every operand against the workspace.
+
+    ``chmod``/``chown``/``chgrp``/``ln``/``mkdir``/``rm``/``rmdir``/``shred``/
+    ``touch``/``truncate`` (and ``unlink``) treat every non-option operand as a
+    path that is created, deleted, renamed or whose permissions are changed, so
+    all operands must resolve inside the workspace. ``sed`` is only checked when
+    editing in place (``-i``/``--in-place``): its file operands must stay
+    inside the workspace while its script is skipped. ``find`` denies
+    destructive actions on outside starting points and checks the command run
+    by ``-exec``/``-execdir``/``-ok``/``-okdir``. Values of option-taking
+    flags (``-m``, ``-t``, ``-s``, ``-n``, ``--mode``, ``--reference``, ``--from``)
+    are not treated as paths, and directory-valued options (``ln -t``) are.
+    """
+    denied_commands = [
+        "rm /etc/passwd",
+        "rm -f /etc/passwd",
+        "rm -r /tmp/x",
+        "rm --recursive /tmp/x",
+        "rm -rf -- /etc/passwd",
+        "rmdir /tmp/x",
+        "unlink /etc/passwd",
+        "truncate -s 0 /etc/passwd",
+        "shred /etc/passwd",
+        "mkdir /tmp/newdir",
+        "touch /tmp/newfile",
+        "ln -s /etc/passwd link",
+        "ln /etc/passwd link",
+        "ln -t /tmp src",
+        "chmod 777 /etc/passwd",
+        "chmod u+w ../outside",
+        "sed -i 's/a/b/' /etc/passwd",
+        "sed --in-place 's/a/b/' /etc/passwd",
+        "sed -i.bak 's/a/b/' /etc/passwd",
+        "sed -i -e 's/a/b/' /etc/passwd",
+        "find / -delete",
+        "find /tmp -name '*.log' -delete",
+        "find . -exec rm -rf / \\;",
+        "find /tmp -exec echo ok \\;",
+        "sudo rm /etc/passwd",
+        "env FOO=1 truncate -s 0 /etc/passwd",
+        "timeout 5 touch /tmp/newfile",
+        "nice chmod 777 /etc/passwd",
+        "chown -R user /etc/passwd",
+        "chgrp root /etc/passwd",
+        "sed -i 's/;/x/' /etc/passwd",
+        "sed -i -e 's/a;b/c/' /etc/passwd",
+        "find . -exec sh -c 'rm -rf /tmp/x' \\;",
+        "find . -exec bash -c 'touch /tmp/pwned' \\;",
+        "find . -exec sh -c 'rm -rf /tmp/x' +",
+        "find -O2 /tmp -delete",
+        "find -D none /tmp -delete",
+        "find -Dnone /tmp -delete",
+        "find --files0-from /tmp/list -delete",
+        "rm -f \"$OUTSIDE\"",
+        "touch $OUTSIDE",
+    ]
+    allowed_commands = [
+        "rm -rf build",
+        "rm -f build/old.txt",
+        "rm -- build/old.txt",
+        "rm -rf -- build",
+        "rmdir build/old",
+        "unlink build/old.txt",
+        "truncate -s 0 build/a.txt",
+        "truncate -s 100M build/a.txt",
+        "shred -n 1 -z build/a.txt",
+        "mkdir build/sub",
+        "mkdir -p build/a/b",
+        "mkdir -m 755 build",
+        "touch build/a.txt",
+        "touch -t 202001010000 build/a.txt",
+        "touch -r build/a.txt build/b.txt",
+        "ln -s build/a.txt build/link",
+        "ln -t build build/a.txt",
+        "chmod 755 build/a.txt",
+        "chmod u+w build/a.txt",
+        "chmod -R 777 build",
+        "chmod --reference=build/a.txt build/b.txt",
+        "sed -i 's/a/b/' build/a.txt",
+        "sed -i.bak 's/a/b/' build/a.txt",
+        "sed -i -e 's/a/b/' build/a.txt",
+        "sed -n 's/a/b/' build/a.txt",
+        "sed -e 's/a/b/' build/a.txt",
+        "find . -name '*.log' -delete",
+        "find . -exec echo ok \\;",
+        "find . -exec rm -f build/old.txt \\;",
+        "find . -type f -exec rm -f {} \\;",
+        f"find {tmp_path} -name '*.log' -delete",
+        "sudo rm -rf build",
+        "env FOO=1 mkdir build",
+        "timeout 5 touch build/a.txt",
+        "chown user build/file",
+        "chgrp dev build/file",
+        "chown --reference=build/a build/b",
+        "sed -i 's/;/x/' build/a.txt",
+        "echo 'a; b'",
+        "find . -exec sh -c 'echo hi' \\;",
+        "find -O2 . -delete",
+        "find -D none . -delete",
+        "mkdir -Z ctx build",
+        "truncate -r build/a build/b",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+@pytest.mark.asyncio
+async def test_run_command_denies_rm_outside_workspace(tmp_path):
+    """Integration: running ``rm`` on an absolute outside path is denied."""
+    from furrow.config import TaskModel
+
+    outside = tmp_path.parent / f"outside-{tmp_path.name}.txt"
+    outside.write_text("sensitive")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command(f"rm {outside}")
+    assert out == "error: command denied"
+    assert outside.exists()
+
+
 @pytest.mark.asyncio
 async def test_shell_and_chaining(tmp_path):
     from furrow.config import TaskModel

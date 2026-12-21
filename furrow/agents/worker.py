@@ -70,7 +70,6 @@ MAX_SEARCH_FILE_BYTES = 2_000_000
 # Shell separators a command is split on. A lone ``&`` backgrounds a command,
 # so the command on each side is checked as its own segment. The ``&`` in
 # ``>&`` (combined stdout+stderr redirect) is not a separator.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|(?<!>)&|(?<!>)\||\n|\r)+")
 
 # Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
 # friends untouched.
@@ -145,10 +144,99 @@ def _normalize_command(command: str) -> str:
 
 def _split_command_segments(command: str) -> list[str]:
     """Split a command into segments on the shell separators ``;``, ``&&``,
-    ``||``, ``|``, ``&`` (background) and newlines."""
+    ``||``, ``|``, ``&`` (background) and newlines.
+
+    Separators are recognized only outside single and double quotes and when
+    not backslash-escaped, so a ``;`` inside a quoted script (e.g.
+    ``sed -i 's/;/x/' file``) does not split the command and the file operand
+    stays in the segment that is validated. A lone ``&`` backgrounds a
+    command, but the ``&`` in ``>&`` (combined stdout+stderr redirect) and
+    ``>|`` (clobber override) is not a separator.
+    """
     if not command:
         return []
-    segments = _SEGMENT_SPLIT_RE.split(command)
+    segments: list[str] = []
+    current: list[str] = []
+    i = 0
+    n = len(command)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = command[i]
+        nxt = command[i + 1] if i + 1 < n else ""
+        prev = command[i - 1] if i > 0 else ""
+        if in_single:
+            if ch == "'":
+                in_single = False
+            current.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == '"':
+                # An even number (including zero) of preceding backslashes
+                # means the quote is not escaped and closes the string.
+                backslashes = 0
+                j = i - 1
+                while j >= 0 and command[j] == "\\":
+                    backslashes += 1
+                    j -= 1
+                if backslashes % 2 == 0:
+                    in_double = False
+            current.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            # Backslash escapes the next character: "\;" does not split.
+            current.append(ch)
+            current.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            current.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            current.append(ch)
+            i += 1
+            continue
+        if ch == ";" or ch == "\n" or ch == "\r":
+            segments.append("".join(current))
+            current = []
+            i += 1
+            continue
+        if ch == "&":
+            if nxt == "&":
+                segments.append("".join(current))
+                current = []
+                i += 2
+                continue
+            if prev != ">":
+                segments.append("".join(current))
+                current = []
+                i += 1
+                continue
+            current.append(ch)
+            i += 1
+            continue
+        if ch == "|":
+            if nxt == "|":
+                segments.append("".join(current))
+                current = []
+                i += 2
+                continue
+            if prev != ">":
+                segments.append("".join(current))
+                current = []
+                i += 1
+                continue
+            current.append(ch)
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    segments.append("".join(current))
     return [s for s in segments if s.strip()]  # Remove empty segments
 
 
@@ -292,86 +380,6 @@ def _is_short_flag_cluster(token: str) -> bool:
     if len(token) < 2 or not token.startswith("-") or token.startswith("--"):
         return False
     return any(ch.isalpha() for ch in token[1:])
-
-
-def _short_cluster_has(token: str, letters: str) -> bool:
-    """Report whether a short-flag cluster contains any of the given letters."""
-    if not _is_short_flag_cluster(token):
-        return False
-    return any(ch in letters for ch in token[1:])
-
-
-def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
-
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
-    """
-    recursive = False
-    force = False
-    targets: list[str] = []
-    options_done = False
-    for token in args:
-        if options_done:
-            targets.append(token)
-            continue
-        if token == "--":
-            options_done = True
-            continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
-        if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
-            continue
-        targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
-
-
-def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
-    """Report whether a recursive ``chmod`` targets outside the workspace."""
-    recursive = False
-    targets: list[str] = []
-    options_done = False
-    for token in args:
-        if options_done:
-            targets.append(token)
-            continue
-        if token == "--":
-            options_done = True
-            continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token.startswith("--"):
-            continue
-        if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            continue
-        targets.append(token)
-    if recursive:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
-    return False
 
 
 def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
@@ -657,6 +665,43 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 
+# Programs that mutate filesystem paths through their operands: every
+# non-option operand is a path that is created, deleted, renamed or whose
+# permissions are changed, so all operands must resolve inside the workspace.
+_PATH_MUTATING_PROGRAMS = frozenset(
+    {
+        "chmod",
+        "chown",
+        "chgrp",
+        "ln",
+        "mkdir",
+        "rm",
+        "rmdir",
+        "shred",
+        "touch",
+        "truncate",
+        "unlink",
+    }
+)
+
+# program -> (long options taking a value, short letters taking a value,
+#             long options whose value is a directory path,
+#             short letters whose value is a directory path)
+# Short letters are given as a string so ``ch in letters`` works on both.
+_PATH_MUTATING_OPTIONS: dict[str, tuple[set[str], str, set[str], str]] = {
+    "chmod": ({"--reference"}, "", set(), ""),
+    "chown": ({"--reference", "--from"}, "", set(), ""),
+    "chgrp": ({"--reference", "--from"}, "", set(), ""),
+    "ln": ({"--suffix"}, "S", {"--target-directory"}, "t"),
+    "mkdir": ({"--mode", "--context"}, "mZ", set(), ""),
+    "rm": (set(), "", set(), ""),
+    "rmdir": (set(), "", set(), ""),
+    "shred": ({"--iterations", "--size"}, "ns", set(), ""),
+    "touch": ({"--date", "--reference"}, "drt", set(), ""),
+    "truncate": ({"--size", "--reference"}, "sr", set(), ""),
+    "unlink": (set(), "", set(), ""),
+}
+
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
@@ -837,6 +882,262 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _mutating_path_operands(program: str, args: list[str]) -> list[str]:
+    """Return the path operands of a path-mutating program invocation.
+
+    Options and the values they take are skipped: long options in
+    ``--opt=value`` or separate-token form, and short options in clusters,
+    where a value-taking letter at the end of a cluster consumes the next
+    token and otherwise carries an attached value. Directory-valued options
+    (``ln -t DIR`` / ``--target-directory=DIR``, including attached
+    ``-tDIR``) contribute their value as a path because the directory is a
+    destination. ``--`` makes every following token an operand. Everything
+    else that is not an option is an operand.
+    """
+    value_options = _PATH_MUTATING_OPTIONS.get(program, (set(), "", set(), ""))
+    long_value_opts, short_value_letters, long_dir_opts, short_dir_letters = value_options
+    operands: list[str] = []
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            operands.append(token)
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            key = token.split("=", 1)[0]
+            if "=" in token and key in long_dir_opts:
+                value = token.split("=", 1)[1]
+                if value:
+                    operands.append(value)
+                i += 1
+                continue
+            if key in long_dir_opts:
+                if i + 1 < len(args):
+                    operands.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if "=" not in token and key in long_value_opts:
+                i += 2
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            letters = token[1:]
+            consumed_next = False
+            for pos, ch in enumerate(letters):
+                if ch in short_dir_letters:
+                    if pos < len(letters) - 1:
+                        attached = letters[pos + 1 :]
+                        if attached.startswith("="):
+                            attached = attached[1:]
+                        if attached:
+                            operands.append(attached)
+                    elif i + 1 < len(args):
+                        operands.append(args[i + 1])
+                        consumed_next = True
+                    break
+                if ch in short_value_letters:
+                    consumed_next = pos == len(letters) - 1
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        operands.append(token)
+        i += 1
+    return operands
+
+
+def _paths_escape_workspace(paths: list[str], workspace: Path) -> bool:
+    """Report whether any path operand escapes the workspace.
+
+    Deny if any non-empty target contains ``$`` or a backtick: such a target
+    cannot be resolved statically because the shell expands it before the
+    program runs, so fail closed like the redirection/cp/mv checks. Otherwise
+    deny when the target does not resolve inside the workspace.
+    """
+    for path in paths:
+        target = path.strip().strip("\"'")
+        if not target:
+            continue
+        if "$" in target or "`" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
+    return False
+
+
+def _sed_has_in_place(args: list[str]) -> bool:
+    """Report whether ``sed`` is invoked with in-place editing.
+
+    Recognizes ``-i`` (with an attached backup suffix such as ``-i.bak``) and
+    ``--in-place``/``--in-place=SUFFIX``. For a standalone ``-i`` the suffix
+    is never a separate token, so `-i` alone does not consume the following
+    argument.
+    """
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            return False
+        if token == "--in-place" or token.startswith("--in-place="):
+            return True
+        if token.startswith("--"):
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            if "i" in token[1:]:
+                return True
+            i += 1
+            continue
+        i += 1
+    return False
+
+
+def _sed_file_operands(args: list[str]) -> list[str]:
+    """Return ``sed``'s file operands when editing in place.
+
+    Option values are skipped: ``-e``/`-f`/`--expression`/`--file` (separate
+    or attached values) supply the edit script. The first bare operand is the
+    edit script unless a script was already given through one of those
+    options; every remaining bare operand is a file path that must stay in
+    the workspace. The script itself is read-only and is never validated as
+    a path.
+    """
+    operands: list[str] = []
+    options_done = False
+    has_script = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            operands.append(token)
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            if token == "--in-place" or token.startswith("--in-place="):
+                i += 1
+                continue
+            if token in {"--expression", "--file"}:
+                has_script = True
+                i += 2
+                continue
+            if "=" in token:
+                key = token.split("=", 1)[0]
+                if key in {"--expression", "--file"}:
+                    has_script = True
+                i += 1
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            letters = token[1:]
+            consumed_next = False
+            for pos, ch in enumerate(letters):
+                if ch == "i":
+                    # ``-i``'s suffix is attached only (e.g. -i.bak).
+                    continue
+                if ch in {"e", "f"}:
+                    has_script = True
+                    consumed_next = pos == len(letters) - 1
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        if not has_script:
+            # The first bare operand is the edit script: read-only, not a path.
+            has_script = True
+            i += 1
+            continue
+        operands.append(token)
+        i += 1
+    return operands
+
+
+_FIND_DESTRUCTIVE = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
+_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _find_escapes_workspace(args: list[str], workspace: Path) -> bool:
+    """Report whether a ``find`` invocation acts destructively outside the workspace.
+
+    Validates the find starting points and, for each
+    ``-exec``/`-execdir`/`-ok`/`-okdir`, the command run up to its ``;`` or
+    ``+`` terminator.
+    """
+    if not any(arg in _FIND_DESTRUCTIVE for arg in args):
+        return False
+    # --files0-from names starting points in an arbitrary file we cannot
+    # inspect, so a destructive find using it must be denied (fail closed).
+    if any(arg == "--files0-from" or arg.startswith("--files0-from=") for arg in args):
+        return True
+    # Starting points: tokens before the first predicate/option, skipping find
+    # global options (-H/-L/-P, -O[level], -D[opts], --debug[=opts]) and their
+    # values. GNU find's form is find [global-options] [starting-point...]
+    # [expression], so a global option such as -O2 can hide an outside start
+    # point like /tmp. Any token starting with -D or -O is a find global option
+    # (not a predicate); -O/-D alone take a separate value token, while
+    # -O2/-Dnone carry an attached value.
+    starts: list[str] = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in {"-H", "-L", "-P"}:
+            i += 1
+            continue
+        if token == "--debug":
+            i += 2 if i + 1 < len(args) else 1
+            continue
+        if token.startswith("--debug="):
+            i += 1
+            continue
+        if token in {"-O", "-D"}:
+            i += 2
+            continue
+        if token.startswith("-O") or token.startswith("-D"):
+            i += 1
+            continue
+        if token.startswith("-") or token in {"(", "!"}:
+            break
+        starts.append(token)
+        i += 1
+    if _paths_escape_workspace(starts, workspace):
+        return True
+    # The commands given to -exec/-execdir/-ok/-okdir are executed by the
+    # shell, so check them with the full policy. _text_is_denied is defined
+    # later in the module but is only called at runtime.
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in _FIND_EXEC_ACTIONS:
+            i += 1
+            parts: list[str] = []
+            while i < len(args) and args[i] not in {";", "+"}:
+                parts.append(args[i])
+                i += 1
+            if i < len(args):
+                i += 1  # consume the terminating ; or +
+            if parts:
+                # Re-quote every token so token boundaries and quotes survive
+                # re-parsing: sh -c 'rm -rf /tmp/x' must keep the script as a
+                # single argument, not lose it to word splitting.
+                command = " ".join(shlex.quote(part) for part in parts)
+                if _text_is_denied(command, workspace, 0):
+                    return True
+            continue
+        i += 1
+    return False
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
@@ -854,20 +1155,26 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     if any(denied.lower() in normalized for denied in DENIED_COMMANDS):
         return True
 
-    # DENY dangerous rm/chmod (token-aware, not substring-based). Works even
-    # behind wrapper programs such as sudo/env and inside substitutions.
-    # Also check the resolved program name against DENIED_PROGRAMS and mkfs.*
+    # DENY path-mutating programs (token-aware, not substring-based): every
+    # operand must resolve inside the workspace. Works even behind wrapper
+    # programs such as sudo/env and inside substitutions. Also check the
+    # resolved program name against DENIED_PROGRAMS and mkfs.*
     parsed = _program_and_args(segment)
     if parsed is not None:
         name, args = parsed
         if name in DENIED_PROGRAMS or name.startswith("mkfs."):
             return True
-        if name == "rm" and _is_dangerous_rm(args, workspace):
-            return True
-        if name == "chmod" and _is_dangerous_chmod(args, workspace):
-            return True
         if name == "cd" and _is_dangerous_cd(args, workspace):
             return True
+        if name in _PATH_MUTATING_PROGRAMS:
+            if _paths_escape_workspace(_mutating_path_operands(name, args), workspace):
+                return True
+        if name == "sed" and _sed_has_in_place(args):
+            if _paths_escape_workspace(_sed_file_operands(args), workspace):
+                return True
+        if name == "find":
+            if _find_escapes_workspace(args, workspace):
+                return True
         if _has_inline_code_flag(name, args):
             return True
 
