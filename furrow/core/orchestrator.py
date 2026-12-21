@@ -615,6 +615,45 @@ class Orchestrator:
                 # black dependency: cross edge, nothing to do
         return None
 
+    def _conclude_task_failure(self, task: TaskModel, max_retries: int) -> None:
+        """Finalise a task that did not succeed: set terminal status, emit
+        TASK_FINISHED, and log the outcome.  Does not emit an ERROR event --
+        callers that failed due to an exception use _handle_task_exception
+        instead, which adds the ERROR event."""
+        task.status = "pending" if task.retry_attempts <= max_retries else "failed"
+        self.event_bus.emit(
+            Event(
+                type=EventType.TASK_FINISHED,
+                data={"task": task.id, "success": False,
+                      "summary": str(task.error or "")},
+            )
+        )
+        task_id = self._escape(task.id)
+        detail = self._escape(self._one_line(task.error or "unknown error"))
+        if task.status == "pending":
+            self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+            self.event_bus.emit(Event(type=EventType.LOG,
+                                      message=f"task {task.id} failed, retrying "
+                                              f"(attempt {task.retry_attempts} of {max_retries + 1})"))
+        else:
+            self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+
+    def _handle_task_exception(self, task: TaskModel, exc: Exception,
+                               max_retries: int) -> None:
+        """Record a task failure caused by an exception raised by the worker
+        or while processing its result: bump attempts, set the error, emit an
+        ERROR event, then conclude the failure."""
+        task.attempts += 1
+        task.retry_attempts += 1
+        task.error = f"{type(exc).__name__}: {exc}"
+        task.finished_at = datetime.now(timezone.utc).isoformat()
+        self.event_bus.emit(Event(
+            type=EventType.ERROR,
+            message=f"task {task.id} raised: {task.error}",
+            data={"task": task.id, "error": task.error, "attempts": task.attempts},
+        ))
+        self._conclude_task_failure(task, max_retries)
+
     def _reject_plan(self, reason: str) -> None:
         """Reject an unexecutable plan before anything runs.
 
@@ -688,43 +727,7 @@ class Orchestrator:
                 except asyncio.CancelledError:
                     raise  # cancellation is not a task failure
                 except Exception as exc:
-                    # A raised exception is handled exactly like a worker that
-                    # returned success=False: it consumes one attempt and follows
-                    # the same retry / terminal-failure path.
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    self._handle_task_exception(task, exc, max_retries)
                     return
                 try:
                     success = bool(getattr(result, "success", False))
@@ -737,70 +740,25 @@ class Orchestrator:
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     if success:
                         task.status = "completed"
-                    elif task.retry_attempts <= max_retries:
-                        task.status = "pending"
-                    else:
-                        task.status = "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": task.status == "completed",
-                                "summary": str(task.result or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error or "unknown error"))
-                    if task.status == "completed":
-                        self._say(f"[green]Task {task_id} completed[/green]")
-                    elif task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
                         self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
+                            Event(
+                                type=EventType.TASK_FINISHED,
+                                data={
+                                    "task": task.id,
+                                    "success": True,
+                                    "summary": str(task.result or ""),
+                                },
+                            )
                         )
+                        task_id = self._escape(task.id)
+                        self._say(f"[green]Task {task_id} completed[/green]")
                     else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                        self._conclude_task_failure(task, max_retries)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    self._handle_task_exception(task, exc, max_retries)
+                    return
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.

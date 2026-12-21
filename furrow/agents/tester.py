@@ -255,6 +255,7 @@ class TesterAgent:
             "pyproject.toml",
             "pytest.ini",
             "setup.cfg",
+            "setup.py",
             "tox.ini",
             "requirements.txt",
         ]
