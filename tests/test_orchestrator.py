@@ -513,6 +513,24 @@ async def test_console_reports_failed_task(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_console_reports_skipped_run(tmp_path, monkeypatch):
+    """A skipped run is reported as skipped, not as a pass, in the console."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    console = RecordingConsole()
+    monkeypatch.setattr(orch, "_console", lambda: console)
+    result = await orch.run()
+    printed = "\n".join(console.messages)
+    assert result.skipped is True
+    assert "Tests skipped: s" in printed
+    assert "Tests passed: s" not in printed
+
+
+@pytest.mark.asyncio
 async def test_quiet_suppresses_console_output(tmp_path, monkeypatch):
     """``quiet=True`` makes _say return early; the default still prints."""
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
