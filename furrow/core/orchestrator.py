@@ -514,7 +514,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -868,9 +868,19 @@ class Orchestrator:
                     )
                     unavailable.add(t.id)
                     continue
-                if any(d in unavailable for d in t.dependencies):
+                blocked_by = [d for d in t.dependencies if d in unavailable]
+                if blocked_by:
                     t.status = "blocked"
                     unavailable.add(t.id)
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=(
+                                f"task {t.id} blocked: dependency "
+                                f"{', '.join(blocked_by)} failed"
+                            ),
+                        )
+                    )
                     continue
                 runnable.append(t)
             await run_tasks(runnable)
