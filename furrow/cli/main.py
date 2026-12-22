@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -525,6 +526,76 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def doctor(workspace: Path | None) -> None:
+    """Diagnose the Furrow environment (Python, packages, API keys, workspace)."""
+    from importlib.metadata import distribution, PackageNotFoundError
+
+    ws = Path(workspace) if workspace else Path.cwd()
+    click.echo("Furrow doctor")
+    click.echo("=" * 40)
+
+    # Python version
+    click.echo(f"Python:      {sys.version.split()[0]}")
+    click.echo(f"Executable:  {sys.executable}")
+
+    # Furrow version
+    try:
+        dist = distribution("furrow")
+        click.echo(f"Furrow:      {dist.version}")
+    except PackageNotFoundError:
+        click.secho("Furrow:      not installed as a package", fg="yellow")
+
+    # Key dependencies
+    for pkg in ("click", "fastapi", "uvicorn", "pydantic", "anthropic", "openai",
+                "httpx", "rich", "tenacity", "structlog", "aiofiles",
+                "python-dotenv", "pytest"):
+        try:
+            d = distribution(pkg)
+            click.echo(f"  {pkg}:      {d.version}")
+        except PackageNotFoundError:
+            click.secho(f"  {pkg}:      NOT INSTALLED", fg="yellow")
+
+    # API keys
+    click.echo()
+    click.echo("API keys:")
+    for var in ("FURROW_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY",
+                "FURROW_OPENAI_API_KEY", "OPENAI_API_KEY"):
+        val = os.getenv(var)
+        if val:
+            masked = val[:4] + "*" * (len(val) - 8) + val[-4:] if len(val) > 8 else "****"
+            click.echo(f"  {var}:      set ({masked})")
+        else:
+            click.echo(f"  {var}:      not set")
+
+    # Workspace
+    click.echo()
+    click.echo(f"Workspace:   {ws}")
+    click.echo(f"  exists:    {ws.exists()}")
+    if ws.exists():
+        click.echo(f"  is dir:    {ws.is_dir()}")
+        state_file = ws / ".furrow" / "state.json"
+        click.echo(f"  state file: {state_file} (exists: {state_file.is_file()})")
+
+    # Settings
+    click.echo()
+    click.echo("Settings:")
+    click.echo(f"  provider:        {settings.provider}")
+    click.echo(f"  model:           {settings.model}")
+    click.echo(f"  max_cycles:      {settings.max_cycles}")
+    click.echo(f"  max_parallel:    {settings.max_parallel_tasks}")
+    click.echo(f"  max_worker_iters: {settings.max_worker_iterations}")
+    click.echo(f"  request_timeout: {settings.request_timeout}s")
+    click.echo(f"  command_timeout: {settings.command_timeout}s")
+    click.echo(f"  test_timeout:    {settings.test_timeout}s")
 
 
 if __name__ == "__main__":
