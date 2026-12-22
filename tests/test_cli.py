@@ -1171,3 +1171,54 @@ def test_status_does_not_treat_a_benign_stop_reason_as_an_error(
 
     assert "ERROR" not in result.output
     assert "Stopped reason: max_cycles reached" in result.output
+
+
+def test_start_quiet_propagates_quiet(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start --quiet`` sets quiet=True on the orchestrator."""
+    runner.invoke(main, ["start", "build a thing", "--quiet"])
+
+    assert fake_orchestrator.init_kwargs["quiet"] is True
+
+
+def test_start_json_implies_quiet(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start --json`` also sets quiet=True on the orchestrator."""
+    runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert fake_orchestrator.init_kwargs["quiet"] is True
+
+
+def test_resume_quiet_propagates_quiet(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """``resume --quiet`` sets quiet=True on the orchestrator."""
+    _write_state(tmp_path)
+    runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--quiet"])
+
+    assert fake_orchestrator.init_kwargs["quiet"] is True
+
+
+def test_start_without_quiet_defaults_quiet_false(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``start`` without --quiet leaves quiet at its default False."""
+    runner.invoke(main, ["start", "build a thing"])
+
+    assert fake_orchestrator.init_kwargs["quiet"] is False
+
+
+def test_resume_without_quiet_defaults_quiet_false(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """``resume`` without --quiet leaves quiet at its default False."""
+    _write_state(tmp_path)
+    runner.invoke(main, ["resume", "--workspace", str(tmp_path)])
+
+    assert fake_orchestrator.init_kwargs["quiet"] is False

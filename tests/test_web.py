@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from furrow.config import RunResult, settings
+from furrow.config import RunResult, Settings, settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import RunState, StateStore
 from furrow.web import server
@@ -835,7 +835,7 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    monkeypatch.setattr(server, "_run_settings", lambda _, **kwargs: run_settings)
 
     bus = server.EventBus()
     server._build_orchestrator("g", False, None, bus)
@@ -1004,3 +1004,226 @@ def test_index_script_resume_sends_an_empty_goal(client: TestClient) -> None:
     assert "resume: true" in handler
     assert "goal: ''" in handler
     assert "goalEl.value" not in handler
+
+
+# ---------------------------------------------------------------------------
+# Settings parity tests for the web API (POST /api/start and /ws)
+
+
+def test_run_settings_applies_all_overrides() -> None:
+    """Every override reaches the run settings; the shared settings stay unmodified."""
+    original_settings = {k: getattr(server.settings, k) for k in (
+        "max_cycles", "max_parallel_tasks", "max_worker_iterations",
+        "max_retries", "max_task_retries", "request_timeout", "command_timeout",
+        "test_timeout", "max_tokens", "model",
+    )}
+
+    run_settings = server._run_settings(
+        max_cycles=2,
+        max_parallel_tasks=3,
+        max_worker_iterations=5,
+        max_retries=1,
+        max_task_retries=2,
+        request_timeout=30.0,
+        command_timeout=60.0,
+        test_timeout=90.0,
+        max_tokens=2048,
+        model="claude-haiku-4-5",
+    )
+
+    assert run_settings.max_cycles == 2
+    assert run_settings.max_parallel_tasks == 3
+    assert run_settings.max_worker_iterations == 5
+    assert run_settings.max_retries == 1
+    assert run_settings.max_task_retries == 2
+    assert run_settings.request_timeout == 30.0
+    assert run_settings.command_timeout == 60.0
+    assert run_settings.test_timeout == 90.0
+    assert run_settings.max_tokens == 2048
+    assert run_settings.model == "claude-haiku-4-5"
+    assert run_settings.planner_model == "claude-haiku-4-5"
+    assert run_settings.worker_model == "claude-haiku-4-5"
+    assert run_settings.tester_model == "claude-haiku-4-5"
+
+    for key, expected in original_settings.items():
+        assert getattr(server.settings, key) == expected, f"shared settings mutated: {key}"
+
+
+def test_run_settings_without_overrides_returns_current_settings() -> None:
+    """Without overrides, ``_run_settings()`` returns the shared settings unchanged."""
+    assert server._run_settings() is server.settings
+
+
+def test_run_settings_rejects_out_of_range_overrides() -> None:
+    """Out-of-range values are rejected instead of silently accepted."""
+    with pytest.raises(ValidationError):
+        server._run_settings(max_parallel_tasks=0)
+    with pytest.raises(ValidationError):
+        server._run_settings(max_worker_iterations=0)
+    with pytest.raises(ValidationError):
+        server._run_settings(max_retries=-1)
+    with pytest.raises(ValidationError):
+        server._run_settings(max_task_retries=-1)
+    with pytest.raises(ValidationError):
+        server._run_settings(request_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(command_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(test_timeout=0.0)
+    with pytest.raises(ValidationError):
+        server._run_settings(max_tokens=0)
+
+
+def test_build_orchestrator_passes_all_settings_through(
+    fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_build_orchestrator`` forwards every setting override to the run."""
+    captured: dict[str, Any] = {}
+
+    def fake_run_settings(max_cycles: int | None = None, **kw: Any) -> Settings:
+        captured.update(kw)
+        captured["max_cycles"] = max_cycles
+        return server.settings
+
+    monkeypatch.setattr(server, "_run_settings", fake_run_settings)
+    bus = server.EventBus()
+    server._build_orchestrator(
+        "g", False, None, bus,
+        max_parallel_tasks=4,
+        max_worker_iterations=6,
+        max_retries=2,
+        max_task_retries=1,
+        request_timeout=40.0,
+        command_timeout=70.0,
+        test_timeout=100.0,
+        max_tokens=1024,
+        model="claude-sonnet-4",
+    )
+    assert fake_orchestrator.instances, "orchestrator must be instantiated"
+    assert captured["max_parallel_tasks"] == 4
+    assert captured["max_worker_iterations"] == 6
+    assert captured["max_retries"] == 2
+    assert captured["max_task_retries"] == 1
+    assert captured["request_timeout"] == 40.0
+    assert captured["command_timeout"] == 70.0
+    assert captured["test_timeout"] == 100.0
+    assert captured["max_tokens"] == 1024
+    assert captured["model"] == "claude-sonnet-4"
+
+
+def test_api_start_applies_all_settings_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """POST /api/start forwards every setting override to the run settings."""
+    response = client.post("/api/start", json={
+        "goal": "build it",
+        "max_cycles": 2,
+        "max_parallel_tasks": 3,
+        "max_worker_iterations": 5,
+        "max_retries": 1,
+        "max_task_retries": 2,
+        "request_timeout": 30.0,
+        "command_timeout": 60.0,
+        "test_timeout": 90.0,
+        "max_tokens": 2048,
+        "model": "claude-haiku-4-5",
+    })
+
+    assert response.status_code == 200
+    assert fake_orchestrator.instances, "the run must have started"
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.max_cycles == 2
+    assert settings.max_parallel_tasks == 3
+    assert settings.max_worker_iterations == 5
+    assert settings.max_retries == 1
+    assert settings.max_task_retries == 2
+    assert settings.request_timeout == 30.0
+    assert settings.command_timeout == 60.0
+    assert settings.test_timeout == 90.0
+    assert settings.max_tokens == 2048
+    assert settings.model == "claude-haiku-4-5"
+
+
+def test_api_start_rejects_out_of_range_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Out-of-range overrides are rejected with 422 by the request model and no run is started.
+
+    Pydantic v2 validation errors on the request body are returned as 422 by
+    FastAPI before the orchestrator is ever built.
+    """
+    bad_payloads = [
+        {"goal": "x", "max_parallel_tasks": 0},
+        {"goal": "x", "max_worker_iterations": 0},
+        {"goal": "x", "max_retries": -1},
+        {"goal": "x", "max_task_retries": -1},
+        {"goal": "x", "request_timeout": 0.0},
+        {"goal": "x", "command_timeout": 0.0},
+        {"goal": "x", "test_timeout": 0.0},
+        {"goal": "x", "max_tokens": 0},
+        {"goal": "x", "max_cycles": -1},
+    ]
+    for payload in bad_payloads:
+        response = client.post("/api/start", json=payload)
+        assert response.status_code == 422, (
+            f"unexpected status for {payload}: {response.status_code}"
+        )
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_applies_all_settings_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The websocket path forwards every setting override to the run settings."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({
+            "goal": "g",
+            "max_cycles": 2,
+            "max_parallel_tasks": 3,
+            "max_worker_iterations": 5,
+            "max_retries": 1,
+            "max_task_retries": 2,
+            "request_timeout": 30.0,
+            "command_timeout": 60.0,
+            "test_timeout": 90.0,
+            "max_tokens": 2048,
+            "model": "claude-haiku-4-5",
+        })
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.max_cycles == 2
+    assert settings.max_parallel_tasks == 3
+    assert settings.max_worker_iterations == 5
+    assert settings.max_retries == 1
+    assert settings.max_task_retries == 2
+    assert settings.request_timeout == 30.0
+    assert settings.command_timeout == 60.0
+    assert settings.test_timeout == 90.0
+    assert settings.max_tokens == 2048
+    assert settings.model == "claude-haiku-4-5"
+
+
+def test_websocket_rejects_out_of_range_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Out-of-range websocket overrides are rejected with an error frame and no run."""
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "max_parallel_tasks": 0})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "max_parallel_tasks" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
