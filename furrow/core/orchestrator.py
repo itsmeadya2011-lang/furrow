@@ -514,7 +514,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -856,10 +856,11 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
-                if t.status == "failed":
+                if t.status in {"failed", "blocked"}:
                     # The retry budget was exhausted in an earlier cycle and the
                     # plan kept the task unchanged: it stays failed and is not
-                    # executed again.
+                    # executed again. Blocked tasks are also skipped: they keep
+                    # their blocked status and their dependents stay blocked.
                     self.event_bus.emit(
                         Event(
                             type=EventType.LOG,

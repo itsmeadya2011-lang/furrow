@@ -1864,3 +1864,148 @@ async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, mon
     # Normal resume: the loop runs and stops on max_cycles, not on rejection.
     assert not result.stopped_reason.startswith("plan rejected")
     assert result.cycles == settings.max_cycles
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_is_not_executed_again(tmp_path, monkeypatch):
+    """A task that is blocked (failed dependency) must not be re-run in a
+    later cycle even though its status is preserved across the merge."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "1":
+                return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="1", description="one")
+    t2 = TaskModel(id="2", description="two", dependencies=["1"])
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    # Cycle 1: t1 fails, t2 is blocked.
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert by_id["1"] == "failed"
+    assert by_id["2"] == "blocked"
+    assert calls == ["1"]
+
+    # Cycle 2: the merge preserves t2's blocked status; it must not run again.
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="1", description="one", dependencies=[]),
+        TaskModel(id="2", description="two", dependencies=["1"]),
+    ])
+    orch.tester = FakeTester(passed=False)
+    result2 = await orch.run()
+    assert by_id["1"] == "failed"  # exhausted budget stays failed
+    assert by_id["2"] == "blocked"  # blocked stays blocked
+    # t2 was not executed again: calls still only contain "1" from cycle 1.
+    assert calls == ["1"]
+
+
+@pytest.mark.asyncio
+async def test_planner_parse_failure_is_retried_once_then_raises(tmp_path, monkeypatch):
+    """The planner retries once with stricter instructions on parse failure,
+    then propagates the error."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+
+    class AlwaysBadPlanner:
+        calls = 0
+
+        async def plan(self, goal, context=""):
+            AlwaysBadPlanner.calls += 1
+            return "not json at all"
+
+    orch.planner = AlwaysBadPlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert AlwaysBadPlanner.calls == 2  # original + one retry
+    assert result.stopped_reason.startswith("planner failed")
+    assert result.error == result.stopped_reason
+
+
+@pytest.mark.asyncio
+async def test_resume_rejected_plan_stops_without_replanning(tmp_path, monkeypatch):
+    """A persisted plan rejection means resume stops immediately instead of
+    replanning the same bad plan."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+
+    # Persist a rejected-plan state directly.
+    store.save(RunState(
+        goal="g", original_goal="g", cycles=0,
+        stopped_reason="plan rejected: duplicate task ids: dup",
+    ))
+
+    planner_calls = 0
+
+    class GoodPlanner:
+        async def plan(self, goal, context=""):
+            nonlocal planner_calls
+            planner_calls += 1
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+
+    orch = Orchestrator(goal="x", settings=settings, state_store=store, resume=True)
+    assert orch._resume_rejected is True
+    orch.planner = GoodPlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "plan rejected: duplicate task ids: dup"
+    assert result.error == result.stopped_reason
+    assert planner_calls == 0  # the planner was not consulted again
+
+
+@pytest.mark.asyncio
+async def test_persist_on_cancel_partial_cycle(tmp_path, monkeypatch):
+    """Cancellation mid-cycle (before the cycle completes) persists the last
+    completed cycle's metadata with stopped_reason='run cancelled'."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+
+    runner = asyncio.create_task(orch.run())
+    # Cancel immediately, before the first cycle completes.
+    await asyncio.sleep(0.01)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "run cancelled"
+
+
+@pytest.mark.asyncio
+async def test_state_save_failure_emits_error_and_no_state_saved(tmp_path, monkeypatch):
+    """A failed state save emits an ERROR event naming the path, does not emit
+    STATE_SAVED, and does not crash the run."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+
+    def boom(state):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "save", boom)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert isinstance(result, RunResult)
+    events = drain(q)
+    errors = [e for e in events if e.type == EventType.ERROR]
+    assert errors, "a failed state save must emit an ERROR event"
+    assert any("disk full" in e.message and str(store.path) in e.message for e in errors)
+    assert not [e for e in events if e.type == EventType.STATE_SAVED]
