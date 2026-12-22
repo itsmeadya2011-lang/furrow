@@ -662,6 +662,9 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "shutdown -h now",
         "git push --force",
         "git push -f origin main",
+        "git push --mirror",
+        "git push --prune origin",
+        "git push --delete origin old-branch",
         "echo hacked > /etc/passwd",
         "chmod -R 777 /",
         "chmod -r 777 /",
@@ -1048,12 +1051,13 @@ def test_is_command_denied_wrapper_bypass(tmp_path):
 
 
 def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
-    """Wrapper-aware write detection and force-push detection stay exact.
+    """Wrapper-aware write detection and ref-rewriting push detection stay exact.
 
     ``tee`` writes through a path argument, so it must be resolved through the
     wrapper (``sudo``/``env``/``command``) to its real program and targets. A
-    force push must only be denied for an actual ``git ... push`` carrying a
-    force flag, not merely because ``push`` or ``-f`` appear somewhere.
+    push must only be denied for an actual ``git ... push`` carrying a force or
+    ref-rewriting flag (``--mirror``/``--prune``/``--delete``), not merely
+    because ``push`` or a flag-looking token appears somewhere.
     """
     denied_commands = [
         "sudo tee /etc/passwd",
@@ -1070,6 +1074,39 @@ def test_is_command_denied_wrapper_aware_tee_and_force_push(tmp_path):
         "git push origin main",
     ]
 
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
+def test_is_command_denied_git_push_ref_updates(tmp_path):
+    """Ref-rewriting pushes are denied, not just explicit force pushes.
+
+    ``--mirror``/``--prune``/``--delete`` (and the short ``-d``) update or
+    delete remote refs just as a force push does, so they must not be usable
+    to bypass the guard. Ordinary fast-forward pushes and dry-run/verification
+    options stay allowed.
+    """
+    denied_commands = [
+        "git push --mirror",
+        "git push --mirror origin main",
+        "git push --prune origin",
+        "git push --delete origin old-branch",
+        "git push -d origin old-branch",
+        "git -C repo push --mirror",
+        "git --git-dir=/repo push --prune",
+        "sudo git push --delete origin old-branch",
+        "env GIT_DIR=/repo git push -d origin old-branch",
+        "sh -c 'git push --mirror'",
+    ]
+    allowed_commands = [
+        "git push origin main",
+        "git push --dry-run origin main",
+        "git push --atomic origin main",
+        "git push --no-verify origin main",
+        "git -c core.pager=cat push origin main",
+    ]
     for cmd in denied_commands:
         assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
     for cmd in allowed_commands:

@@ -648,54 +648,93 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 
 
-def _git_subcommand(args: list[str]) -> str | None:
-    """Return the git subcommand, skipping global options that take a value."""
-    VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
-                  "--exec-path"}
+# Global git options that consume a separate value token before the
+# subcommand (``-c``/``-C`` and the long forms). Skipping them keeps a global
+# option value that merely looks like a flag from being mistaken for a push
+# option.
+_GIT_GLOBAL_VALUE_OPTS = frozenset(
+    {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+)
+
+# Push options that rewrite or delete remote refs. They are denied together
+# with force pushes so a bulk ref update cannot bypass the force-push guard.
+_DANGEROUS_PUSH_FLAGS = frozenset({"--mirror", "--prune", "--delete"})
+
+
+def _git_subcommand_index(args: list[str]) -> int | None:
+    """Return the index of git's subcommand, or None when it is unknown.
+
+    Global options and their values are skipped, so ``git -C repo push`` and
+    ``git --git-dir=/repo push`` are recognised while a global option value
+    that looks like a flag is not mistaken for the subcommand. No subcommand
+    can follow the ``--`` option terminator, so that returns None.
+    """
     i = 0
     while i < len(args):
-        t = args[i]
-        if t == "--":
-            i += 1
-            continue
-        if t.startswith("--"):
-            if "=" in t:
+        token = args[i]
+        if token == "--":
+            return None
+        if token.startswith("--"):
+            if "=" in token:
                 i += 1
                 continue
-            if t in VALUE_OPTS:
+            if token in _GIT_GLOBAL_VALUE_OPTS:
                 i += 2
                 continue
             i += 1
             continue
-        if t.startswith("-"):
-            if t in VALUE_OPTS or t in ("-C", "-c"):
+        if token.startswith("-") and token != "-":
+            if token in _GIT_GLOBAL_VALUE_OPTS:
                 i += 2
                 continue
             i += 1
             continue
-        return t
+        return i
     return None
 
 
-def _is_force_push(segment: str, normalized: str) -> bool:
-    """Report whether a segment is a git force push."""
+def _git_subcommand(args: list[str]) -> str | None:
+    """Return the git subcommand, or None when it cannot be determined."""
+    index = _git_subcommand_index(args)
+    return args[index] if index is not None else None
+
+
+def _git_push_args(args: list[str]) -> list[str] | None:
+    """Return the arguments after a ``git push`` subcommand, or None."""
+    index = _git_subcommand_index(args)
+    if index is None or args[index] != "push":
+        return None
+    return args[index + 1 :]
+
+
+def _is_dangerous_push(segment: str) -> bool:
+    """Report whether a segment is a git push that rewrites or deletes refs.
+
+    This covers force pushes (``--force``/``--force-with-lease``/``-f`` and
+    ``+ref``/``HEAD:+ref`` refspecs) as well as the options that update or
+    delete refs wholesale (``--mirror``, ``--prune``, ``--delete``/``-d``), so
+    a bulk ref update cannot bypass the force-push guard.
+    """
     parsed = _program_and_args(segment)
     if parsed is None:
         return False
     name, args = parsed
     if name != "git":
         return False
-    sub = _git_subcommand(args)
-    if sub != "push":
+    push_args = _git_push_args(args)
+    if push_args is None:
         return False
-    push_args = args
-    # find push args after subcommand? use all args; flags may appear anywhere
-    # Covers --force, --force-with-lease and --force-with-lease=<ref>.
+    # --force, --force-with-lease and --force-with-lease=<ref> all start with
+    # --force; --force-if-includes is refused too (fail closed).
     if any(a.lower().startswith("--force") for a in push_args):
         return True
-    if any(a.lower() == "-f" for a in push_args):
+    if any(_is_short_flag_cluster(a) and "f" in a[1:] for a in push_args):
         return True
-    # A "+" refspec forces the update on the remote
+    if any(a.lower() in _DANGEROUS_PUSH_FLAGS for a in push_args):
+        return True
+    if any(_is_short_flag_cluster(a) and "d" in a[1:] for a in push_args):
+        return True
+    # A "+" refspec forces the update on the remote.
     return any(a.startswith("+") or ":+" in a for a in push_args)
 
 
@@ -861,8 +900,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         if _has_inline_code_flag(name, args):
             return True
 
-    # DENY a force push
-    if _is_force_push(segment, normalized):
+    # DENY a force/ref-rewriting push
+    if _is_dangerous_push(segment):
         return True
 
     # DENY a redirection or a file-writing argument that escapes the workspace
