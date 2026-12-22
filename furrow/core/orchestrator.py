@@ -514,7 +514,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -870,6 +870,13 @@ class Orchestrator:
                     continue
                 if any(d in unavailable for d in t.dependencies):
                     t.status = "blocked"
+                    unavailable.add(t.id)
+                    continue
+                if t.status == "blocked":
+                    # A task that entered this cycle already blocked stays
+                    # blocked: its retry budget and dependency outcome are
+                    # preserved, and it must not be re-executed. Its
+                    # dependents are also unavailable.
                     unavailable.add(t.id)
                     continue
                 runnable.append(t)
