@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+import furrow
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -230,6 +232,7 @@ def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = Fa
 
 
 @click.group()
+@click.version_option(furrow.__version__, prog_name="furrow")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
@@ -397,6 +400,78 @@ def reset(workspace: Path | None) -> None:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def doctor(workspace: Path | None) -> None:
+    """Check the Furrow installation and configuration for common issues."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+
+    click.echo(f"Furrow version: {furrow.__version__}")
+    click.echo(f"Python: {sys.version.split()[0]}")
+    click.echo(f"Workspace: {run_settings.workspace}")
+    click.echo(f"State file: {store.path}")
+
+    issues: list[str] = []
+
+    # Workspace checks
+    ws = run_settings.workspace
+    if not ws.exists():
+        issues.append(f"Workspace does not exist: {ws}")
+    elif not ws.is_dir():
+        issues.append(f"Workspace is not a directory: {ws}")
+
+    # State file checks
+    if store.exists():
+        state = store.load()
+        if state is None:
+            issues.append("State file exists but is corrupt or unreadable")
+        else:
+            click.echo(
+                f"State: {state.cycles} cycle(s), "
+                f"{len(state.tasks)} task(s), "
+                f"{state.tests_run} test run(s)"
+            )
+            if state.stopped_reason:
+                click.echo(f"  Stopped reason: {state.stopped_reason}")
+    else:
+        click.echo("State: none (no saved run)")
+
+    # Settings checks
+    click.echo(f"Provider: {run_settings.provider}")
+    click.echo(f"Model: {run_settings.model}")
+    click.echo(f"Planner model: {run_settings.planner_model}")
+    click.echo(f"Worker model: {run_settings.worker_model}")
+    click.echo(f"Tester model: {run_settings.tester_model}")
+    click.echo(f"Max parallel tasks: {run_settings.max_parallel_tasks}")
+    click.echo(f"Max cycles: {run_settings.max_cycles} (0 = unlimited)")
+    click.echo(f"Max task retries: {run_settings.max_task_retries}")
+    click.echo(f"Request timeout: {run_settings.request_timeout}s")
+    click.echo(f"Command timeout: {run_settings.command_timeout}s")
+    click.echo(f"Test timeout: {run_settings.test_timeout}s")
+
+    # API key checks
+    anthropic_key = run_settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
+    openai_key = run_settings.openai_api_key or os.getenv("OPENAI_API_KEY")
+    if run_settings.provider == "anthropic" and not anthropic_key:
+        issues.append("ANTHROPIC_API_KEY is not set (required for anthropic provider)")
+    if run_settings.provider == "openai" and not openai_key:
+        issues.append("OPENAI_API_KEY is not set (required for openai provider)")
+
+    if issues:
+        click.secho("\nIssues found:", fg="red", bold=True)
+        for issue in issues:
+            click.secho(f"  - {issue}", fg="red")
+        sys.exit(1)
+    else:
+        click.secho("\nNo issues found.", fg="green")
 
 
 @main.command()
