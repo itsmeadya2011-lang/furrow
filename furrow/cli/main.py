@@ -153,6 +153,8 @@ def _print_state(state: RunState) -> None:
     click.echo(f"  Original goal: {state.original_goal}")
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
+    if state.stopped_reason:
+        click.echo(f"  Stopped:       {state.stopped_reason}")
     click.echo(f"  Updated:       {state.updated_at}")
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))

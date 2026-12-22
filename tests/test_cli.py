@@ -1131,3 +1131,37 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_prints_stopped_reason(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command surfaces the persisted stopped_reason when one exists."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        stopped_reason="no progress",
+        tasks=[TaskModel(id="t1", description="do the thing", status="failed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Stopped: no progress" in result.output
+
+
+def test_status_omits_stopped_reason_when_empty(runner: CliRunner, tmp_path: Path) -> None:
+    """The status command does not print a Stopped line when stopped_reason is blank."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        stopped_reason="",
+        tasks=[TaskModel(id="t1", description="do the thing", status="completed")],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Stopped:" not in result.output
