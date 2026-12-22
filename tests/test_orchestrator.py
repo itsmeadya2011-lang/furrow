@@ -1864,3 +1864,44 @@ async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, mon
     # Normal resume: the loop runs and stops on max_cycles, not on rejection.
     assert not result.stopped_reason.startswith("plan rejected")
     assert result.cycles == settings.max_cycles
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_skipped_task_is_rerun(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [TaskModel(id="t1", description="do t1", status="skipped")]
+    plan = Plan(
+        tasks=[TaskModel(id="t1", description="do t1", files=[], dependencies=[])],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_reject_plan_state_save_failure_emits_error(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "save", boom)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert result.stopped_reason.startswith("plan rejected")
+    events = drain(q)
+    errors = [e for e in events if e.type == EventType.ERROR]
+    assert any(
+        "disk full" in e.message and str(store.path) in e.message for e in errors
+    )

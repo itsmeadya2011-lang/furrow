@@ -514,9 +514,10 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
+                    # "pending", "skipped", or any unknown status: re-run the task.
                     pt.status = "pending"
                 old.description = pt.description
                 old.files = pt.files
