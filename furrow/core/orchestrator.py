@@ -140,6 +140,7 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        self._accumulate_usage()
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,

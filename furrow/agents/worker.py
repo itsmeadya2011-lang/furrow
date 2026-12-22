@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 from pathlib import Path
 from typing import Any
 
 from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
+from furrow.core.process import kill_process_tree
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 from furrow.logging import get_logger
 
@@ -1264,7 +1263,7 @@ class WorkerAgent:
             if not done:
                 # Timed out: kill the whole process tree, then drain whatever output
                 # was buffered before the kill instead of discarding it.
-                await self._kill_process_tree(proc, new_session)
+                await kill_process_tree(proc, new_session)
                 try:
                     stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
                 except asyncio.TimeoutError:
@@ -1279,7 +1278,7 @@ class WorkerAgent:
             # behind, mutating the workspace after the user asked it to stop.
             if not communicate_task.done():
                 communicate_task.cancel()
-            await self._kill_process_tree(proc, new_session)
+            await kill_process_tree(proc, new_session)
             raise
         combined = self._format_command_output(stdout, stderr)
         if not done:
@@ -1303,27 +1302,3 @@ class WorkerAgent:
         if len(combined) > cap:
             combined = "[... output truncated ...]\n" + combined[-cap:]
         return combined
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process, new_session: bool) -> None:
-        """Kill a timed-out command together with every process it spawned."""
-        if new_session:
-            try:
-                pgid = os.getpgid(proc.pid)
-            except (OSError, AttributeError):
-                pgid = None
-            if pgid is not None:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (OSError, AttributeError):
-                    pass
-                else:
-                    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-                        await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    return
-        # Fallback: no process group available (or killing it failed).
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        # Reap the killed child so it does not linger as a zombie.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            await proc.wait()
