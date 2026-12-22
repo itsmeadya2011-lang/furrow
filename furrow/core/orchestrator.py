@@ -140,6 +140,12 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        active = (
+            [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
+        )
+        files_changed = sorted(
+            {f for t in active for f in (getattr(t, "files_changed", None) or [])}
+        )
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -149,6 +155,7 @@ class Orchestrator:
             "usage": self._usage.model_dump(),
             "tests_run": self._tests_run,
             "error": self._run_error or None,
+            "files_changed": files_changed,
         }
 
     def _console(self) -> Any:
@@ -632,6 +639,7 @@ class Orchestrator:
         self.event_bus.emit(Event(type=EventType.ERROR, message=f"plan rejected: {reason}"))
         self._stopped_reason = f"plan rejected: {reason}"
         self._run_error = self._stopped_reason
+        self._resume_rejected = True
         self._last_test_passed = None
         self.cycles -= 1
         self._accumulate_usage()
