@@ -439,6 +439,61 @@ def test_websocket_applies_a_valid_max_cycles_override(
     assert run_settings.max_cycles == 2
 
 
+def test_websocket_resume_uses_the_persisted_original_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], isolated_server: Path
+) -> None:
+    """A websocket resume with a different goal runs the saved original goal.
+
+    Regression test for the bug where the websocket resume used the typed goal
+    instead of the persisted ``original_goal``.
+    """
+    store = StateStore(isolated_server / ".furrow" / "state.json")
+    store.save(RunState(goal="amended goal", original_goal="ship it", cycles=1))
+
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "typed goal", "resume": True})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert messages, "the server must answer instead of hanging"
+    assert fake_orchestrator.instances, "the resumed run must have started"
+    kwargs = fake_orchestrator.init_kwargs
+    assert kwargs["goal"] == "ship it"
+    assert kwargs["resume"] is True
+    assert messages[-1]["type"] == "done"
+
+
+def test_websocket_resume_without_state_rejects_a_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A websocket resume without a saved state errors out and starts nothing.
+
+    Regression test for the bug where a foreign run could be started under the
+    ``resume`` flag from the websocket path.
+    """
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "new goal", "resume": True})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "no goal to resume" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
 def test_api_status_reports_not_running_after_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -815,6 +870,45 @@ def test_api_start_resume_without_state_returns_400(
     assert fake_orchestrator.instances == [], "no run may be started"
 
 
+def test_api_start_resume_ignores_a_different_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], isolated_server: Path
+) -> None:
+    """Resume always continues the saved run with its original goal.
+
+    Regression test for the bug where a typed goal silently replaced the
+    persisted goal (and, without a state, a foreign run could be started under
+    the ``resume`` flag).
+    """
+    store = StateStore(isolated_server / ".furrow" / "state.json")
+    store.save(RunState(goal="amended goal", original_goal="ship it", cycles=1))
+
+    response = client.post("/api/start", json={"goal": "typed goal", "resume": True})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["resume"] is True
+
+
+def test_api_start_resume_without_state_rejects_a_goal(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Resume without a saved state rejects a supplied goal and starts nothing.
+
+    Regression test for the bug where a foreign run could be started under the
+    ``resume`` flag when no saved state existed.
+    """
+    response = client.post("/api/start", json={"goal": "new goal", "resume": True})
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert body["error"] == "no goal to resume"
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:
     """POST /api/stop with no run in progress returns 200 with stopped False."""
     response = client.post("/api/stop")
@@ -894,3 +988,19 @@ def test_index_script_renders_cycle_finished(client: TestClient) -> None:
     body = client.get("/").text
     assert "cycle_finished" in body
     assert "type === 'cycle_finished'" in body
+
+
+def test_index_script_resume_sends_an_empty_goal(client: TestClient) -> None:
+    """Resume must not send the goal-box text; the server resolves the saved goal.
+
+    Regression test for the bug where the Resume button submitted the typed
+    goal alongside ``resume: true``.
+    """
+    script = _inline_script(client)
+
+    start = script.index("document.getElementById('resume').onclick")
+    handler = script[start : script.index("};", start)]
+
+    assert "resume: true" in handler
+    assert "goal: ''" in handler
+    assert "goalEl.value" not in handler

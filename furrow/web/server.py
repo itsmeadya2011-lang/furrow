@@ -434,7 +434,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     connect({ goal: goalEl.value, resume: false });
   };
   document.getElementById('resume').onclick = function () {
-    connect({ goal: goalEl.value, resume: true });
+    // Resume continues the last saved run; the server resolves its goal.
+    connect({ goal: '', resume: true });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;
@@ -477,6 +478,27 @@ def _reset_registry() -> None:
 def _state_store() -> StateStore:
     """Store for the persisted run state of the current settings."""
     return StateStore(settings.state_path())
+
+
+def _resolve_run_goal(goal: str, resume: bool) -> tuple[str | None, str | None]:
+    """Resolve the goal a request should run with.
+
+    A fresh run uses the supplied goal (it must not be blank). A resumed run
+    always continues the saved run with its original goal: any goal in the
+    request is ignored, and without a saved run there is nothing to resume,
+    so the request is rejected instead of starting a foreign or empty run
+    under the ``resume`` flag.
+    """
+    if not resume:
+        stripped = goal.strip()
+        if not stripped:
+            return None, "goal is required"
+        return stripped, None
+    state = _state_store().load()
+    persisted = (state.original_goal or state.goal) if state is not None else ""
+    if not persisted:
+        return None, "no goal to resume"
+    return persisted, None
 
 
 def _run_settings(max_cycles: int | None) -> Settings:
@@ -632,20 +654,12 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=409,
             content={"started": False, "error": "a run is already in progress"},
         )
-    goal = request.goal.strip()
-    if not goal and not request.resume:
-        return JSONResponse(
-            status_code=400,
-            content={"started": False, "error": "goal is required"},
-        )
-    if not goal:
-        state = _state_store().load()
-        goal = state.original_goal if state is not None else ""
-        if not goal:
-            return JSONResponse(
-                status_code=400,
-                content={"started": False, "error": "no goal to resume"},
-            )
+    goal, error = _resolve_run_goal(request.goal, request.resume)
+    if error is not None:
+        return JSONResponse(status_code=400, content={"started": False, "error": error})
+    # A None goal only ever comes together with an error; this keeps the
+    # narrowed type for the orchestrator call below.
+    assert goal is not None
     bus = EventBus()
     try:
         orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
@@ -709,18 +723,20 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except ValueError:
             await _send_error(websocket, "expected a JSON object with a goal")
             return
-        goal = request.goal.strip()
-        resume = request.resume
-        if not goal and not resume:
-            await _send_error(websocket, "goal is required")
-            return
         if _CURRENT.get("running"):
             # A run is already in flight: refuse to start a second one instead
             # of overwriting the registry entry of the running one.
             await _send_error(websocket, "a run is already in progress")
             return
+        goal, error = _resolve_run_goal(request.goal, request.resume)
+        if error is not None:
+            await _send_error(websocket, error)
+            return
+        # A None goal only ever comes together with an error; this keeps the
+        # narrowed type for the orchestrator call below.
+        assert goal is not None
         try:
-            orchestrator = _build_orchestrator(goal, resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.

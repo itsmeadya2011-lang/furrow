@@ -107,7 +107,7 @@ The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000
 
 A task status comes from the LLM-planned task, so it is untrusted input: the UI maps it through a fixed set of known statuses (`pending`, `running`, `completed`, `failed`, `blocked`, `skipped`) with an `unknown` fallback before it is used in a CSS class name, and the status text itself is still written with `textContent`.
 
-The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
+The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. A resumed run always continues the saved run with its original goal (a goal supplied alongside `resume` is ignored), and resuming without saved state returns an error instead of starting a foreign run. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
 
 ## Configuration
 
