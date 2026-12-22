@@ -302,14 +302,14 @@ def _short_cluster_has(token: str, letters: str) -> bool:
 
 
 def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
-    """Report whether an ``rm`` invocation recursively forces outside the workspace.
+    """Report whether an ``rm`` invocation deletes something outside the workspace.
 
-    Only a command that is both recursive and forced is dangerous. Each target
-    is denied if it contains a shell expansion (``$`` or a backtick) or resolves
-    outside of the workspace.
+    Every target is denied when it contains a shell expansion (``$`` or a
+    backtick) that cannot be resolved statically, or when it resolves outside
+    of the workspace.  Deleting even a single file outside the workspace is
+    just as destructive as a recursive ``rm -rf``, so the old
+    recursive-and-forced-only rule is replaced by a check on every target.
     """
-    recursive = False
-    force = False
     targets: list[str] = []
     options_done = False
     for token in args:
@@ -319,27 +319,17 @@ def _is_dangerous_rm(args: list[str], workspace: Path) -> bool:
         if token == "--":
             options_done = True
             continue
-        if token == "--recursive":
-            recursive = True
-            continue
-        if token == "--force":
-            force = True
-            continue
-        if token.startswith("--"):
-            continue
+        # Options never take a value in ``rm`` (long options such as
+        # ``--interactive=once`` carry it attached), so anything starting with
+        # ``-`` is an option and not a target.
         if token.startswith("-"):
-            if _short_cluster_has(token, "rR"):
-                recursive = True
-            if _short_cluster_has(token, "f"):
-                force = True
             continue
         targets.append(token)
-    if recursive and force:
-        for target in targets:
-            if "$" in target or "`" in target:
-                return True
-            if not _target_inside_workspace(target, workspace):
-                return True
+    for target in targets:
+        if "$" in target or "`" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
     return False
 
 

@@ -969,6 +969,32 @@ def test_is_command_denied_rm_token_aware(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_rm_any_outside_target(tmp_path):
+    """Every ``rm`` target outside the workspace is denied, not only
+    recursive-and-forced deletions: removing a single file outside the
+    workspace is just as destructive as ``rm -rf``."""
+    outside = tmp_path.parent / "furrow-outside.txt"
+    denied_commands = [
+        f"rm {outside}",
+        f"rm -f {outside}",
+        f"rm -- {outside}",
+        "rm ../outside.txt",
+        "rm -i ../outside.txt",
+        "rm -rf ../outside.txt",
+    ]
+    allowed_commands = [
+        "rm build",
+        "rm -f build",
+        "rm -- build",
+        "rm -rf build",
+        "rm -rf -- build",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_chmod_token_aware(tmp_path):
     """Recursive ``chmod`` outside the workspace is caught token-aware."""
     denied_commands = [

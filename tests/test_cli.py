@@ -1131,3 +1131,43 @@ def test_status_prints_last_test_summary(runner: CliRunner, tmp_path: Path) -> N
     assert result.exit_code == 0
     assert "Last test:" in result.output
     assert "3 tests failed: test_a, test_b, test_c" in result.output
+
+
+def test_status_reports_a_persisted_hard_error(runner: CliRunner, tmp_path: Path) -> None:
+    """A rejected plan / planner failure persisted in the state must be shown
+    as an error, not as "NOT RUN - no tests were executed."."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=0,
+        stopped_reason="plan rejected: dependency cycle",
+        last_passed=None,
+        last_skipped=False,
+        last_summary="",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "ERROR - run stopped with an error." in result.output
+    assert "plan rejected: dependency cycle" in result.output
+    assert "NOT RUN" not in result.output
+
+
+def test_status_does_not_treat_a_benign_stop_reason_as_an_error(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """Benign stop reasons are printed but must not turn the result into ERROR."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        stopped_reason="max_cycles reached",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert "ERROR" not in result.output
+    assert "Stopped reason: max_cycles reached" in result.output

@@ -147,6 +147,21 @@ def _print_summary(result: RunResult) -> None:
         click.echo(f"  Summary: {result.summary}")
 
 
+def _persisted_error(state: RunState) -> str | None:
+    """Return the persisted hard error, if the run ended in one.
+
+    A run that ended with a planner/execution/tester failure or a rejected
+    plan is an error even when no test ran, so the status output must not
+    fall back to "NOT RUN". Benign stop reasons (max cycles, goal complete,
+    cancellation) are not errors.
+    """
+    reason = str(getattr(state, "stopped_reason", "") or "")
+    for prefix in ("plan rejected:", "planner failed:", "execute failed:", "tester failed:"):
+        if reason.startswith(prefix):
+            return reason
+    return None
+
+
 def _print_state(state: RunState) -> None:
     """Print the persisted run state."""
     click.echo("Furrow run status")
@@ -157,9 +172,15 @@ def _print_state(state: RunState) -> None:
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))
     passed = getattr(state, "last_passed", None)
-    text, colour = _result_line(passed=passed, skipped=skipped, tests_run=tests_run)
+    error = _persisted_error(state)
+    text, colour = _result_line(
+        passed=passed, skipped=skipped, tests_run=tests_run, error=error
+    )
     click.echo(f"  Tests run:     {tests_run}")
     click.secho(f"  Result:        {text}", fg=colour)
+    stopped_reason = str(getattr(state, "stopped_reason", "") or "")
+    if stopped_reason:
+        click.echo(f"  Stopped reason: {stopped_reason}")
     last_summary = " ".join((getattr(state, "last_summary", "") or "").split())
     if last_summary:
         click.echo(f"  Last test:     {last_summary}")
