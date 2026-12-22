@@ -693,6 +693,7 @@ class Orchestrator:
                     # the same retry / terminal-failure path.
                     task.attempts += 1
                     task.retry_attempts += 1
+                    task.result = None
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     task.status = "pending" if task.retry_attempts <= max_retries else "failed"
@@ -769,6 +770,7 @@ class Orchestrator:
                 except Exception as exc:
                     task.attempts += 1
                     task.retry_attempts += 1
+                    task.result = None
                     task.error = f"{type(exc).__name__}: {exc}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     task.status = "pending" if task.retry_attempts <= max_retries else "failed"

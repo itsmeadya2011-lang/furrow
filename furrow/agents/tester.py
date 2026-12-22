@@ -278,8 +278,8 @@ class TesterAgent:
         if makefile.is_file():
             try:
                 content = makefile.read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
-                pass
+            except (OSError, UnicodeError) as exc:
+                logger.warning("Could not read Makefile: %s", exc)
             else:
                 for line in content.splitlines():
                     if re.match(r"^test\s*:", line):

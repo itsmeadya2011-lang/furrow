@@ -396,6 +396,9 @@ def status(workspace: Path | None, as_json: bool) -> None:
             )
         )
         return
+    if store.exists() and state is None:
+        click.secho("State file exists but could not be read (corrupt).", fg="red")
+        sys.exit(1)
     if state is None:
         click.echo("No furrow run state found.")
         return
