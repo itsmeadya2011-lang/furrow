@@ -77,6 +77,18 @@ def test_detect_command_unreadable_package_json_falls_back(tmp_path):
     assert cmd == ["npm", "test", "--silent"]
 
 
+def test_detect_command_non_object_package_json_falls_back(tmp_path):
+    """A package.json that is valid JSON but not an object must not crash.
+
+    ``json.load`` can return a list, string, number or null; detection must
+    fall back instead of raising ``AttributeError`` on ``.get``.
+    """
+    (tmp_path / "package.json").write_text('["not", "an", "object"]')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
 def test_detect_command_valid_package_json_with_test_script(tmp_path):
     """A valid package.json with a test script returns the npm fallback."""
     (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest"}}')

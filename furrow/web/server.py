@@ -115,6 +115,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; gap: .8rem; font-size: .85rem; color: #8a93a5;
     margin-bottom: .4rem; flex-wrap: wrap;
   }
+  .panel-files {
+    font-size: .8rem; color: #8a93a5; margin: 0 0 .4rem;
+    word-break: break-all;
+  }
+  .panel-files b { color: #d7dae0; }
+  .panel-times {
+    display: flex; gap: .8rem; font-size: .8rem; color: #8a93a5;
+    margin: 0 0 .4rem; flex-wrap: wrap;
+  }
+  .panel-times b { color: #d7dae0; }
   .panel-result {
     margin: 0 0 .3rem; font-size: .9rem; color: #57d38c;
     white-space: pre-wrap;
@@ -257,6 +267,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+
+      const filesChanged = (task.files_changed && task.files_changed.length) ? task.files_changed.join(', ') : '';
+      if (filesChanged) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        filesEl.innerHTML = '<b>files:</b> ' + filesChanged;
+        panel.appendChild(filesEl);
+      }
+
+      const startedAt = text(task.started_at);
+      const finishedAt = text(task.finished_at);
+      if (startedAt || finishedAt) {
+        const timesEl = document.createElement('div');
+        timesEl.className = 'panel-times';
+        if (startedAt) {
+          const s = document.createElement('span');
+          s.innerHTML = '<b>started:</b> ' + startedAt;
+          timesEl.appendChild(s);
+        }
+        if (finishedAt) {
+          const f = document.createElement('span');
+          f.innerHTML = '<b>finished:</b> ' + finishedAt;
+          timesEl.appendChild(f);
+        }
+        panel.appendChild(timesEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);

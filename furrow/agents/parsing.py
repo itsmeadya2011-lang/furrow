@@ -225,7 +225,7 @@ def parse_test_result(text: str) -> TestResult:
                 passed = True
             else:
                 m_success = re.search(
-                    r"\b(no failures?|0 failed|all tests passed|tests passed|success)\b",
+                    r"\b(no failures?|0 failed|all tests passed|tests passed|successful)\b",
                     lower,
                 )
                 passed = bool(m_success)

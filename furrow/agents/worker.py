@@ -926,6 +926,28 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     return candidate
 
 
+# Fallback timeout for the worker command when Settings.command_timeout is not
+# available (mirrors tester.resolve_test_timeout).
+DEFAULT_COMMAND_TIMEOUT = 300.0
+
+
+def _resolve_command_timeout(settings: Any) -> float:
+    """Return the command timeout in seconds, guarded against non-positive values.
+
+    A non-positive or unparseable timeout falls back to the default so that
+    ``asyncio.wait`` is never called with a zero or negative timeout (which
+    would kill the command immediately).
+    """
+    raw = getattr(settings, "command_timeout", None)
+    try:
+        timeout = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        timeout = DEFAULT_COMMAND_TIMEOUT
+    if timeout <= 0:
+        timeout = DEFAULT_COMMAND_TIMEOUT
+    return timeout
+
+
 class WorkerAgent:
     def __init__(
         self,
@@ -947,7 +969,13 @@ class WorkerAgent:
             return await self._run()
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("worker agent run failed unexpectedly: %s", exc)
-            return WorkerResult(summary=str(exc), success=False, error=str(exc), iterations=0)
+            return WorkerResult(
+                summary=str(exc),
+                success=False,
+                error=str(exc),
+                iterations=0,
+                files_changed=sorted(self.files_changed),
+            )
 
     async def _run(self) -> WorkerResult:
         max_iters = self.settings.max_worker_iterations
@@ -1227,7 +1255,7 @@ class WorkerAgent:
             shlex.split(command)
         except ValueError:
             return "error: could not parse command"
-        timeout = float(getattr(self.settings, "command_timeout", 300.0) or 300.0)
+        timeout = _resolve_command_timeout(self.settings)
         # On POSIX the command runs in its own session/process group so that a
         # timeout can kill the whole tree (children and grandchildren included)
         # instead of leaking orphans. On other platforms we fall back to

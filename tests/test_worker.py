@@ -470,6 +470,28 @@ async def test_run_logs_unexpected_exception(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_unexpected_exception_preserves_files_changed(tmp_path, monkeypatch):
+    """An unexpected exception must not lose files changed before the failure."""
+    from furrow.agents import worker as worker_module
+
+    calls = []
+    monkeypatch.setattr(
+        worker_module.logger, "exception", lambda *args, **kwargs: calls.append((args, kwargs))
+    )
+
+    client = FakeLLMClient([RuntimeError("unexpected boom")])
+    settings = make_settings(tmp_path)
+    from furrow.config import TaskModel
+
+    task = TaskModel(id="1", description="x", files=["a.py", "b.py"])
+    agent = WorkerAgent(task=task, client=client, settings=settings, workspace=tmp_path)
+    agent.files_changed = {"a.py", "b.py", "c.py"}
+    result = await agent.run()
+    assert result.success is False
+    assert result.files_changed == ["a.py", "b.py", "c.py"]
+
+
+@pytest.mark.asyncio
 async def test_list_files_caps_at_500_entries(tmp_path):
     for i in range(520):
         (tmp_path / f"f{i:04d}.txt").write_text("x")
@@ -567,6 +589,34 @@ async def test_client_exception(tmp_path):
     result = await agent.run()
     assert result.success is False
     assert "boom" in (result.error or "")
+
+
+def test_resolve_command_timeout_guards_non_positive():
+    """A non-positive or unparseable command_timeout falls back to the default
+    so asyncio.wait is never called with a zero or negative timeout."""
+    from furrow.agents.worker import _resolve_command_timeout, DEFAULT_COMMAND_TIMEOUT
+
+    class BadSettings:
+        command_timeout = 0
+
+    class NegativeSettings:
+        command_timeout = -5.0
+
+    class StringSettings:
+        command_timeout = "not-a-number"
+
+    class MissingSettings:
+        pass
+
+    assert _resolve_command_timeout(BadSettings()) == DEFAULT_COMMAND_TIMEOUT
+    assert _resolve_command_timeout(NegativeSettings()) == DEFAULT_COMMAND_TIMEOUT
+    assert _resolve_command_timeout(StringSettings()) == DEFAULT_COMMAND_TIMEOUT
+    assert _resolve_command_timeout(MissingSettings()) == DEFAULT_COMMAND_TIMEOUT
+
+    class GoodSettings:
+        command_timeout = 42.0
+
+    assert _resolve_command_timeout(GoodSettings()) == 42.0
 
 
 @pytest.mark.asyncio

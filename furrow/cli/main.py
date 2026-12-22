@@ -428,6 +428,66 @@ def reset(workspace: Path | None) -> None:
     help=WORKSPACE_HELP,
 )
 @click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the history as a single JSON object instead of a human-readable summary.",
+)
+def history(workspace: Path | None, as_json: bool) -> None:
+    """Show the persisted cycle history of the last run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if state is None:
+        if as_json:
+            click.echo(json.dumps({"history": None}, indent=2, sort_keys=True))
+        else:
+            click.echo("No furrow run state found.")
+        return
+    history_entries = list(state.history)
+    if as_json:
+        click.echo(
+            json.dumps(
+                {"history": [e.model_dump(mode="json") for e in history_entries]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if not history_entries:
+        click.echo("No cycle history recorded yet.")
+        return
+    click.echo("Furrow cycle history")
+    click.echo(f"  Goal: {state.original_goal}")
+    click.echo(f"  Cycles: {state.cycles}")
+    click.echo()
+    for entry in history_entries:
+        click.echo(f"  Cycle {entry.cycle}: {entry.plan_rationale}")
+        click.echo(f"    Goal: {entry.goal}")
+        test_status = (
+            "passed" if entry.tests_passed is True else "failed" if entry.tests_passed is False else "skipped"
+        )
+        click.echo(f"    Tests: {test_status}")
+        if entry.test_summary:
+            click.echo(f"    Summary: {entry.test_summary}")
+        click.echo(f"    Timestamp: {entry.timestamp}")
+        u = entry.usage
+        if u.calls > 0:
+            click.echo(f"    LLM usage: {u.calls} calls, {u.total_tokens} tokens (in {u.input_tokens} / out {u.output_tokens})")
+            cost = float(u.cost_usd or 0.0)
+            if cost > 0:
+                click.echo(f"    LLM cost: ${cost:.6f}")
+        click.echo()
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
     "--model",
     default=None,
     help="Override the LLM model (also the planner, worker and tester models).",

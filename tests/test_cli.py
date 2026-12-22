@@ -1171,3 +1171,114 @@ def test_status_does_not_treat_a_benign_stop_reason_as_an_error(
 
     assert "ERROR" not in result.output
     assert "Stopped reason: max_cycles reached" in result.output
+
+
+def test_history_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No furrow run state found" in result.output
+
+
+def test_history_without_state_json(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload == {"history": None}
+
+
+def test_history_with_state(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="ship it",
+                plan_rationale="add auth module",
+                task_summaries=["t1: implement auth (completed)"],
+                tests_passed=True,
+                test_summary="5 passed",
+                timestamp="2026-01-01T00:00:00+00:00",
+                usage=Usage(input_tokens=1000, output_tokens=500, calls=2),
+            ),
+            HistoryEntry(
+                cycle=2,
+                goal="ship it",
+                plan_rationale="add tests",
+                task_summaries=["t2: write tests (completed)"],
+                tests_passed=True,
+                test_summary="8 passed",
+                timestamp="2026-01-01T00:05:00+00:00",
+                usage=Usage(input_tokens=800, output_tokens=400, calls=1),
+            ),
+        ],
+        usage=Usage(input_tokens=1800, output_tokens=900, calls=3),
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Furrow cycle history" in result.output
+    assert "Goal: ship it" in result.output
+    assert "Cycles: 2" in result.output
+    assert "Cycle 1: add auth module" in result.output
+    assert "Cycle 2: add tests" in result.output
+    assert "Tests: passed" in result.output
+    assert "5 passed" in result.output
+    assert "8 passed" in result.output
+    assert "LLM usage:" in result.output
+    assert "2 calls" in result.output
+    assert "1 calls" in result.output
+
+
+def test_history_with_empty_history(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        history=[],
+        usage=Usage(),
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No cycle history recorded yet" in result.output
+
+
+def test_history_json_output(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        history=[
+            HistoryEntry(
+                cycle=1,
+                goal="ship it",
+                plan_rationale="add auth module",
+                task_summaries=["t1: implement auth (completed)"],
+                tests_passed=True,
+                test_summary="5 passed",
+                timestamp="2026-01-01T00:00:00+00:00",
+                usage=Usage(input_tokens=1000, output_tokens=500, calls=2),
+            ),
+        ],
+        usage=Usage(input_tokens=1800, output_tokens=900, calls=3),
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert "history" in payload
+    assert len(payload["history"]) == 1
+    assert payload["history"][0]["cycle"] == 1
+    assert payload["history"][0]["plan_rationale"] == "add auth module"
+    assert payload["history"][0]["tests_passed"] is True
+    assert payload["history"][0]["test_summary"] == "5 passed"

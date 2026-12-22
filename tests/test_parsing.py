@@ -193,3 +193,18 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_test_result_success_false_is_not_pass():
+    r = parsing.parse_test_result("success: false")
+    assert r.passed is False
+
+
+def test_parse_test_result_not_a_success_is_not_pass():
+    r = parsing.parse_test_result("build success? no")
+    assert r.passed is False
+
+
+def test_parse_test_result_successful_is_pass():
+    r = parsing.parse_test_result("the build was successful")
+    assert r.passed is True

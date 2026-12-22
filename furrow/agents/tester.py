@@ -235,6 +235,8 @@ class TesterAgent:
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
+                if not isinstance(pkg_data, dict):
+                    raise TypeError("package.json is not a JSON object")
                 scripts = pkg_data.get("scripts", {})
                 if "test" in scripts:
                     if (self.workspace / "pnpm-lock.yaml").is_file():
@@ -242,7 +244,7 @@ class TesterAgent:
                     if (self.workspace / "yarn.lock").is_file():
                         return ["yarn", "test", "--silent"]
                     return ["npm", "test", "--silent"]
-            except (OSError, UnicodeError, ValueError) as exc:
+            except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
             # Fallback: npm test if package.json exists (Python case handled above)
             if (self.workspace / "pnpm-lock.yaml").is_file():
