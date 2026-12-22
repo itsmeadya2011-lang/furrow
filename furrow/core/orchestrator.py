@@ -240,6 +240,15 @@ class Orchestrator:
             self._cycle_complete = False
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
+                state = RunState(goal=self.goal, original_goal=self.original_goal,
+                                 cycles=self.cycles, tasks=self.tasks, history=self.history,
+                                 usage=self._usage, no_progress=self._no_progress,
+                                 prev_sig=self._prev_sig, tests_run=self._tests_run,
+                                 last_passed=self._last_test_passed,
+                                 last_skipped=self._tests_skipped,
+                                 last_summary=self._last_summary,
+                                 stopped_reason=self._stopped_reason)
+                self._save_state(state)
                 break
             self.cycles += 1
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
@@ -367,22 +376,9 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
-            try:
-                self.state_store.save(state)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                # The state was NOT written: report the failure (including the
-                # path that could not be written) and do NOT emit STATE_SAVED,
-                # which would tell consumers the state was saved when it was not.
-                self.event_bus.emit(
-                    Event(type=EventType.ERROR,
-                         message=f"could not save state to {self.state_store.path}: {e}")
-                )
-            else:
-                self.event_bus.emit(Event(type=EventType.STATE_SAVED,
-                                        data={"path": str(self.state_store.path)}))
+                             last_summary=test_result.summary,
+                             stopped_reason=self._stopped_reason)
+            if self._save_state(state):
                 self._persisted_no_progress = self._no_progress
                 self._persisted_prev_sig = self._prev_sig
                 self._persisted_last_passed = test_result.passed
@@ -423,6 +419,27 @@ class Orchestrator:
             files_changed=files_changed,
         )
 
+    def _save_state(self, state: RunState) -> bool:
+        """Persist run state, reporting failures as ERROR events instead of raising.
+
+        Returns True when the state was written, False otherwise.
+        A failed write is reported as an ERROR event with the path that could
+        not be written; no STATE_SAVED event is emitted in that case.
+        """
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                     message=f"could not save state to {self.state_store.path}: {e}")
+            )
+            return False
+        self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                data={"path": str(self.state_store.path)}))
+        return True
+
     def _persist_on_cancel(self) -> None:
         """Persist the progress made so far when the run is cancelled.
 
@@ -462,15 +479,7 @@ class Orchestrator:
             last_summary=last_summary,
             stopped_reason="run cancelled",
         )
-        try:
-            self.state_store.save(state)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self.event_bus.emit(
-                Event(type=EventType.ERROR,
-                      message=f"could not save state to {self.state_store.path}: {exc}")
-            )
+        self._save_state(state)
 
     def _context(self) -> str:
         if self._feedback:
@@ -642,21 +651,7 @@ class Orchestrator:
                          prev_sig=self._prev_sig, tests_run=self._tests_run,
                          last_passed=None, last_skipped=False, last_summary="",
                          stopped_reason=self._stopped_reason)
-        try:
-            self.state_store.save(state)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            # The run must still stop even if the rejection could not be
-            # persisted: report the failure (including the path) and do not
-            # emit STATE_SAVED, which would claim the state was saved.
-            self.event_bus.emit(
-                Event(type=EventType.ERROR,
-                      message=f"could not save state to {self.state_store.path}: {e}")
-            )
-        else:
-            self.event_bus.emit(Event(type=EventType.STATE_SAVED,
-                                      data={"path": str(self.state_store.path)}))
+        self._save_state(state)
 
     async def _execute(self, plan: Plan, waves: list[list[TaskModel]] | None = None) -> None:
         if waves is None:

@@ -919,6 +919,11 @@ def is_command_denied(command: str, workspace: Path) -> bool:
     """Check if command is denied by security policy."""
     if not command or not command.strip():
         return False
+    # Null bytes and non-whitespace control characters can be used for
+    # injection or to confuse parsers; reject them outright. Tab, newline
+    # and carriage return are legitimate shell whitespace.
+    if "\x00" in command or any(ord(c) < 0x20 and c not in "\t\n\r" for c in command):
+        return True
     return _text_is_denied(command, workspace, depth=0)
 
 
