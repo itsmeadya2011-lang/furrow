@@ -251,6 +251,22 @@ class TesterAgent:
                 return ["yarn", "test", "--silent"]
             return ["npm", "test", "--silent"]
 
+        # Bun test runner
+        if (self.workspace / "bun.lockb").is_file():
+            return ["bun", "test"]
+        try:
+            with open(self.workspace / "package.json", encoding="utf-8") as pkg_file:
+                pkg = json.load(pkg_file)
+            if pkg.get("packageManager", "").startswith("bun"):
+                return ["bun", "test"]
+        except (OSError, UnicodeError, ValueError):
+            pass
+
+        # Deno test runner
+        for deno_config in ("deno.json", "deno.jsonc"):
+            if (self.workspace / deno_config).is_file():
+                return ["deno", "test"]
+
         python_markers = [
             "pyproject.toml",
             "pytest.ini",
