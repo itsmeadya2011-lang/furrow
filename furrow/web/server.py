@@ -454,18 +454,45 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 
 class StartRequest(BaseModel):
-    """Body of the ``POST /api/start`` endpoint."""
+    """Body of the ``POST /api/start`` endpoint.
+
+    Accepts the same tuning overrides the CLI exposes (``furrow start``). A
+    ``None`` value means "use the default from ``Settings``" and leaves the
+    corresponding field untouched.
+    """
 
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
+    model: str | None = None
+    max_parallel_tasks: int | None = Field(default=None, ge=1)
+    max_worker_iterations: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
+    max_task_retries: int | None = Field(default=None, ge=0)
+    request_timeout: float | None = Field(default=None, gt=0)
+    command_timeout: float | None = Field(default=None, gt=0)
+    test_timeout: float | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, ge=1)
     resume: bool = False
 
 
 class SocketRequest(BaseModel):
-    """First (and only) message a websocket client sends."""
+    """First (and only) message a websocket client sends.
+
+    Mirrors :class:`StartRequest`: the same tuning overrides the CLI exposes,
+    with ``None`` meaning "use the default".
+    """
 
     goal: str = ""
     max_cycles: int | None = Field(default=None, ge=0)
+    model: str | None = None
+    max_parallel_tasks: int | None = Field(default=None, ge=1)
+    max_worker_iterations: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
+    max_task_retries: int | None = Field(default=None, ge=0)
+    request_timeout: float | None = Field(default=None, gt=0)
+    command_timeout: float | None = Field(default=None, gt=0)
+    test_timeout: float | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, ge=1)
     resume: bool = False
 
 
@@ -501,17 +528,73 @@ def _resolve_run_goal(goal: str, resume: bool) -> tuple[str | None, str | None]:
     return persisted, None
 
 
-def _run_settings(max_cycles: int | None) -> Settings:
-    """Settings for a run, with an optional ``max_cycles`` override.
+def _run_settings(
+    max_cycles: int | None = None,
+    model: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
+) -> Settings:
+    """Settings for a run, with optional tuning overrides mirroring the CLI.
 
     The merged settings are *validated*: ``model_copy(update=...)`` skips the
     pydantic validation and would happily build a ``Settings`` object with an
-    out-of-range value (a negative ``max_cycles`` for instance).  The module
-    level ``settings`` object is never modified: a new one is built instead.
+    out-of-range value. The module level ``settings`` object is never modified:
+    a new one is built instead.
+
+    A provided ``model`` overrides ``planner_model``, ``worker_model`` and
+    ``tester_model`` as well as ``model`` itself, so the override actually
+    reaches the agents -- the same semantics as ``furrow.cli.main._run_settings``
+    applies to its ``--model`` flag. When no override is provided the current
+    settings are returned unchanged (identity preserved).
     """
-    if max_cycles is None:
+    if all(
+        value is None
+        for value in (
+            max_cycles,
+            model,
+            max_parallel_tasks,
+            max_worker_iterations,
+            max_retries,
+            max_task_retries,
+            request_timeout,
+            command_timeout,
+            test_timeout,
+            max_tokens,
+        )
+    ):
         return settings
-    return Settings.model_validate({**settings.model_dump(), "max_cycles": max_cycles})
+    updates: dict[str, Any] = {}
+    if model is not None:
+        updates["model"] = model
+        updates["planner_model"] = model
+        updates["worker_model"] = model
+        updates["tester_model"] = model
+    if max_cycles is not None:
+        updates["max_cycles"] = max_cycles
+    if max_parallel_tasks is not None:
+        updates["max_parallel_tasks"] = max_parallel_tasks
+    if max_worker_iterations is not None:
+        updates["max_worker_iterations"] = max_worker_iterations
+    if max_retries is not None:
+        updates["max_retries"] = max_retries
+    if max_task_retries is not None:
+        updates["max_task_retries"] = max_task_retries
+    if request_timeout is not None:
+        updates["request_timeout"] = request_timeout
+    if command_timeout is not None:
+        updates["command_timeout"] = command_timeout
+    if test_timeout is not None:
+        updates["test_timeout"] = test_timeout
+    if max_tokens is not None:
+        updates["max_tokens"] = max_tokens
+    merged = {**settings.model_dump(), **updates}
+    return Settings.model_validate(merged)
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -520,6 +603,22 @@ def _describe_validation_error(exc: ValidationError) -> str:
         location = ".".join(str(part) for part in error.get("loc", ()))
         if location == "max_cycles":
             return "max_cycles must be greater than or equal to 0"
+        if location == "max_parallel_tasks":
+            return "max_parallel_tasks must be greater than or equal to 1"
+        if location == "max_worker_iterations":
+            return "max_worker_iterations must be greater than or equal to 1"
+        if location == "max_retries":
+            return "max_retries must be greater than or equal to 0"
+        if location == "max_task_retries":
+            return "max_task_retries must be greater than or equal to 0"
+        if location == "request_timeout":
+            return "request_timeout must be greater than 0"
+        if location == "command_timeout":
+            return "command_timeout must be greater than 0"
+        if location == "test_timeout":
+            return "test_timeout must be greater than 0"
+        if location == "max_tokens":
+            return "max_tokens must be greater than or equal to 1"
         if location == "goal":
             return "goal must be a string"
     return "invalid request payload"
@@ -597,10 +696,38 @@ async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult
 
 
 def _build_orchestrator(
-    goal: str, resume: bool, max_cycles: int | None, bus: EventBus
+    goal: str,
+    resume: bool,
+    max_cycles: int | None,
+    bus: EventBus,
+    model: str | None = None,
+    max_parallel_tasks: int | None = None,
+    max_worker_iterations: int | None = None,
+    max_retries: int | None = None,
+    max_task_retries: int | None = None,
+    request_timeout: float | None = None,
+    command_timeout: float | None = None,
+    test_timeout: float | None = None,
+    max_tokens: int | None = None,
 ) -> Orchestrator:
-    """Create an orchestrator wired to the event bus and the state store."""
-    run_settings = _run_settings(max_cycles)
+    """Create an orchestrator wired to the event bus and the state store.
+
+    The tuning overrides mirror the CLI flags and are applied to the run
+    settings through :func:`_run_settings` (validated, never mutating the
+    shared ``settings`` object).
+    """
+    run_settings = _run_settings(
+        max_cycles=max_cycles,
+        model=model,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        request_timeout=request_timeout,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+        max_tokens=max_tokens,
+    )
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -662,9 +789,23 @@ async def api_start(request: StartRequest) -> JSONResponse:
     assert goal is not None
     bus = EventBus()
     try:
-        orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+        orchestrator = _build_orchestrator(
+            goal,
+            request.resume,
+            request.max_cycles,
+            bus,
+            model=request.model,
+            max_parallel_tasks=request.max_parallel_tasks,
+            max_worker_iterations=request.max_worker_iterations,
+            max_retries=request.max_retries,
+            max_task_retries=request.max_task_retries,
+            request_timeout=request.request_timeout,
+            command_timeout=request.command_timeout,
+            test_timeout=request.test_timeout,
+            max_tokens=request.max_tokens,
+        )
     except ValidationError as validation_error:
-        # Defence in depth: the request model already bounds ``max_cycles``,
+        # Defence in depth: the request model already bounds the overrides,
         # but an invalid run must never start.
         return JSONResponse(
             status_code=400,
@@ -736,7 +877,21 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # narrowed type for the orchestrator call below.
         assert goal is not None
         try:
-            orchestrator = _build_orchestrator(goal, request.resume, request.max_cycles, bus)
+            orchestrator = _build_orchestrator(
+                goal,
+                request.resume,
+                request.max_cycles,
+                bus,
+                model=request.model,
+                max_parallel_tasks=request.max_parallel_tasks,
+                max_worker_iterations=request.max_worker_iterations,
+                max_retries=request.max_retries,
+                max_task_retries=request.max_task_retries,
+                request_timeout=request.request_timeout,
+                command_timeout=request.command_timeout,
+                test_timeout=request.test_timeout,
+                max_tokens=request.max_tokens,
+            )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.

@@ -151,7 +151,9 @@ def test_parse_test_result_uses_a_json_object_after_stray_brackets():
     assert tr.failures == ["a"]
 
 
-def _raise_recursionerror(_text: str):
+def _raise_recursionerror(_text: str, **kwargs):
+    # ``_loads_json`` passes object_pairs_hook to json.loads; accept it so the
+    # RecursionError conversion tests still exercise the patched loader.
     raise RecursionError("maximum recursion depth exceeded")
 
 
@@ -193,3 +195,69 @@ def test_parse_test_result_no_signal_fail_safe():
 def test_parse_test_result_clear_success():
     r = parsing.parse_test_result("12 passed, 0 failed")
     assert r.passed is True
+
+
+def test_parse_plan_rejects_duplicate_task_ids():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a"}, '
+        '{"id": "t1", "description": "b"}], "rationale": "ok"}'
+    )
+    with pytest.raises(ValueError, match="duplicate task ids"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_duplicate_top_level_tasks_key():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "a"}], '
+        '"tasks": [{"id": "t2", "description": "b"}], "rationale": "ok"}'
+    )
+    with pytest.raises(ValueError, match="duplicate JSON key: tasks"):
+        parsing.parse_plan(text)
+
+
+def test_parse_plan_rejects_duplicate_keys_in_nested_objects():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "x", "meta": {"a": 1, "a": 2}}], "rationale": "ok"}'
+    )
+    with pytest.raises(ValueError, match="duplicate JSON key: a"):
+        parsing.parse_plan(text)
+
+
+def test_parse_json_rejects_duplicate_keys():
+    with pytest.raises(ValueError, match="duplicate JSON key: b"):
+        parsing.parse_json('{"a": 1, "b": 2, "b": 3}')
+
+
+def test_parse_plan_accepts_valid_nested_objects_and_arrays():
+    text = (
+        '{"rationale": "ok", "tasks": ['
+        '{"id": "t1", "description": "one", "files": ["a.py"], "dependencies": []}, '
+        '{"id": "t2", "description": "two", "files": ["b.py"], "dependencies": ["t1"], '
+        '"meta": {"nested": {"flag": true}, "tags": ["x", "y"]}}'
+        "]}"
+    )
+    plan = parsing.parse_plan(text)
+    assert [task.id for task in plan.tasks] == ["t1", "t2"]
+    assert plan.tasks[1].dependencies == ["t1"]
+    # The raw JSON still parses nested objects/arrays without rejection.
+    raw = parsing.parse_json(text)
+    assert raw["tasks"][1]["meta"] == {"nested": {"flag": True}, "tags": ["x", "y"]}
+
+
+def test_parse_plan_accepts_duplicate_keys_inside_string_values():
+    text = (
+        '{"tasks": [{"id": "t1", "description": '
+        '"prefix {\\"id\\": \\"t2\\", \\"id\\": \\"t3\\"} suffix"}], '
+        '"rationale": "ok"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].description == 'prefix {"id": "t2", "id": "t3"} suffix'
+
+
+def test_parse_plan_accepts_duplicate_values_inside_arrays_of_primitives():
+    text = (
+        '{"tasks": [{"id": "t1", "description": "x", '
+        '"files": ["a.py", "a.py", "b.py"]}], "rationale": "ok"}'
+    )
+    plan = parsing.parse_plan(text)
+    assert plan.tasks[0].files == ["a.py", "a.py", "b.py"]

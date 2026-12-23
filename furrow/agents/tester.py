@@ -75,6 +75,30 @@ def resolve_test_timeout(settings: Settings) -> float:
     return timeout
 
 
+# Fallback timeout for a single LLM request when ``Settings.request_timeout`` is
+# not available or invalid (read defensively, see ``resolve_request_timeout``).
+DEFAULT_REQUEST_TIMEOUT = 120.0
+
+
+def resolve_request_timeout(settings: Settings) -> float:
+    """Return the timeout (in seconds) allowed for a single LLM request.
+
+    ``Settings.request_timeout`` bounds one ``complete()`` call, while a test
+    suite may legitimately run for many minutes (see ``resolve_test_timeout``).
+    The setting is read defensively (``getattr``) so the tester also works with
+    settings objects that do not define it yet.  Non-positive values fall back
+    to the default so ``asyncio.wait_for`` never receives an invalid timeout.
+    """
+    raw = getattr(settings, "request_timeout", None)
+    try:
+        timeout = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        timeout = DEFAULT_REQUEST_TIMEOUT
+    if timeout <= 0:
+        timeout = DEFAULT_REQUEST_TIMEOUT
+    return timeout
+
+
 def parse_test_output(output: str) -> list[dict]:
     """Parse raw test output and return structured failure information."""
     failures: list[dict] = []
@@ -473,11 +497,31 @@ class TesterAgent:
                 # A runner that never started has no output worth summarising.
                 prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
                 try:
-                    response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                    # Bound the LLM call so a hung or slow provider cannot stall
+                    # the tester.  The timeout is the LLM request timeout, not the
+                    # test-suite timeout (resolve_test_timeout handles that).
+                    request_timeout = resolve_request_timeout(self.settings)
+                    response = await asyncio.wait_for(
+                        self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        ),
+                        timeout=request_timeout,
                     )
                     llm_result = parse_test_result(response)
-                except Exception:
+                except (asyncio.TimeoutError, TimeoutError) as exc:
+                    # The LLM call timed out: do not hang, fall back to local
+                    # classification of the raw test output.
+                    logger.warning(
+                        "tester LLM request timed out after %ss, using local fallback: %s",
+                        request_timeout,
+                        exc,
+                    )
+                    llm_result = None
+                except Exception as exc:
+                    # Any other LLM failure (network error, bad response, parse
+                    # error, ...) is logged and handled by the existing local
+                    # fallback so run() still returns a TestResult.
+                    logger.warning("tester LLM unavailable, using local fallback: %s", exc)
                     llm_result = None
 
             return self._finalize(

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +32,56 @@ logger = get_logger(__name__)
 STATE_VERSION = 1
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
+
+
+# Migration steps keyed by the version they take you *from*. Each step upgrades
+# a payload from version N to version N+1 and must set data["version"] to N+1.
+# Real migrations belong in this table: add one entry per STATE_VERSION bump.
+# Steps are only applied to payloads whose version is below the current
+# STATE_VERSION, so with STATE_VERSION == 1 no step ever runs and migrate_state
+# is a pure identity on disk.  The entry below is a placeholder demonstrating the
+# mechanism; it only runs when STATE_VERSION is (e.g. monkeypatched to) 2.
+def _migrate_v1_to_v2(data: dict) -> dict:
+    """Placeholder migration from state version 1 to 2.
+
+    Replace with real field renames / defaults when STATE_VERSION is bumped.
+    """
+    data = dict(data)
+    data["version"] = 2
+    return data
+
+
+_STATE_MIGRATIONS: dict[int, Callable[[dict], dict]] = {
+    1: _migrate_v1_to_v2,
+}
+
+
+def migrate_state(data: dict) -> dict:
+    """Upgrade a raw persisted payload from its stored version to STATE_VERSION.
+
+    Applies registered migration steps in ascending version order, stopping once
+    the payload reaches the current STATE_VERSION (read at call time, so a
+    monkeypatched constant is honored). A payload already at the current
+    version is returned unchanged - with the real STATE_VERSION == 1 this is
+    identity. Unknown versions (no registered step) are left as-is so load()
+    keeps rejecting unknown/forward versions.
+    """
+    data = dict(data)
+    version = data.get("version")
+    if not isinstance(version, int):
+        return data
+    current = STATE_VERSION
+    step = version
+    while step < current:
+        migration = _STATE_MIGRATIONS.get(step)
+        if migration is None:
+            # No registered step can take this payload forward; leave it as-is so
+            # the version check in load() rejects unknown/forward versions.
+            return data
+        logger.info("Migrating state from version %s to %s", step, step + 1)
+        data = migration(data)
+        step = data.get("version", step)
+    return data
 
 
 def utcnow() -> str:
@@ -133,7 +184,19 @@ class StateStore:
             logger.warning("Could not read state file %s: %s", self.path, exc)
             return None
         try:
-            state = RunState.model_validate_json(raw)
+            raw_data = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
+            logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
+            return None
+        if not isinstance(raw_data, dict):
+            logger.warning(
+                "Ignoring state file %s: top-level JSON is not an object",
+                self.path,
+            )
+            return None
+        migrated = migrate_state(raw_data)
+        try:
+            state = RunState.model_validate(migrated)
         except (ValidationError, ValueError, RecursionError) as exc:
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None

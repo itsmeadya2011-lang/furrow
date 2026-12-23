@@ -830,6 +830,20 @@ def test_new_command_guard_bypasses(tmp_path):
         "echo hi 2>&../outside.txt",
         "echo hi >&~/outside.txt",
         "echo hi >&$HOME/x",
+        # busybox/toybox applet dispatch bypasses the rm/chmod checks
+        "busybox rm -rf /",
+        "toybox rm -rf /",
+        # find destructive actions delete/run outside the workspace
+        "find / -delete",
+        "find / -exec rm {} \\;",
+        "find / -ok rm {} \\;",
+        # xargs runs a destructive command from stdin with no visible targets
+        "xargs rm",
+        "xargs -0 rm",
+        "xargs -I{} rm {}",
+        "xargs mv",
+        "xargs -0 mv",
+        "xargs -I{} mv {} /tmp/out",
     ]
     allowed_commands = [
         "echo hi | tee out.txt",
@@ -849,6 +863,11 @@ def test_new_command_guard_bypasses(tmp_path):
         "echo hi >&out.txt",
         "echo hi >&out.txt && echo ok",
         "echo hi 2>&1 | cat",
+        # read-only find is allowed
+        "find . -name '*.py'",
+        # benign xargs commands are allowed
+        "xargs grep foo",
+        "xargs pytest -q",
     ]
 
     for cmd in denied_commands:
@@ -1961,6 +1980,57 @@ async def test_delete_file_path_escapes_workspace(tmp_path):
     )
     out = await agent._delete_file("../x")
     assert out == "error: path escapes workspace"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_delete_file_removes_symlink_not_target(tmp_path):
+    """Deleting an in-workspace symlink removes the link while its target stays
+    intact (the link itself is unlinked, not the resolved target)."""
+    from furrow.config import TaskModel
+
+    target = tmp_path / "target.txt"
+    target.write_text("keep me")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._delete_file("link.txt")
+    assert out == "deleted link.txt"
+    assert not link.exists()
+    assert target.exists()
+    assert target.read_text() == "keep me"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_delete_file_symlink_outside_workspace_is_rejected(tmp_path):
+    """A symlink inside the workspace that points outside is rejected with
+    ``error: path escapes workspace`` and neither the link nor the outside
+    target is deleted."""
+    from furrow.config import TaskModel
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    link = ws / "link.txt"
+    link.symlink_to(outside)
+
+    settings = make_settings(ws)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
+    )
+    out = await agent._delete_file("link.txt")
+    assert out == "error: path escapes workspace"
+    assert link.exists()
+    assert outside.exists()
+    assert outside.read_text() == "secret"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")

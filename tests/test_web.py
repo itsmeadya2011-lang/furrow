@@ -439,6 +439,55 @@ def test_websocket_applies_a_valid_max_cycles_override(
     assert run_settings.max_cycles == 2
 
 
+def test_websocket_applies_model_and_max_parallel_tasks_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A model override and another override reach the orchestrator's settings."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {"goal": "g", "model": "claude-opus-4-1", "max_parallel_tasks": 7}
+        )
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    # ``model`` mirrors the CLI ``--model``: it sets planner, worker and tester too.
+    assert run_settings.model == "claude-opus-4-1"
+    assert run_settings.planner_model == "claude-opus-4-1"
+    assert run_settings.worker_model == "claude-opus-4-1"
+    assert run_settings.tester_model == "claude-opus-4-1"
+    assert run_settings.max_parallel_tasks == 7
+
+
+def test_websocket_rejects_out_of_range_overrides_without_starting_a_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Out-of-range tuning overrides are rejected on the websocket path.
+
+    The payload is answered with an error frame and no run is started.
+    """
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "max_parallel_tasks": 0})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "max_parallel_tasks" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
 def test_websocket_resume_uses_the_persisted_original_goal(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator], isolated_server: Path
 ) -> None:
@@ -803,6 +852,44 @@ def test_api_start_rejects_a_negative_max_cycles_without_starting_a_run(
     assert server._CURRENT.get("running") is False
 
 
+def test_api_start_applies_model_and_max_parallel_tasks_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A model override and another override reach the orchestrator's settings."""
+    response = client.post(
+        "/api/start",
+        json={"goal": "build it", "model": "claude-opus-4-1", "max_parallel_tasks": 7},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "build it"
+    kwargs = fake_orchestrator.init_kwargs
+    assert kwargs["goal"] == "build it"
+    run_settings = kwargs["settings"]
+    # ``model`` mirrors the CLI ``--model``: it sets planner, worker and tester too.
+    assert run_settings.model == "claude-opus-4-1"
+    assert run_settings.planner_model == "claude-opus-4-1"
+    assert run_settings.worker_model == "claude-opus-4-1"
+    assert run_settings.tester_model == "claude-opus-4-1"
+    assert run_settings.max_parallel_tasks == 7
+
+
+def test_api_start_rejects_out_of_range_overrides_without_starting_a_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Out-of-range tuning overrides are rejected with 422 and never start a run."""
+    for payload in (
+        {"goal": "x", "max_parallel_tasks": 0},
+        {"goal": "x", "request_timeout": 0},
+    ):
+        response = client.post("/api/start", json=payload)
+        assert response.status_code == 422, payload
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
 def test_run_settings_applies_a_valid_max_cycles_override() -> None:
     """A valid override is applied to the settings of the run."""
     original = server.settings.max_cycles
@@ -835,7 +922,10 @@ def test_build_orchestrator_uses_run_settings_for_the_state_store(
     """The state store path comes from the run settings, not the module-global settings."""
     custom_workspace = tmp_path / "custom"
     run_settings = server.settings.model_copy(update={"workspace": custom_workspace})
-    monkeypatch.setattr(server, "_run_settings", lambda _: run_settings)
+    # ``_build_orchestrator`` forwards every tuning override to ``_run_settings``
+    # as keyword arguments, so the stand-in must accept them (it ignores them
+    # and returns the fixed ``run_settings`` the test asserts on).
+    monkeypatch.setattr(server, "_run_settings", lambda **kwargs: run_settings)
 
     bus = server.EventBus()
     server._build_orchestrator("g", False, None, bus)

@@ -183,6 +183,39 @@ def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
     assert json.loads(result.output) == {"state": None}
 
 
+def test_status_corrupt_state_warns_instead_of_missing(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """A present but unreadable state file reports corruption, not absence.
+
+    Exit stays 0 and the output must not claim "no state found".
+    """
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{ this is not valid json", encoding="utf-8")
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "could not be read" in result.output
+    assert "corrupt" in result.output.lower()
+    assert "No furrow run state found" not in result.output
+
+
+def test_status_json_corrupt_state_stays_null(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """``status --json`` keeps the ``{"state": null}`` shape for a corrupt file."""
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{ not valid json", encoding="utf-8")
+
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output) == {"state": None}
+
+
 def test_reset_without_state(runner: CliRunner, tmp_path: Path) -> None:
     result = runner.invoke(main, ["reset", "--workspace", str(tmp_path)])
 
@@ -239,6 +272,50 @@ def test_resume_accepts_model_and_applies_it(
     assert settings.planner_model == "test-model"
     assert settings.worker_model == "test-model"
     assert settings.tester_model == "test-model"
+
+
+def test_start_resume_ignores_typed_goal_uses_persisted_goal(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``start --resume "typed goal"`` runs with the persisted goal, matching
+    `furrow resume`, instead of silently using the typed goal."""
+    _write_state(tmp_path)  # goal/original_goal = "ship it"
+
+    result = runner.invoke(
+        main, ["start", "--resume", "typed goal", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+    assert fake_orchestrator.init_kwargs["goal"] != "typed goal"
+
+
+def test_start_resume_without_goal_uses_persisted_goal(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``start --resume`` with no goal still runs via the persisted goal."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(main, ["start", "--resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["goal"] == "ship it"
+
+
+def test_start_resume_without_state_errors(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``start --resume`` with no saved state errors instead of starting fresh."""
+    result = runner.invoke(
+        main, ["start", "--resume", "some goal", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code != 0
+    assert "No furrow run state found to resume." in result.output
+    # No run was started.
+    assert fake_orchestrator.init_kwargs == {}
 
 
 def test_start_json_emits_json_for_passing_run(

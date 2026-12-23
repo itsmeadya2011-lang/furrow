@@ -342,11 +342,6 @@ def start(
     as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
-    if goal is None:
-        goal = click.prompt("Enter your goal for Furrow")
-    elif goal.strip() == "":
-        click.secho("Goal cannot be empty.", fg="red")
-        raise SystemExit(1)
     try:
         run_settings = _run_settings(
             model=model,
@@ -364,6 +359,24 @@ def start(
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
         sys.exit(1)
+
+    if resume:
+        # --resume takes no goal: the persisted goal is authoritative, matching
+        # `furrow resume`. A goal typed on the command line is ignored so a
+        # resume never silently starts a different run. Fail fast when there is
+        # nothing to resume instead of silently starting fresh.
+        store = StateStore(run_settings.state_path())
+        state = store.load()
+        if state is None:
+            click.secho("No furrow run state found to resume.", fg="red")
+            sys.exit(1)
+        goal = state.original_goal or state.goal
+    elif goal is None:
+        goal = click.prompt("Enter your goal for Furrow")
+    elif goal.strip() == "":
+        click.secho("Goal cannot be empty.", fg="red")
+        raise SystemExit(1)
+
     _execute(goal=goal, run_settings=run_settings, resume=resume, as_json=as_json)
 
 
@@ -387,7 +400,9 @@ def status(workspace: Path | None, as_json: bool) -> None:
     state = store.load()
     if as_json:
         # Machine-readable output for scripts and CI: always a single JSON
-        # object with a ``state`` key (null when there is no run).
+        # object with a ``state`` key. ``state`` is null both when there is no
+        # saved file and when the saved file exists but could not be read (the
+        # schema is intentionally unchanged so existing consumers keep working).
         click.echo(
             json.dumps(
                 {"state": state.model_dump(mode="json") if state is not None else None},
@@ -397,7 +412,14 @@ def status(workspace: Path | None, as_json: bool) -> None:
         )
         return
     if state is None:
-        click.echo("No furrow run state found.")
+        if store.exists():
+            # The file is on disk but StateStore.load() returned None: it is
+            # unreadable or corrupt (the underlying reason is logged by
+            # StateStore). Report that instead of claiming there is no state at
+            # all. Exit stays 0.
+            click.echo("Saved state file exists but could not be read; it may be corrupt.")
+        else:
+            click.echo("No furrow run state found.")
         return
     _print_state(state)
 

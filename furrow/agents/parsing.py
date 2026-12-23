@@ -121,13 +121,46 @@ def extract_json(text: str) -> str:
     raise ValueError("No JSON object or array found in output")
 
 
+class DuplicateJSONKeyError(ValueError):
+    """Raised when a JSON object repeats a key instead of keeping the last value."""
+
+
+def _no_duplicate_object_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build an object from its ``(key, value)`` pairs, rejecting repeated keys.
+
+    ``json.loads`` silently keeps the last value for a repeated key, but a
+    repeated ``tasks`` (or any other plan key) has no meaningful last-wins
+    semantics, so surface it as a parse error. The hook is only invoked for real
+    JSON objects, so keys appearing inside string values or array elements are
+    not affected.
+    """
+    result: dict[str, Any] = {}
+    seen: set[str] = set()
+    for key, value in pairs:
+        if key in seen:
+            raise DuplicateJSONKeyError(f"duplicate JSON key: {key}")
+        seen.add(key)
+        result[key] = value
+    return result
+
+
+def _loads_json(text: str) -> Any:
+    """Parse JSON while rejecting duplicate object keys.
+
+    Uses :func:`_no_duplicate_object_keys` so the plan extraction path never
+    silently drops the first occurrence of a repeated key.
+    """
+    return json.loads(text, object_pairs_hook=_no_duplicate_object_keys)
+
+
 def parse_json(text: str) -> Any:
     """Return the first candidate in *text* that parses as JSON.
 
     Every balanced ``{...}`` / ``[...]`` substring is tried in order, so a stray
     bracket or a leading array in the surrounding prose no longer hides a valid
     object. Raises :class:`ValueError` (never ``json.JSONDecodeError``) when no
-    candidate parses or when there is no candidate at all.
+    candidate parses or when there is no candidate at all. Duplicate object
+    keys are rejected with :class:`DuplicateJSONKeyError`.
     """
     if not isinstance(text, str):
         text = str(text)
@@ -135,7 +168,11 @@ def parse_json(text: str) -> Any:
     first_error: str | None = None
     for candidate in _iter_json_candidates(text):
         try:
-            return json.loads(candidate)
+            return _loads_json(candidate)
+        except DuplicateJSONKeyError:
+            # A repeated key is a genuine parse problem in this candidate; do
+            # not hide it behind the generic try-the-next-candidate fallback.
+            raise
         except (json.JSONDecodeError, RecursionError) as exc:
             if first_error is None:
                 first_error = str(exc)
@@ -157,7 +194,11 @@ def _first_json_mapping(text: str) -> dict[str, Any]:
     parsed_any = False
     for candidate in _iter_json_candidates(text):
         try:
-            data = json.loads(candidate)
+            data = _loads_json(candidate)
+        except DuplicateJSONKeyError:
+            # A repeated key is a genuine parse problem; don't skip past it to
+            # some other candidate and silently keep a later value.
+            raise
         except (ValueError, RecursionError):
             continue
         parsed_any = True
@@ -168,12 +209,21 @@ def _first_json_mapping(text: str) -> dict[str, Any]:
     raise ValueError("No JSON object or array found in output")
 
 
+def _duplicate_task_ids(tasks: list[TaskModel]) -> list[str]:
+    """Return ids occurring more than once, sorted for stable error messages."""
+    counts: dict[str, int] = {}
+    for task in tasks:
+        counts[task.id] = counts.get(task.id, 0) + 1
+    return sorted(tid for tid, count in counts.items() if count > 1)
+
+
 def parse_plan(text: str) -> Plan:
     """Parse a planner response into Plan.
     - parse the JSON
     - if it is not a mapping raise ValueError
     - accept missing 'rationale' (default '') and missing 'tasks' (default [])
     - validate tasks via TaskModel
+    - reject duplicate task ids and duplicate JSON keys
     - on any failure raise ValueError whose message includes the underlying reason
       and a short excerpt (first 300 chars) of the original text"""
     try:
@@ -193,6 +243,9 @@ def parse_plan(text: str) -> Plan:
                     raise ValueError("Each task must be an object")
         else:
             raise ValueError("tasks must be a list")
+        duplicates = _duplicate_task_ids(tasks)
+        if duplicates:
+            raise ValueError(f"duplicate task ids: {', '.join(duplicates)}")
         return Plan(tasks=tasks, rationale=rationale)
     except (ValueError, TypeError) as e:
         excerpt = text[:300] if isinstance(text, str) else str(text)[:300]

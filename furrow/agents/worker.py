@@ -31,8 +31,14 @@ DENIED_COMMANDS = (
 
 # Programs that are denied by name: the basename of the first token of a
 # segment. ``mkfs`` variants (``mkfs.ext4`` and friends) are denied as well.
+# ``busybox`` and ``toybox`` are multi-call binaries whose first argument is an
+# applet (``rm``, ``chmod``, ...): the applet name - not ``busybox``/``toybox``
+# itself - is what runs, so applets can bypass every path/token check. Denying
+# the binary names closes that applet-dispatch bypass; the worker has direct
+# tools for file deletion and does not need either binary.
 DENIED_PROGRAMS = frozenset(
     {
+        "busybox",
         "dd",
         "eval",
         "fdisk",
@@ -44,6 +50,7 @@ DENIED_PROGRAMS = frozenset(
         "reboot",
         "shutdown",
         "source",
+        "toybox",
     }
 )
 
@@ -364,6 +371,23 @@ def _is_dangerous_chmod(args: list[str], workspace: Path) -> bool:
     return False
 
 
+def _is_destructive_find(args: list[str]) -> bool:
+    """Report whether a ``find`` invocation uses a destructive action.
+
+    The actions ``-delete``, ``-exec``, ``-execdir``, ``-ok`` and ``-okdir``
+    can delete files or run arbitrary commands, potentially outside the
+    workspace. Scanning stops at a ``--`` terminator, so a read-only ``find``
+    (e.g. ``find . -name '*.py'``) stays allowed.
+    """
+    destructive = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+    for token in args:
+        if token == "--":
+            break
+        if token in destructive:
+            return True
+    return False
+
+
 def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
     """Report whether a ``cd`` leaves the workspace or cannot be resolved.
 
@@ -647,6 +671,36 @@ def _redirects_outside_workspace(segment: str, workspace: Path) -> bool:
 # Programs that write to path arguments rather than via shell redirections.
 _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 
+# Destructive or path-writing programs that ``xargs`` may run with arguments
+# read from stdin. Because xargs builds its argument list from stdin, the
+# visible command line carries no targets, so the rm/chmod token checks cannot
+# catch ``xargs rm`` etc. Deny xargs whenever its effective command (the
+# program after xargs options, as returned by _program_and_args) is one of
+# these. Benign wrapped commands such as ``xargs grep`` or ``xargs pytest``
+# stay allowed.
+_XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
+    {
+        "chmod",
+        "cp",
+        "dd",
+        "eval",
+        "fdisk",
+        "halt",
+        "init",
+        "install",
+        "mkfs",
+        "mv",
+        "parted",
+        "poweroff",
+        "reboot",
+        "rm",
+        "shutdown",
+        "source",
+        "tee",
+        "truncate",
+    }
+)
+
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
@@ -860,6 +914,17 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
             return True
         if _has_inline_code_flag(name, args):
             return True
+        # find: destructive actions delete files or run commands outside the
+        # workspace. Read-only find (e.g. ``find . -name '*.py'``) is allowed.
+        if name == "find" and _is_destructive_find(args):
+            return True
+        # xargs: it runs an effective command read from stdin, so the visible
+        # command line carries no targets. Deny when that command is
+        # destructive or path-writing, even when xargs has no visible operands.
+        if program == "xargs" and (
+            name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")
+        ):
+            return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):
@@ -921,6 +986,43 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path | None:
     candidate = (p if p.is_absolute() else base / p).resolve()
     try:
         candidate.relative_to(base)
+    except ValueError:
+        return None
+    return candidate
+
+
+def resolve_delete_in_workspace(workspace: Path, path: str) -> Path | None:
+    """Return the path to delete for ``path`` inside ``workspace``, or None when it escapes.
+
+    Unlike :func:`resolve_in_workspace`, this returns the *original* path
+    (not the resolved symlink target) so that deleting a symlink removes the
+    link itself while its target stays in place. Containment is checked on the
+    resolved parent directory and on the symlink target (or the resolved path
+    for non-symlinks).
+    """
+    base = Path(workspace).resolve()
+    if not path:
+        return None
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    # The parent directory must resolve inside the workspace.
+    try:
+        parent = candidate.parent.resolve()
+    except OSError:
+        return None
+    try:
+        parent.relative_to(base)
+    except ValueError:
+        return None
+    # The final component - the symlink target for symlinks, the resolved path
+    # otherwise - must stay inside the workspace.
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    try:
+        resolved.relative_to(base)
     except ValueError:
         return None
     return candidate
@@ -1199,18 +1301,18 @@ class WorkerAgent:
         return text
 
     async def _delete_file(self, path: str) -> str:
-        resolved = resolve_in_workspace(self.workspace, path)
-        if resolved is None:
+        candidate = resolve_delete_in_workspace(self.workspace, path)
+        if candidate is None:
             return "error: path escapes workspace"
-        if not resolved.exists():
+        if not candidate.exists():
             return "error: file not found"
-        if resolved.is_dir():
+        if candidate.is_dir() and not candidate.is_symlink():
             return "error: path is a directory"
         try:
-            await asyncio.to_thread(resolved.unlink)
+            await asyncio.to_thread(candidate.unlink)
         except OSError as exc:
             return f"error: {exc}"
-        rel = str(resolved.relative_to(self.workspace.resolve()))
+        rel = str(candidate.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
 

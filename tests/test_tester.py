@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 import time
 
 import pytest
 
+import furrow.agents.tester as tester_module
 from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
@@ -230,6 +232,71 @@ def test_run_llm_raises_fallback(tmp_path):
     )
     res = run(agent.run("goal", []))
     assert isinstance(res, TestResult)
+
+
+def test_run_llm_raises_logs_warning_and_falls_back(tmp_path, caplog, monkeypatch):
+    """A failing LLM call is logged and the local fallback still returns a TestResult."""
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    client = FakeLLMClient(raises=RuntimeError("boom"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+    # get_logger returns a structlog logger here; swap in a stdlib logger so
+    # caplog can capture the warning (see tests/test_costs.py).
+    monkeypatch.setattr(
+        tester_module,
+        "logger",
+        logging.getLogger("furrow.agents.tester.test-llm-raises"),
+    )
+    with caplog.at_level(logging.WARNING):
+        res = run(agent.run("goal", []))
+    assert isinstance(res, TestResult)
+    assert any(
+        "tester LLM unavailable, using local fallback" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+class NeverResolvingLLMClient:
+    """An LLM client whose complete() never resolves, to exercise request_timeout bounding."""
+
+    async def complete(self, prompt, system="", model=None):
+        # Intentionally never resolves: the LLM request timeout must bound this call.
+        await asyncio.Event().wait()
+        return ""
+
+
+def test_run_llm_never_resolves_falls_back_without_hanging(tmp_path, caplog, monkeypatch):
+    """An LLM that never resolves is bounded by request_timeout and falls back locally.
+
+    run() must return a TestResult (never hang) thanks to asyncio.wait_for around
+    the LLM call.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    # get_logger returns a structlog logger here; swap in a stdlib logger so
+    # caplog can capture the warning (see tests/test_costs.py).
+    monkeypatch.setattr(
+        tester_module,
+        "logger",
+        logging.getLogger("furrow.agents.tester.test-llm-timeout"),
+    )
+
+    client = NeverResolvingLLMClient()
+    settings = Settings(_env_file=None, workspace=tmp_path, request_timeout=0.1)
+    agent = TesterAgent(client=client, settings=settings, workspace=tmp_path)
+    with caplog.at_level(logging.WARNING):
+        res = run(agent.run("goal", []))
+
+    assert isinstance(res, TestResult)
+    assert any("timed out" in r.getMessage().lower() for r in caplog.records)
 
 
 def test_run_failed_command_uses_local_fallback_classification(tmp_path, monkeypatch):

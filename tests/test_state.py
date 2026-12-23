@@ -10,6 +10,7 @@ from furrow.core.state import (
     HistoryEntry,
     RunState,
     StateStore,
+    migrate_state,
     state_path_for,
 )
 
@@ -342,3 +343,49 @@ def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.version == STATE_VERSION
+
+
+def test_migrate_state_is_identity_at_current_version() -> None:
+    # With the real STATE_VERSION == 1 no migration step runs, so a v1 payload
+    # is returned unchanged (a copy, never mutated in place).
+    data = {"version": 1, "goal": "g"}
+    result = migrate_state(data)
+    assert result == data
+    assert data["version"] == 1
+
+
+def test_load_migrates_v1_to_monkeypatched_version_2(tmp_path: Path, monkeypatch) -> None:
+    import furrow.core.state as state_module
+
+    # Simulate a future STATE_VERSION bump to 2. migrate_state reads the
+    # constant at call time, so the patched value is honored and only steps
+    # below it (here the registered 1 -> 2 step) are applied.
+    monkeypatch.setattr(state_module, "STATE_VERSION", 2)
+
+    path = tmp_path / "s.json"
+    v1 = {
+        "version": 1,
+        "goal": "g",
+        "original_goal": "g",
+        "cycles": 0,
+        "tasks": [],
+        "history": [],
+        "updated_at": "2026-01-01T00:00:00+00:00",
+        "usage": {"input_tokens": 0, "output_tokens": 0, "calls": 0},
+    }
+    path.write_text(json.dumps(v1), encoding="utf-8")
+    store = StateStore(path)
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.version == 2
+    assert loaded.goal == "g"
+
+
+def test_load_unknown_future_version_returns_none(tmp_path: Path) -> None:
+    # A genuinely forward/unknown version (9999 with current STATE_VERSION == 1)
+    # has no migration path and must still be rejected exactly as today.
+    path = tmp_path / "s.json"
+    data = {"version": 9999, "goal": "g"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    store = StateStore(path)
+    assert store.load() is None
