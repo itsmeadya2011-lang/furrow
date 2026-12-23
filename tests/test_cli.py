@@ -18,7 +18,7 @@ from click.testing import CliRunner
 
 from furrow.cli.main import _execute, _run_settings, main
 from furrow.config import RunResult, TaskModel, Usage
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
 class FakeOrchestrator:
@@ -1248,3 +1248,140 @@ def test_status_does_not_treat_a_benign_stop_reason_as_an_error(
 
     assert "ERROR" not in result.output
     assert "Stopped reason: max_cycles reached" in result.output
+
+
+def _make_history_state(n: int, *, tests_passed_pattern: bool = True) -> RunState:
+    history = []
+    for i in range(1, n + 1):
+        history.append(
+            HistoryEntry(
+                cycle=i,
+                goal=f"goal {i}",
+                test_summary=f"summary {i}",
+                tests_passed=(i % 2 == 0) if tests_passed_pattern else None,
+                task_summaries=[f"task summary {i}"],
+                usage=Usage(calls=i, total_tokens=i * 10, input_tokens=i * 5, output_tokens=i * 5, cost_usd=0.001),
+            )
+        )
+    return RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=n,
+        history=history,
+    )
+
+
+def test_history_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No furrow run state found" in result.output
+
+
+def test_history_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {"state"}
+    assert payload["state"] is None
+
+
+def test_history_prints_recent_cycles_newest_first_and_respects_limit(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state = _make_history_state(5)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path), "--limit", "3"])
+
+    assert result.exit_code == 0
+    assert "Cycle 5" in result.output
+    assert "Cycle 4" in result.output
+    assert "Cycle 3" in result.output
+    assert "Cycle 2" not in result.output
+    assert "Cycle 1 " not in result.output
+    assert "PASSED" in result.output
+    assert "FAILED" in result.output
+
+
+def test_history_defaults_to_ten_cycles(runner: CliRunner, tmp_path: Path) -> None:
+    state = _make_history_state(12)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Cycle 11" in result.output
+    # ensure cycle 1 not shown as standalone marker
+    lines = result.output.splitlines()
+    assert not any(line.strip() == "Cycle 1 (" or line.strip().startswith("Cycle 1 (") for line in lines if "Cycle 11" not in line and "Cycle 10" not in line and "Cycle 12" not in line and "Cycle 13" not in line and "Cycle 14" not in line and "Cycle 15" not in line and "Cycle 16" not in line and "Cycle 17" not in line and "Cycle 18" not in line and "Cycle 19" not in line)
+    # simpler: no "  Cycle 1 (" line
+    assert "  Cycle 1 (" not in result.output
+
+
+def test_history_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) -> None:
+    state = _make_history_state(5)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {"state"}
+    assert payload["state"]["cycles"] == state.cycles
+    hist = payload["state"]["history"]
+    assert isinstance(hist, list) and len(hist) > 0
+    assert {e["cycle"] for e in hist} == {1, 2, 3, 4, 5}
+
+
+def test_history_corrupt_state_warns_instead_of_missing(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{ this is not valid json", encoding="utf-8")
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+    assert "could not be read" in result.output
+    assert "No furrow run state found" not in result.output
+
+    result2 = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+    payload = json.loads(result2.output)
+    assert payload == {"state": None}
+
+
+def test_history_reports_empty_history(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(goal="ship it", original_goal="ship it", cycles=0, history=[])
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "No cycle history recorded yet." in result.output
+
+
+def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        tasks=[
+            TaskModel(
+                id="t1",
+                description="do the thing",
+                status="completed",
+                attempts=3,
+                error="boom",
+                files_changed=["furrow/core/orchestrator.py"],
+            )
+        ],
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "[attempts: 3]" in result.output
+    assert "error: boom" in result.output
+    assert "[furrow/core/orchestrator.py]" in result.output
