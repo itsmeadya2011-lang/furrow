@@ -55,6 +55,29 @@ _ALL_ZERO_SUMMARY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Config-file markers that indicate a project uses a given linter or type
+# checker.  Used by the auto-detection in ``detect_lint_command`` and
+# ``detect_type_check_command``.
+_LINT_MARKERS = {
+    "ruff": (
+        "ruff.toml",
+        "pyproject.toml",   # checked for [tool.ruff] below
+        "setup.cfg",        # checked for [ruff] section below
+    ),
+    "flake8": (".flake8", "setup.cfg", "tox.ini", "pyproject.toml"),
+    "pylint": ("pylintrc", ".pylintrc", "setup.cfg", "pyproject.toml"),
+}
+
+_TYPE_CHECK_MARKERS = {
+    "mypy": (
+        "mypy.ini",
+        ".mypy.ini",
+        "pyproject.toml",   # checked for [tool.mypy] below
+        "setup.cfg",        # checked for [mypy] section below
+    ),
+    "pyright": ("pyrightconfig.json", "pyproject.toml"),  # checked for [tool.pyright]
+}
+
 
 def resolve_test_timeout(settings: Settings) -> float:
     """Return the timeout (in seconds) allowed for the test command.
@@ -287,6 +310,210 @@ class TesterAgent:
 
         return None
 
+    @staticmethod
+    def _has_toml_section(path: Path, section: str) -> bool:
+        """Return True when the TOML file at *path* contains a ``[section]`` header."""
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+        # Match a bare section header line, allowing leading whitespace.
+        pattern = re.compile(rf"^\s*\[\s*{re.escape(section)}\s*\]", re.MULTILINE)
+        return pattern.search(content) is not None
+
+    @staticmethod
+    def _has_cfg_section(path: Path, section: str) -> bool:
+        """Return True when the INI/CFG file at *path* contains a ``[section]`` header."""
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+        pattern = re.compile(rf"^\s*\[\s*{re.escape(section)}\s*\]", re.MULTILINE)
+        return pattern.search(content) is not None
+
+    def detect_lint_command(self) -> list[str] | None:
+        """Detect a lint command for the project, or None when none is configured.
+
+        Priority order: explicit ``lint_command`` setting, then auto-detection
+        based on config files present in the workspace.
+        """
+        override = getattr(self.settings, "lint_command", None)
+        if override:
+            parts = shlex.split(override)
+            if parts:
+                return parts
+
+        pyproject = self.workspace / "pyproject.toml"
+        if pyproject.is_file():
+            if self._has_toml_section(pyproject, "tool.ruff"):
+                return ["ruff", "check", "."]
+            if self._has_toml_section(pyproject, "tool.flake8"):
+                return ["flake8"]
+            if self._has_toml_section(pyproject, "tool.pylint"):
+                return ["pylint"]
+
+        ruff_toml = self.workspace / "ruff.toml"
+        if ruff_toml.is_file():
+            return ["ruff", "check", "."]
+
+        setup_cfg = self.workspace / "setup.cfg"
+        if setup_cfg.is_file() and self._has_cfg_section(setup_cfg, "ruff"):
+            return ["ruff", "check", "."]
+        if setup_cfg.is_file() and self._has_cfg_section(setup_cfg, "flake8"):
+            return ["flake8"]
+        if setup_cfg.is_file() and self._has_cfg_section(setup_cfg, "pylint"):
+            return ["pylint"]
+
+        flake8_ini = self.workspace / ".flake8"
+        if flake8_ini.is_file():
+            return ["flake8"]
+
+        pylintrc = self.workspace / "pylintrc"
+        if pylintrc.is_file():
+            return ["pylint"]
+
+        pylintrc_dot = self.workspace / ".pylintrc"
+        if pylintrc_dot.is_file():
+            return ["pylint"]
+
+        return None
+
+    def detect_type_check_command(self) -> list[str] | None:
+        """Detect a type-check command for the project, or None when none is configured.
+
+        Priority order: explicit ``type_check_command`` setting, then auto-detection
+        based on config files present in the workspace.
+        """
+        override = getattr(self.settings, "type_check_command", None)
+        if override:
+            parts = shlex.split(override)
+            if parts:
+                return parts
+
+        pyproject = self.workspace / "pyproject.toml"
+        if pyproject.is_file():
+            if self._has_toml_section(pyproject, "tool.mypy"):
+                return ["mypy", "."]
+            if self._has_toml_section(pyproject, "tool.pyright"):
+                return ["pyright"]
+
+        mypy_ini = self.workspace / "mypy.ini"
+        if mypy_ini.is_file():
+            return ["mypy", "."]
+
+        mypy_ini_dot = self.workspace / ".mypy.ini"
+        if mypy_ini_dot.is_file():
+            return ["mypy", "."]
+
+        setup_cfg = self.workspace / "setup.cfg"
+        if setup_cfg.is_file() and self._has_cfg_section(setup_cfg, "mypy"):
+            return ["mypy", "."]
+
+        pyright_config = self.workspace / "pyrightconfig.json"
+        if pyright_config.is_file():
+            return ["pyright"]
+
+        return None
+
+    async def _run_check_command(
+        self,
+        cmd: list[str],
+        timeout: float,
+        label: str,
+    ) -> tuple[bool, str, list[str]]:
+        """Run a single check command (lint or type check) and report the outcome.
+
+        Returns ``(passed, summary, failures)``.  The process exit status is the
+        ground truth: non-zero means the check failed.
+        """
+        spawn_kwargs: dict[str, Any] = {}
+        if os.name == "posix":
+            spawn_kwargs["start_new_session"] = True
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(self.workspace),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
+            )
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {str(exc) or type(exc).__name__}"
+            return False, f"{label} could not be started: {message}", [
+                f"{label} could not be started: {message}"
+            ]
+
+        communicate_task = asyncio.create_task(proc.communicate())
+        timed_out = False
+        try:
+            done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
+            if not done:
+                if os.name == "posix":
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except (OSError, AttributeError):
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                else:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                timed_out = True
+                try:
+                    stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5.0)
+                except asyncio.TimeoutError:
+                    if not communicate_task.done():
+                        communicate_task.cancel()
+                    stdout, stderr = b"", b""
+            else:
+                stdout, stderr = await communicate_task
+        except asyncio.CancelledError:
+            if not communicate_task.done():
+                communicate_task.cancel()
+            if os.name == "posix":
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (OSError, AttributeError):
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            raise
+
+        returncode = proc.returncode if proc.returncode is not None else 0
+        output = (
+            stdout.decode("utf-8", errors="replace")
+            + "\n"
+            + stderr.decode("utf-8", errors="replace")
+        )
+
+        if timed_out:
+            return (
+                False,
+                f"{label} timed out after {timeout:g}s",
+                [f"{label} timed out after {timeout:g}s"],
+            )
+
+        if returncode != 0:
+            # Extract failure lines from output.
+            failures: list[str] = []
+            seen: set[str] = set()
+            for line in output.splitlines():
+                ls = line.strip()
+                if ls and ls not in seen:
+                    seen.add(ls)
+                    failures.append(ls)
+                    if len(failures) >= 10:
+                        break
+            if not failures:
+                failures = [f"{label} exited with status {returncode}"]
+            summary = f"{label} failed (exit status {returncode})"
+            return False, summary, failures
+
+        return True, f"{label} passed", []
+
     def _finalize(
         self,
         *,
@@ -379,8 +606,11 @@ class TesterAgent:
 
     async def run(self, goal: str, tasks: list[TaskModel]) -> TestResult:
         try:
-            cmd = await self.detect_command()
-            if cmd is None:
+            test_cmd = await self.detect_command()
+            lint_cmd = self.detect_lint_command()
+            type_check_cmd = self.detect_type_check_command()
+
+            if test_cmd is None and lint_cmd is None and type_check_cmd is None:
                 return TestResult(
                     passed=True,
                     skipped=True,
@@ -388,107 +618,148 @@ class TesterAgent:
                     failures=[],
                 )
 
-            # The test-suite timeout is a separate concern from the LLM request
-            # timeout: `request_timeout` bounds a single API call, while a test
-            # suite may legitimately run for minutes.
-            timeout = resolve_test_timeout(self.settings)
+            if test_cmd is not None:
+                # The test-suite timeout is a separate concern from the LLM request
+                # timeout: `request_timeout` bounds a single API call, while a test
+                # suite may legitimately run for minutes.
+                timeout = resolve_test_timeout(self.settings)
 
-            spawn_kwargs: dict[str, Any] = {}
-            if os.name == "posix":
-                spawn_kwargs["start_new_session"] = True
+                spawn_kwargs: dict[str, Any] = {}
+                if os.name == "posix":
+                    spawn_kwargs["start_new_session"] = True
 
-            spawn_failed = False
-            spawn_error = ""
-            timed_out = False
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=str(self.workspace),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    **spawn_kwargs,
-                )
-            except Exception as exc:
-                # The runner could not even be started.  That is an
-                # infrastructure error, not a test failure, and it has to be
-                # distinguishable from "the tests ran and failed".
-                spawn_failed = True
-                message = str(exc)
-                spawn_error = (
-                    f"{type(exc).__name__}: {message}" if message else type(exc).__name__
-                )
-                returncode = 1
-                stdout = b""
-                stderr = b""
-            else:
-                # Keep one long-lived communicate task so a timeout can kill the
-                # process tree and still collect whatever the suite printed
-                # before the kill.  A plain `wait_for(proc.communicate())`
-                # cancels that coroutine on timeout and leaves its output
-                # unread, which throws away the diagnostics that matter most.
-                communicate_task = asyncio.create_task(proc.communicate())
+                spawn_failed = False
+                spawn_error = ""
+                timed_out = False
                 try:
-                    done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
-                    if not done:
-                        await self._kill_process_tree(proc)
-                        timed_out = True
-                        returncode = 1
-                        try:
-                            stdout, stderr = await asyncio.wait_for(
-                                communicate_task, timeout=5.0
-                            )
-                        except asyncio.TimeoutError:
-                            if not communicate_task.done():
-                                communicate_task.cancel()
-                            stdout, stderr = b"", b""
-                        note_bytes = f"Test command timed out after {timeout:g}s.".encode()
-                        stderr = stderr + b"\n" + note_bytes if stderr else note_bytes
-                    else:
-                        stdout, stderr = await communicate_task
-                        returncode = proc.returncode if proc.returncode is not None else 0
-                except asyncio.CancelledError:
-                    # The run was cancelled while the test command was running:
-                    # stop the process tree before propagating so a cancelled
-                    # run cannot leave the test process (or its children) behind.
-                    if not communicate_task.done():
-                        communicate_task.cancel()
-                    await self._kill_process_tree(proc)
-                    raise
-
-            full_output = (
-                stdout.decode("utf-8", errors="replace")
-                + "\n"
-                + stderr.decode("utf-8", errors="replace")
-            )
-            # The prompt is bounded (the runner's summary is at the tail), but the
-            # failure analysis runs on the untruncated output so a failure printed
-            # in the head of a long log is not discarded.
-            combined = full_output
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
-
-            llm_result: TestResult | None = None
-            if not spawn_failed:
-                # A runner that never started has no output worth summarising.
-                prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
-                try:
-                    response = await self.client.complete(
-                        prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                    proc = await asyncio.create_subprocess_exec(
+                        *test_cmd,
+                        cwd=str(self.workspace),
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        **spawn_kwargs,
                     )
-                    llm_result = parse_test_result(response)
-                except Exception:
-                    llm_result = None
+                except Exception as exc:
+                    # The runner could not even be started.  That is an
+                    # infrastructure error, not a test failure, and it has to be
+                    # distinguishable from "the tests ran and failed".
+                    spawn_failed = True
+                    message = str(exc)
+                    spawn_error = (
+                        f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+                    )
+                    returncode = 1
+                    stdout = b""
+                    stderr = b""
+                else:
+                    # Keep one long-lived communicate task so a timeout can kill the
+                    # process tree and still collect whatever the suite printed
+                    # before the kill.  A plain `wait_for(proc.communicate())`
+                    # cancels that coroutine on timeout and leaves its output
+                    # unread, which throws away the diagnostics that matter most.
+                    communicate_task = asyncio.create_task(proc.communicate())
+                    try:
+                        done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
+                        if not done:
+                            await self._kill_process_tree(proc)
+                            timed_out = True
+                            returncode = 1
+                            try:
+                                stdout, stderr = await asyncio.wait_for(
+                                    communicate_task, timeout=5.0
+                                )
+                            except asyncio.TimeoutError:
+                                if not communicate_task.done():
+                                    communicate_task.cancel()
+                                stdout, stderr = b"", b""
+                            note_bytes = f"Test command timed out after {timeout:g}s.".encode()
+                            stderr = stderr + b"\n" + note_bytes if stderr else note_bytes
+                        else:
+                            stdout, stderr = await communicate_task
+                            returncode = proc.returncode if proc.returncode is not None else 0
+                    except asyncio.CancelledError:
+                        # The run was cancelled while the test command was running:
+                        # stop the process tree before propagating so a cancelled
+                        # run cannot leave the test process (or its children) behind.
+                        if not communicate_task.done():
+                            communicate_task.cancel()
+                        await self._kill_process_tree(proc)
+                        raise
 
-            return self._finalize(
-                llm_result=llm_result,
-                returncode=returncode,
-                combined=combined,
-                full_output=full_output,
-                spawn_failed=spawn_failed,
-                spawn_error=spawn_error,
-                timed_out=timed_out,
-                timeout=timeout,
+                full_output = (
+                    stdout.decode("utf-8", errors="replace")
+                    + "\n"
+                    + stderr.decode("utf-8", errors="replace")
+                )
+                # The prompt is bounded (the runner's summary is at the tail), but the
+                # failure analysis runs on the untruncated output so a failure printed
+                # in the head of a long log is not discarded.
+                combined = full_output
+                if len(combined) > 20000:
+                    combined = "[... output truncated ...]\n" + combined[-20000:]
+
+                llm_result: TestResult | None = None
+                if not spawn_failed:
+                    # A runner that never started has no output worth summarising.
+                    prompt = TESTER_PROMPT + "\n\nGoal: " + goal + "\n\nTest output:\n" + combined
+                    try:
+                        response = await self.client.complete(
+                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
+                        )
+                        llm_result = parse_test_result(response)
+                    except Exception:
+                        llm_result = None
+
+                test_result = self._finalize(
+                    llm_result=llm_result,
+                    returncode=returncode,
+                    combined=combined,
+                    full_output=full_output,
+                    spawn_failed=spawn_failed,
+                    spawn_error=spawn_error,
+                    timed_out=timed_out,
+                    timeout=timeout,
+                )
+            else:
+                test_result = TestResult(
+                    passed=True,
+                    summary="no test command detected",
+                    failures=[],
+                )
+
+            # Run lint and type checks in addition to tests, combining all results.
+            all_passed = bool(test_result.passed)
+            all_failures: list[str] = list(test_result.failures)
+            summary_parts: list[str] = [test_result.summary]
+
+            lint_cmd = self.detect_lint_command()
+            if lint_cmd is not None:
+                lint_timeout = resolve_test_timeout(self.settings)
+                lint_passed, lint_summary, lint_failures = await self._run_check_command(
+                    lint_cmd, lint_timeout, "lint"
+                )
+                summary_parts.append(lint_summary)
+                if not lint_passed:
+                    all_passed = False
+                all_failures.extend(lint_failures)
+
+            type_check_cmd = self.detect_type_check_command()
+            if type_check_cmd is not None:
+                tc_timeout = resolve_test_timeout(self.settings)
+                tc_passed, tc_summary, tc_failures = await self._run_check_command(
+                    type_check_cmd, tc_timeout, "type check"
+                )
+                summary_parts.append(tc_summary)
+                if not tc_passed:
+                    all_passed = False
+                all_failures.extend(tc_failures)
+
+            return TestResult(
+                passed=all_passed,
+                summary=" ".join(summary_parts),
+                failures=all_failures,
+                skipped=False,
             )
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"

@@ -134,6 +134,8 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
 | `FURROW_TEST_COMMAND` | (none) | Explicit test command run instead of auto-detection; blank/empty values mean auto-detect |
+| `FURROW_LINT_COMMAND` | (none) | Explicit lint command; blank/empty values mean auto-detect |
+| `FURROW_TYPE_CHECK_COMMAND` | (none) | Explicit type-check command; blank/empty values mean auto-detect |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |
 | `FURROW_MODEL_PRICING` | (built-in table) | JSON object mapping model ids to `{"input_per_million": ..., "output_per_million": ...}` prices |

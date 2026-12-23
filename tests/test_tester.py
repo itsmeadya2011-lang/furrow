@@ -856,3 +856,102 @@ def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch
     assert "[... output truncated ...]" in prompt
     assert "1 failed" in prompt
     assert head not in prompt
+
+
+def test_detect_lint_command_ruff_pyproject(tmp_path):
+    """[tool.ruff] in pyproject.toml detects ruff."""
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nselect = ['E']\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd == ["ruff", "check", "."]
+
+
+def test_detect_lint_command_ruff_toml(tmp_path):
+    """ruff.toml detects ruff."""
+    (tmp_path / "ruff.toml").write_text("select = ['E']\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd == ["ruff", "check", "."]
+
+
+def test_detect_lint_command_flake8(tmp_path):
+    """.flake8 detects flake8."""
+    (tmp_path / ".flake8").write_text("[flake8]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd == ["flake8"]
+
+
+def test_detect_lint_command_pylint(tmp_path):
+    """pylintrc detects pylint."""
+    (tmp_path / "pylintrc").write_text("[pylint]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd == ["pylint"]
+
+
+def test_detect_lint_command_override(tmp_path):
+    """lint_command setting overrides auto-detection."""
+    settings = Settings(_env_file=None, workspace=tmp_path, lint_command="ruff check --fix")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd == ["ruff", "check", "--fix"]
+
+
+def test_detect_lint_command_none(tmp_path):
+    """No linter config returns None."""
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_lint_command()
+    assert cmd is None
+
+
+def test_detect_type_check_command_mypy_pyproject(tmp_path):
+    """[tool.mypy] in pyproject.toml detects mypy."""
+    (tmp_path / "pyproject.toml").write_text("[tool.mypy]\nstrict = true\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_type_check_command()
+    assert cmd == ["mypy", "."]
+
+
+def test_detect_type_check_command_mypy_ini(tmp_path):
+    """mypy.ini detects mypy."""
+    (tmp_path / "mypy.ini").write_text("[mypy]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_type_check_command()
+    assert cmd == ["mypy", "."]
+
+
+def test_detect_type_check_command_pyright(tmp_path):
+    """pyrightconfig.json detects pyright."""
+    (tmp_path / "pyrightconfig.json").write_text("{}\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_type_check_command()
+    assert cmd == ["pyright"]
+
+
+def test_detect_type_check_command_override(tmp_path):
+    """type_check_command setting overrides auto-detection."""
+    settings = Settings(_env_file=None, workspace=tmp_path, type_check_command="mypy src")
+    agent = TesterAgent(settings=settings, workspace=tmp_path)
+    cmd = agent.detect_type_check_command()
+    assert cmd == ["mypy", "src"]
+
+
+def test_detect_type_check_command_none(tmp_path):
+    """No type checker config returns None."""
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = agent.detect_type_check_command()
+    assert cmd is None
+
+
+def test_run_skipped_when_only_lint_or_typecheck(tmp_path):
+    """When there is no test runner but lint/type-check exist, not skipped."""
+    (tmp_path / "ruff.toml").write_text("select = ['E']\n")
+    agent = TesterAgent(
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+    # ruff is not installed, so the command will fail to spawn -> infrastructure error
+    # but it should NOT be reported as skipped
+    res = run(agent.run("goal", []))
+    assert res.skipped is False
