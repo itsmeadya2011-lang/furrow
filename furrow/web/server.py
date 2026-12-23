@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -27,6 +27,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +477,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     resume: bool = False
+    plugin_specs: list[str] = Field(default_factory=list)
 
 
 class SocketRequest(BaseModel):
@@ -500,6 +502,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     resume: bool = False
+    plugin_specs: list[str] = Field(default_factory=list)
 
 
 def _reset_registry() -> None:
@@ -730,12 +733,15 @@ def _build_orchestrator(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
     The tuning overrides mirror the CLI flags and are applied to the run
     settings through :func:`_run_settings` (validated, never mutating the
-    shared ``settings`` object).
+    shared ``settings`` object). ``plugins`` are worker tool plugins loaded
+    from :func:`furrow.plugins.load_plugins` and passed to the orchestrator,
+    mirroring the ``--plugin`` flag of the CLI.
     """
     run_settings = _run_settings(
         max_cycles=max_cycles,
@@ -758,6 +764,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -811,6 +818,13 @@ async def api_start(request: StartRequest) -> JSONResponse:
     # A None goal only ever comes together with an error; this keeps the
     # narrowed type for the orchestrator call below.
     assert goal is not None
+    try:
+        plugins = load_plugins(request.plugin_specs)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": f"Invalid plugin: {exc}"},
+        )
     bus = EventBus()
     try:
         orchestrator = _build_orchestrator(
@@ -830,6 +844,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             planner_model=request.planner_model,
             worker_model=request.worker_model,
             tester_model=request.tester_model,
+            plugins=plugins,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -904,6 +919,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # narrowed type for the orchestrator call below.
         assert goal is not None
         try:
+            plugins = load_plugins(request.plugin_specs)
+        except ValueError as exc:
+            await _send_error(websocket, f"Invalid plugin: {exc}")
+            return
+        try:
             orchestrator = _build_orchestrator(
                 goal,
                 request.resume,
@@ -921,6 +941,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 planner_model=request.planner_model,
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
+                plugins=plugins,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
