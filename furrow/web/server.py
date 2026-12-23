@@ -122,6 +122,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-error {
     margin: 0; font-size: .9rem; color: #e0685f; white-space: pre-wrap;
   }
+  .panel-files {
+    margin: 0; font-size: .85rem; color: #4c8dff; white-space: pre-wrap;
+  }
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
@@ -277,7 +280,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
         panel.appendChild(errorEl);
       }
 
-      tasksEl.appendChild(panel);
+      const files = Array.isArray(task.files_changed) ? task.files_changed : [];
+       if (files.length > 0) {
+         const filesEl = document.createElement('div');
+         filesEl.className = 'panel-files';
+         filesEl.textContent = 'files: ' + files.join(', ');
+         panel.appendChild(filesEl);
+       }
+       tasksEl.appendChild(panel);
     });
   }
 

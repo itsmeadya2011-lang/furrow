@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from furrow.agents.planner import PlannerAgent
@@ -211,6 +212,9 @@ class Orchestrator:
             raise
 
     async def _run(self) -> RunResult:
+        # Clear any stale stop signal left by a previous run so it does not
+        # accidentally cancel this one.
+        self._consume_stop_signal()
         if self._resume and self._resume_state_missing:
             # The state file was already looked up in __init__; it was missing.
             self._resume_state_missing = False
@@ -238,6 +242,9 @@ class Orchestrator:
 
         while not self._resume_rejected:
             self._cycle_complete = False
+            if self._cancel_requested():
+                self._consume_stop_signal()
+                raise asyncio.CancelledError("run cancelled via stop signal")
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
@@ -471,6 +478,32 @@ class Orchestrator:
                 Event(type=EventType.ERROR,
                       message=f"could not save state to {self.state_store.path}: {exc}")
             )
+        finally:
+            self._consume_stop_signal()
+
+    def _stop_signal_path(self) -> Path:
+        """Path of the stop signal file: <workspace>/.furrow/stop.
+
+        ``furrow stop`` creates this file to request cancellation.  The
+        orchestrator checks for it at cycle boundaries and, when found, raises
+        ``asyncio.CancelledError`` so the run is persisted via
+        ``_persist_on_cancel`` before exiting.
+        """
+        return Path(self.settings.workspace) / ".furrow" / "stop"
+
+    def _cancel_requested(self) -> bool:
+        """Return True when a stop signal file has been written by ``furrow stop``."""
+        try:
+            return self._stop_signal_path().is_file()
+        except OSError:
+            return False
+
+    def _consume_stop_signal(self) -> None:
+        """Remove the stop signal file after the run has observed it."""
+        try:
+            self._stop_signal_path().unlink()
+        except OSError:
+            pass
 
     def _context(self) -> str:
         if self._feedback:
@@ -546,8 +579,14 @@ class Orchestrator:
                     # Normal (non-re-scoped) tasks: sync the per-version budget to
                     # the cumulative attempts counter. This also repairs budgets
                     # restored from state files written by older versions that lack
-                    # the ``retry_attempts`` field.
-                    old.retry_attempts = old.attempts
+                    # the ``retry_attempts`` field.  Only sync when the task was
+                    # failed (i.e. we are tracking within-version retries); a
+                    # re-scoped task that re-entered as ``pending`` keeps its
+                    # fresh ``retry_attempts == 0`` so it actually gets its
+                    # per-version retry budget on the new work instead of being
+                    # blocked by the cumulative ``attempts`` counter.
+                    if old_status == "failed":
+                        old.retry_attempts = old.attempts
                 plan.tasks[index] = old
             else:
                 self.tasks.append(pt)

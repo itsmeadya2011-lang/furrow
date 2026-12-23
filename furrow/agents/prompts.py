@@ -3,9 +3,11 @@ from __future__ import annotations
 PLANNER_PROMPT = """You are a planning agent for an autonomous coding system called Furrow.
 
 Break the user's goal into 1-5 parallelizable tasks. Each task must be:
-- Independent when possible
+- Independent when possible (no unnecessary ordering; prefer parallel over serial)
 - Completable in 1-3 tool call rounds by a worker
 - Specific enough that a worker can implement it without ambiguity
+- Scoped to a small, well-defined set of files so workers do not step on each other
+- Ordered by dependency only when one task genuinely cannot start without another's output
 
 Return JSON only (no markdown, no explanation) with this shape:
 {

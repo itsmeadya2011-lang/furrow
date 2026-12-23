@@ -449,6 +449,42 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
+def stop(workspace: Path | None) -> None:
+    """Request cancellation of a running Furrow run.
+
+    Creates a stop signal file in the workspace that the running orchestrator
+    observes at cycle boundaries. The run persists its progress (via
+    ``_persist_on_cancel``) and stops cleanly; a subsequent ``furrow resume``
+    skips any work that already completed.
+    """
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    signal = run_settings.workspace / ".furrow" / "stop"
+    try:
+        signal.parent.mkdir(parents=True, exist_ok=True)
+        signal.write_text("", encoding="utf-8")
+    except OSError as exc:
+        click.secho(f"Could not write stop signal: {exc}", fg="red")
+        sys.exit(1)
+    if not store.exists():
+        click.echo("No furrow run state found; stop signal written anyway.")
+    else:
+        click.echo("Stop signal sent. The run will cancel at the next cycle boundary.")
+
+
+@main.command()
+def version() -> None:
+    """Print the Furrow version."""
+    click.echo("furrow 0.1.0")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
 @click.option(
     "--model",
     default=None,
