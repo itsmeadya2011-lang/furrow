@@ -7,14 +7,16 @@ import os
 import re
 import shlex
 import signal
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from furrow.agents.prompts import WORKER_SYSTEM, WORKER_TOOLS
+from furrow.agents.prompts import WORKER_SYSTEM
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient, LLMResponse, ToolCall
 from furrow.logging import get_logger
+from furrow.plugins import ToolPlugin, build_worker_tools
 
 logger = get_logger(__name__)
 
@@ -1036,12 +1038,15 @@ class WorkerAgent:
         settings: Settings | None = None,
         workspace: Path | None = None,
         goal: str = "",
+        plugins: Sequence[ToolPlugin] = (),
     ) -> None:
         self.task = task
         self.settings = settings if settings is not None else global_settings
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
+        self.plugins = tuple(plugins)
+        self._plugin_map = {plugin.name: plugin for plugin in self.plugins}
         self.files_changed: set[str] = set()
 
     async def run(self) -> WorkerResult:
@@ -1060,10 +1065,11 @@ class WorkerAgent:
             }
         ]
         iterations = 0
+        tools = build_worker_tools(self.plugins)
         for i in range(max_iters):
             iterations = i + 1
             response: LLMResponse = await self.client.chat(
-                messages, tools=WORKER_TOOLS, system=WORKER_SYSTEM, model=self.settings.worker_model
+                messages, tools=tools, system=WORKER_SYSTEM, model=self.settings.worker_model
             )
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
@@ -1125,6 +1131,12 @@ class WorkerAgent:
         args = self._coerce_tool_args(tc.arguments)
         if args is None:
             return "error: invalid tool arguments"
+        plugin = self._plugin_map.get(name)
+        if plugin is not None:
+            try:
+                return await plugin.run(args, self.workspace)
+            except Exception as exc:
+                return f"error: plugin {name!r} failed: {exc}"
         if name == "read_file":
             return await self._read_file(str(args.get("path", "")))
         if name == "write_file":

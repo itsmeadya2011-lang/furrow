@@ -39,6 +39,7 @@ The Kilo-side setup defines primary/subagents and a slash command for running Fu
 | `furrow/cli/__init__.py` | Empty placeholder module. |
 | `furrow/core/__init__.py` | Re-exports `Event`, `EventBus`, `EventType`, `Orchestrator`, `RunState`, `StateStore`. |
 | `furrow/logging.py` | `configure_logging()` / `get_logger()`; structlog with a stdlib fallback. |
+| `furrow/plugins.py` | Optional worker-tool plugins: `ToolPlugin`, `load_plugins()` (dotted `module:attribute` or `.py` file), `tool_schema()`/`build_worker_tools()`; plugin handlers run in-process with the user's privileges and are rejected when their names collide with built-ins or each other. |
 | `furrow/web/__init__.py` | Re-exports the FastAPI `app` and `run()` helper. |
 
 ## File tree
@@ -48,6 +49,7 @@ furrow/
 ├── __init__.py
 ├── config.py
 ├── llm.py
+├── plugins.py
 ├── agents/
 │   ├── __init__.py
 │   ├── parsing.py
@@ -104,6 +106,6 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 ## Future Work
 
 - Richer web UI with per-agent panels — delivered (status header with cycle/state/usage, per-task panels, timestamped event log).
-- A richer `furrow` package plugin system
 - Multi-provider model routing
 - Cost accounting: token accounting is delivered (per-call, per-cycle and per-run counts, persisted in state and printed by the CLI); currency cost estimation is delivered (tracked, persisted, displayed, overridable).
+- Worker tool plugins: delivered (`furrow/plugins.py`, `furrow start --plugin` / `furrow resume --plugin`, with `tests/test_plugins.py`).

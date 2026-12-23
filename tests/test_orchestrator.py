@@ -16,7 +16,9 @@ from furrow.core.state import RunState, StateStore
 
 
 class FakeWorker:
-    def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+    def __init__(
+        self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+    ):
         self.task = task
         self._order = None
 
@@ -749,7 +751,9 @@ async def test_task_retries_union_files_changed(tmp_path, monkeypatch):
     class RetryWorker:
         calls = 0
 
-        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+        def __init__(
+            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+        ):
             self.task = task
 
         async def run(self):
@@ -1805,9 +1809,11 @@ async def test_resume_after_rejected_plan_stops_without_replanning(tmp_path, mon
     worker_inits: list[str] = []
 
     class FW(FakeWorker):
-        def __init__(self, task, client=None, settings=None, workspace=None, goal=""):
+        def __init__(
+            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+        ):
             worker_inits.append(task.id)
-            super().__init__(task, client, settings, workspace, goal)
+            super().__init__(task, client, settings, workspace, goal, plugins)
 
         async def run(self):
             return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])

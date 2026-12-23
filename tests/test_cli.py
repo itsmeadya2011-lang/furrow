@@ -37,6 +37,7 @@ class FakeOrchestrator:
         event_bus: Any = None,
         resume: bool = False,
         quiet: bool = False,
+        plugins: Any = (),
     ) -> None:
         FakeOrchestrator.init_kwargs = {
             "goal": goal,
@@ -46,9 +47,11 @@ class FakeOrchestrator:
             "event_bus": event_bus,
             "resume": resume,
             "quiet": quiet,
+            "plugins": plugins,
         }
         self.goal = goal
         self.quiet = quiet
+        self.plugins = plugins
 
     async def run(self) -> RunResult:
         if FakeOrchestrator.error is not None:
@@ -1129,10 +1132,12 @@ class ClientReleasingOrchestrator:
         event_bus: Any = None,
         resume: bool = False,
         quiet: bool = False,
+        plugins: Any = (),
     ) -> None:
         ClientReleasingOrchestrator.instances.append(self)
         self.goal = goal
         self.quiet = quiet
+        self.plugins = plugins
         self.client = RecordingClient()
 
     async def run(self) -> RunResult:

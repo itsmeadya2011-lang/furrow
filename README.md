@@ -19,6 +19,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Estimated USD cost per LLM call/cycle/run tracked, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`
 - Robust against malformed model output and pathological inputs: deeply nested JSON is reported as a normal parse error instead of crashing, file I/O is explicitly UTF-8, and the web server reaps its background drain task
 - The worker's `list_files` tool skips generated and vendored directories (`.git`, `__pycache__`, `node_modules`, virtualenvs, build output, editor metadata, and the local `.furrow` state) so a listing is not buried under thousands of non-source files, and it reports when a listing was truncated; `read_file` reports the file's total size when it truncates a large file; `search` returns regex matches as `path:line: text` and `delete_file` removes a file, both sandboxed to the workspace
+- Extensible worker tools: plugins add custom tools to the worker without forking it (`furrow/plugins.py`), loaded with `--plugin module:attr` or `--plugin path/to/plugin.py`; each plugin handler receives the tool arguments and the workspace path and returns a string result
 
 ## Security
 
@@ -121,6 +122,45 @@ A task status comes from the LLM-planned task, so it is untrusted input: the UI 
 
 The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. A resumed run always continues the saved run with its original goal (a goal supplied alongside `resume` is ignored), and resuming without saved state returns an error instead of starting a foreign run. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
 
+### Plugins
+
+Workers can be extended with custom tools without forking Furrow. A plugin is a Python file (or a dotted module attribute) that defines one or more `furrow.plugins.ToolPlugin` objects. The handler receives the tool arguments and the workspace path and returns a string that is sent back to the model as the tool result:
+
+```python
+# my_plugin.py
+from pathlib import Path
+
+from furrow.plugins import ToolPlugin
+
+
+def count_lines(arguments, workspace):
+    path = Path(workspace) / arguments["path"]
+    return str(len(path.read_text(encoding="utf-8").splitlines()))
+
+
+PLUGINS = [
+    ToolPlugin(
+        name="count_lines",
+        description="Count the lines in a workspace file.",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+        handler=count_lines,
+    ),
+]
+```
+
+Pass one or more plugins with `--plugin` (repeatable). A spec is a path to a `.py` file or a dotted `module:attribute` (the attribute defaults to `PLUGINS`, and a module may instead export `TOOLS`):
+
+```bash
+furrow start "Count lines in the CLI" --plugin ./my_plugin.py
+furrow resume --plugin ./my_plugin.py
+```
+
+Plugins run inside the Furrow process with the user's privileges, outside the shell-command sandbox, so only load plugins you wrote or otherwise trust. A plugin tool name cannot collide with a built-in tool or another plugin; duplicates are rejected at load time.
+
 ## Configuration
 
 Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file if present). Available settings:
@@ -159,7 +199,7 @@ The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0
 1. **Plan** — The planner creates a `Plan` with tasks, each task specifying `id`, `description`, `files`, and `dependencies`.
 2. **Execute** — Tasks run in dependency waves. The orchestrator respects `max_parallel_tasks` and marks tasks as pending/running/completed/failed/blocked. A failed task is retried with the same worker up to `max_task_retries` times; only when the retries are exhausted is it marked failed (and its dependents blocked). A plan merge preserves a task's terminal status for reporting — a task that failed with an exhausted retry budget stays failed, a blocked task stays blocked — and preserves its attempt counter; the retry budget is enforced within a cycle, not across cycles. A task that already completed is not run again when the new plan describes the same work (the same description and the same files): it is skipped, no attempt is consumed, its status stays `completed`, and a log event records the skip. A task which enters a cycle already `failed` with an exhausted retry budget is not executed again, a task blocked in a cycle blocks its dependents, and only outcomes from the current plan affect dependency checks. When the planner re-plans the same task id with a different description or different files, the task counts as new work: its status is reset to `pending` and it is executed again. A merge never wipes a result or an error that was already recorded for a task. A worker that exhausts its iteration budget without solving the task is also marked failed — running out of iterations is never reported as success. Commands run by the worker and tester are executed with timeouts from `command_timeout` and `test_timeout` respectively; when a command times out, its whole process group is killed so no orphan processes are left behind. The worker executes commands via `/bin/sh -c` with a hardened guard (segments, command substitutions, denied programs/patterns, force-pushes, and workspace-scoped redirections). The worker's tools validate their arguments: a `write_file` call missing `content` or with non-string `content` is rejected with an `error:` tool result, a non-zero command exit status is appended as `[exit status N]`, and a model response truncated by the token limit is treated as a failure. Worker and tester subprocesses run with stdin set to `DEVNULL`. The tester treats the exit status as ground truth (non-zero exit is failure even if the LLM reports passed; a verdict claiming `passed: true` while listing failing tests is treated as a failure; a runner that cannot start is an infrastructure error; `test_timeout` controls the test suite; "0 failed"/"no failures" are not misread as failures). The no-progress guard counter and the current plan signature are persisted in run state and restored on resume, so a resumed run does not restart the guard from zero; the guard is evaluated before the state is written, so the persisted counter is the current one instead of lagging the live one by a cycle (and the persisted signature is the current cycle's). The state file is written exactly once per completed cycle, with a single `STATE_SAVED` event. Tasks blocked by failed dependencies remain blocked and are reported separately. A task's reported `files_changed` is the union across its attempts, so files changed by an earlier failed attempt are still reported when a retry succeeds. `RunResult` includes `tasks_blocked` and `tests_run`. `Settings` adds `command_timeout` (default 300s) and `test_timeout` (default 600s).
 3. **Test** — `TEST_STARTED` is emitted before the test command starts. The tester detects the appropriate test command for the project (pytest, npm/pnpm/yarn, cargo, go) and returns a `TestResult`. When no test runner is detectable, the result is `skipped` and the run is reported as `SKIPPED` rather than passed.
-4. **Repeat** — If tests fail, the goal is amended with failure details to guide the next cycle. `max_cycles` controls termination (0 = unlimited). The worker uses a real tool-calling loop with `read_file`, `write_file`, `list_files`, and `run_command` to actually modify files in the sandboxed workspace.
+4. **Repeat** — If tests fail, the goal is amended with failure details to guide the next cycle. `max_cycles` controls termination (0 = unlimited). The worker uses a real tool-calling loop with `read_file`, `write_file`, `list_files`, and `run_command` to actually modify files in the sandboxed workspace, plus any plugin tools supplied with `--plugin` (see Plugins above).
 
 The loop is fail-safe: a planner error, an execution error, a tester error or a state-save error no longer crashes the run. A planner, execution or tester error emits an ERROR event, sets a stopped reason (`planner failed: ...`, `execute failed: ...`, `tester failed: ...`) and ends the loop cleanly with a normal run result; a state-save error emits an ERROR event with the path that could not be written and the run keeps going. Cancellation (`asyncio.CancelledError`) still propagates. An exception raised while handling a worker's result is converted into a task failure that consumes one attempt — it used to be swallowed by `asyncio.gather(..., return_exceptions=True)` — so a task is never left in an inconsistent state.
 

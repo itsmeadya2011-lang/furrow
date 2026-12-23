@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,6 +13,7 @@ from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
+from furrow.plugins import ToolPlugin
 
 _UNSET = object()
 
@@ -23,11 +24,12 @@ class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False, *,
-                 quiet: bool = False) -> None:
+                 quiet: bool = False, plugins: Sequence[ToolPlugin] = ()) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
         self.original_goal = goal
+        self.plugins = tuple(plugins)
         self.cycles = 0
         self.tasks: list[TaskModel] = []
         self.event_bus = event_bus if event_bus is not None else EventBus()
@@ -670,7 +672,8 @@ class Orchestrator:
             worker = workers.get(task.id)
             if worker is None:
                 worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal)
+                                     workspace=self.settings.workspace, goal=self.original_goal,
+                                     plugins=self.plugins)
                 workers[task.id] = worker
             return worker
 
