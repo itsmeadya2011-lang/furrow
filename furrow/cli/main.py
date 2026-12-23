@@ -41,6 +41,9 @@ MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
 
 def _run_settings(
     model: str | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
     max_cycles: int | None = None,
     workspace: Path | None = None,
     *,
@@ -58,14 +61,23 @@ def _run_settings(
     The module level ``settings`` object is never mutated: a fresh validated
     instance is constructed for this run only. A provided ``model`` overrides
     ``planner_model``, ``worker_model`` and ``tester_model`` as well as
-    ``model`` itself, so the `--model` flag actually reaches the agents.
+    ``model`` itself, unless a per-agent override is also given.
     """
     updates: dict[str, Any] = {}
     if model is not None:
         updates["model"] = model
-        updates["planner_model"] = model
-        updates["worker_model"] = model
-        updates["tester_model"] = model
+        if planner_model is None:
+            updates["planner_model"] = model
+        if worker_model is None:
+            updates["worker_model"] = model
+        if tester_model is None:
+            updates["tester_model"] = model
+    if planner_model is not None:
+        updates["planner_model"] = planner_model
+    if worker_model is not None:
+        updates["worker_model"] = worker_model
+    if tester_model is not None:
+        updates["tester_model"] = tester_model
     if max_cycles is not None:
         updates["max_cycles"] = max_cycles
     if workspace is not None:
@@ -228,6 +240,7 @@ def _execute(
     resume: bool,
     as_json: bool = False,
     plugins: Sequence[ToolPlugin] = (),
+    quiet: bool = False,
 ) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
@@ -236,7 +249,7 @@ def _execute(
         settings=run_settings,
         state_store=store,
         resume=resume,
-        quiet=as_json,
+        quiet=as_json or quiet,
         plugins=plugins,
     )
     try:
@@ -335,6 +348,21 @@ def main() -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--planner-model",
+    default=None,
+    help="Override the planner LLM model only.",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    help="Override the worker LLM model only.",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    help="Override the tester LLM model only.",
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -346,6 +374,11 @@ def main() -> None:
     "as_json",
     is_flag=True,
     help="Print the run result as JSON instead of a human-readable summary.",
+)
+@click.option(
+    "--quiet",
+    is_flag=True,
+    help="Suppress console progress output (events still emitted).",
 )
 def start(
     goal: str | None,
@@ -361,13 +394,20 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
+    quiet: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     try:
         run_settings = _run_settings(
             model=model,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
             max_cycles=max_cycles,
             workspace=workspace,
             max_parallel_tasks=max_parallel_tasks,
@@ -411,6 +451,7 @@ def start(
         resume=resume,
         as_json=as_json,
         plugins=plugins,
+        quiet=quiet,
     )
 
 
@@ -609,6 +650,21 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--planner-model",
+    default=None,
+    help="Override the planner LLM model only.",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    help="Override the worker LLM model only.",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    help="Override the tester LLM model only.",
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -624,6 +680,9 @@ def reset(workspace: Path | None) -> None:
 def resume(
     workspace: Path | None,
     model: str | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     max_cycles: int | None,
     max_parallel_tasks: int | None,
     max_worker_iterations: int | None,
@@ -640,6 +699,9 @@ def resume(
     try:
         run_settings = _run_settings(
             model=model,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
             max_cycles=max_cycles,
             workspace=workspace,
             max_parallel_tasks=max_parallel_tasks,
