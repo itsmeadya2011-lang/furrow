@@ -584,6 +584,140 @@ def test_start_without_model_keeps_agent_defaults(
     assert run_settings.tester_model == global_settings.tester_model
 
 
+def test_start_worker_model_overrides_only_the_worker(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--worker-model", "worker-x"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == global_settings.planner_model
+    assert run_settings.worker_model == "worker-x"
+    assert run_settings.tester_model == global_settings.tester_model
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.model == model_before
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
+def test_start_planner_model_overrides_only_the_planner(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--planner-model", "planner-x"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == "planner-x"
+    assert run_settings.worker_model == global_settings.worker_model
+    assert run_settings.tester_model == global_settings.tester_model
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.model == model_before
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
+def test_start_tester_model_overrides_only_the_tester(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    from furrow.config import settings as global_settings
+
+    model_before = global_settings.model
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--tester-model", "tester-x"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == global_settings.planner_model
+    assert run_settings.worker_model == global_settings.worker_model
+    assert run_settings.tester_model == "tester-x"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.model == model_before
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
+def test_start_per_role_model_wins_over_global_model(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--model A --worker-model B`` yields planner=A, worker=B, tester=A."""
+    from furrow.config import settings as global_settings
+
+    result = runner.invoke(
+        main, ["start", "build a thing", "--model", "all-x", "--worker-model", "worker-x"]
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "all-x"
+    assert run_settings.planner_model == "all-x"
+    assert run_settings.worker_model == "worker-x"
+    assert run_settings.tester_model == "all-x"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.model != "all-x"
+    assert global_settings.planner_model != "all-x"
+    assert global_settings.worker_model != "worker-x"
+    assert global_settings.tester_model != "all-x"
+
+
+def test_resume_accepts_per_role_model_flags(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """`furrow resume --worker-model` applies the override to the run settings."""
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+
+    planner_before = global_settings.planner_model
+    worker_before = global_settings.worker_model
+    tester_before = global_settings.tester_model
+
+    result = runner.invoke(
+        main,
+        ["resume", "--workspace", str(tmp_path), "--worker-model", "worker-x"],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == global_settings.model
+    assert run_settings.planner_model == planner_before
+    assert run_settings.worker_model == "worker-x"
+    assert run_settings.tester_model == tester_before
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.planner_model == planner_before
+    assert global_settings.worker_model == worker_before
+    assert global_settings.tester_model == tester_before
+
+
 @pytest.mark.parametrize(
     ("flag", "help_fragment"),
     [

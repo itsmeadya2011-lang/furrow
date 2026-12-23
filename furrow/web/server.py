@@ -472,6 +472,9 @@ class StartRequest(BaseModel):
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
     max_tokens: int | None = Field(default=None, ge=1)
+    planner_model: str | None = None
+    worker_model: str | None = None
+    tester_model: str | None = None
     resume: bool = False
 
 
@@ -493,6 +496,9 @@ class SocketRequest(BaseModel):
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
     max_tokens: int | None = Field(default=None, ge=1)
+    planner_model: str | None = None
+    worker_model: str | None = None
+    tester_model: str | None = None
     resume: bool = False
 
 
@@ -539,6 +545,9 @@ def _run_settings(
     command_timeout: float | None = None,
     test_timeout: float | None = None,
     max_tokens: int | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
 
@@ -547,11 +556,11 @@ def _run_settings(
     out-of-range value. The module level ``settings`` object is never modified:
     a new one is built instead.
 
-    A provided ``model`` overrides ``planner_model``, ``worker_model`` and
-    ``tester_model`` as well as ``model`` itself, so the override actually
-    reaches the agents -- the same semantics as ``furrow.cli.main._run_settings``
-    applies to its ``--model`` flag. When no override is provided the current
-    settings are returned unchanged (identity preserved).
+    Precedence: a provided ``model`` sets all three roles; a non-None
+    per-role parameter then wins over ``model`` for that role alone.
+    Unspecified roles keep ``model``/default behavior. When no override is
+    provided at all (including the per-role ones) the current settings are
+    returned unchanged (identity preserved).
     """
     if all(
         value is None
@@ -566,6 +575,9 @@ def _run_settings(
             command_timeout,
             test_timeout,
             max_tokens,
+            planner_model,
+            worker_model,
+            tester_model,
         )
     ):
         return settings
@@ -593,6 +605,12 @@ def _run_settings(
         updates["test_timeout"] = test_timeout
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
+    if planner_model is not None:
+        updates["planner_model"] = planner_model
+    if worker_model is not None:
+        updates["worker_model"] = worker_model
+    if tester_model is not None:
+        updates["tester_model"] = tester_model
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -709,6 +727,9 @@ def _build_orchestrator(
     command_timeout: float | None = None,
     test_timeout: float | None = None,
     max_tokens: int | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -727,6 +748,9 @@ def _build_orchestrator(
         command_timeout=command_timeout,
         test_timeout=test_timeout,
         max_tokens=max_tokens,
+        planner_model=planner_model,
+        worker_model=worker_model,
+        tester_model=tester_model,
     )
     return Orchestrator(
         goal=goal,
@@ -803,6 +827,9 @@ async def api_start(request: StartRequest) -> JSONResponse:
             command_timeout=request.command_timeout,
             test_timeout=request.test_timeout,
             max_tokens=request.max_tokens,
+            planner_model=request.planner_model,
+            worker_model=request.worker_model,
+            tester_model=request.tester_model,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -891,6 +918,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 command_timeout=request.command_timeout,
                 test_timeout=request.test_timeout,
                 max_tokens=request.max_tokens,
+                planner_model=request.planner_model,
+                worker_model=request.worker_model,
+                tester_model=request.tester_model,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

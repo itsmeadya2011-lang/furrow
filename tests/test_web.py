@@ -465,6 +465,30 @@ def test_websocket_applies_model_and_max_parallel_tasks_overrides(
     assert run_settings.max_parallel_tasks == 7
 
 
+def test_websocket_applies_per_role_model_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``model`` sets all roles and ``worker_model`` wins over it for the worker."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {"goal": "g", "model": "all", "worker_model": "w"}
+        )
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "all"
+    assert run_settings.planner_model == "all"
+    assert run_settings.worker_model == "w"
+    assert run_settings.tester_model == "all"
+
+
 def test_websocket_rejects_out_of_range_overrides_without_starting_a_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -874,6 +898,26 @@ def test_api_start_applies_model_and_max_parallel_tasks_overrides(
     assert run_settings.worker_model == "claude-opus-4-1"
     assert run_settings.tester_model == "claude-opus-4-1"
     assert run_settings.max_parallel_tasks == 7
+
+
+def test_api_start_applies_per_role_model_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``model`` sets all roles and ``worker_model`` wins over it for the worker."""
+    response = client.post(
+        "/api/start",
+        json={"goal": "build it", "model": "all", "worker_model": "w"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "build it"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model == "all"
+    assert run_settings.planner_model == "all"
+    assert run_settings.worker_model == "w"
+    assert run_settings.tester_model == "all"
 
 
 def test_api_start_rejects_out_of_range_overrides_without_starting_a_run(

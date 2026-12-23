@@ -1870,3 +1870,47 @@ async def test_resume_with_legacy_state_does_not_stop_on_rejection(tmp_path, mon
     # Normal resume: the loop runs and stops on max_cycles, not on rejection.
     assert not result.stopped_reason.startswith("plan rejected")
     assert result.cycles == settings.max_cycles
+
+
+@pytest.mark.asyncio
+async def test_blocked_dependency_emits_log_event(tmp_path, monkeypatch):
+    class FW(FakeWorker):
+        async def run(self):
+            if self.task.id == "1":
+                self.task.status = "failed"
+                return WorkerResult(summary="fail", success=False, files_changed=[])
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="1", description="one")
+    t2 = TaskModel(id="2", description="two", dependencies=["1"])
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    await orch.run()
+    t2o = next(t for t in orch.tasks if t.id == "2")
+    assert t2o.status == "blocked"
+    events = drain(q)
+    assert any(
+        e.type == EventType.LOG and "2" in e.message and "blocked" in e.message
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_includes_no_progress_and_prev_sig(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=10)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    await orch.run()
+    status = orch.status()
+    assert "no_progress" in status
+    assert "prev_sig" in status
+    assert status["no_progress"] == 2
+    assert status["prev_sig"] != ""

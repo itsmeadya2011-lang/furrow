@@ -164,6 +164,32 @@ def test_detect_bare_tests_dir_returns_pytest(tmp_path):
     assert cmd == [sys.executable, "-m", "pytest", "-q"]
 
 
+def test_detect_root_level_test_files_uses_pytest(tmp_path):
+    """Root-level test_*.py files with no other markers use pytest."""
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_root_level_tests_do_not_override_cargo(tmp_path):
+    """Cargo.toml still wins over root-level Python test files."""
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "test_x.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["cargo", "test", "-q"]
+
+
+def test_detect_root_level_tests_do_not_override_makefile_test_target(tmp_path):
+    """A Makefile test: target still wins over root-level Python test files."""
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n")
+    (tmp_path / "test_x.py").write_text("def test_ok(): pass\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["make", "test"]
+
+
 def test_detect_makefile_with_test_target(tmp_path):
     """A Makefile containing a `test:` target returns ['make', 'test'].""" 
     (tmp_path / "Makefile").write_text("test:\n\tpytest\n")

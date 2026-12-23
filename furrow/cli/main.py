@@ -52,13 +52,19 @@ def _run_settings(
     command_timeout: float | None = None,
     test_timeout: float | None = None,
     max_tokens: int | None = None,
+    planner_model: str | None = None,
+    worker_model: str | None = None,
+    tester_model: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
     The module level ``settings`` object is never mutated: a fresh validated
-    instance is constructed for this run only. A provided ``model`` overrides
-    ``planner_model``, ``worker_model`` and ``tester_model`` as well as
-    ``model`` itself, so the `--model` flag actually reaches the agents.
+    instance is constructed for this run only.
+
+    Precedence: a provided ``model`` sets all three roles; a non-None
+    per-role parameter (``planner_model``, ``worker_model``,
+    ``tester_model``) then wins over ``model`` for that role alone.
+    Unspecified roles keep ``model``/default behavior.
     """
     updates: dict[str, Any] = {}
     if model is not None:
@@ -86,6 +92,12 @@ def _run_settings(
         updates["test_timeout"] = test_timeout
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
+    if planner_model is not None:
+        updates["planner_model"] = planner_model
+    if worker_model is not None:
+        updates["worker_model"] = worker_model
+    if tester_model is not None:
+        updates["tester_model"] = tester_model
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -278,6 +290,24 @@ def main() -> None:
     default=None,
     help="Override the LLM model (also the planner, worker and tester models).",
 )
+@click.option(
+    "--planner-model",
+    default=None,
+    type=str,
+    help="Override the planner model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    type=str,
+    help="Override the worker model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    type=str,
+    help="Override the tester model only; takes precedence over `--model`.",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -361,6 +391,9 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:
@@ -378,6 +411,9 @@ def start(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
@@ -559,6 +595,24 @@ def reset(workspace: Path | None) -> None:
     default=None,
     help="Override the LLM model (also the planner, worker and tester models).",
 )
+@click.option(
+    "--planner-model",
+    default=None,
+    type=str,
+    help="Override the planner model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    type=str,
+    help="Override the worker model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    type=str,
+    help="Override the tester model only; takes precedence over `--model`.",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--max-parallel-tasks",
@@ -633,6 +687,9 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:
@@ -650,6 +707,9 @@ def resume(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")

@@ -309,6 +309,17 @@ class TesterAgent:
                     if re.match(r"^test\s*:", line):
                         return ["make", "test"]
 
+        # Root-level test_*.py files with no runner markers: pytest still
+        # discovers them (no tests/ directory, pyproject.toml or config needed).
+        if not (
+            (self.workspace / "package.json").is_file()
+            or (self.workspace / "Cargo.toml").is_file()
+            or (self.workspace / "go.mod").is_file()
+        ) and any(
+            (self.workspace / path).is_file() for path in self.workspace.glob("test_*.py")
+        ):
+            return [sys.executable, "-m", "pytest", "-q"]
+
         return None
 
     def _finalize(

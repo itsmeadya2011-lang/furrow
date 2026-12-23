@@ -151,6 +151,8 @@ class Orchestrator:
             "usage": self._usage.model_dump(),
             "tests_run": self._tests_run,
             "error": self._run_error or None,
+            "no_progress": self._no_progress,
+            "prev_sig": self._prev_sig,
         }
 
     def _console(self) -> Any:
@@ -872,8 +874,16 @@ class Orchestrator:
                     unavailable.add(t.id)
                     continue
                 if any(d in unavailable for d in t.dependencies):
+                    blocking = next(d for d in t.dependencies if d in unavailable)
                     t.status = "blocked"
                     unavailable.add(t.id)
+                    self.event_bus.emit(
+                        Event(type=EventType.LOG,
+                              message=(
+                                  f"task {t.id} blocked: dependency {blocking} "
+                                  "failed or is unavailable"
+                              ))
+                    )
                     continue
                 runnable.append(t)
             await run_tasks(runnable)
