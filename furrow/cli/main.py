@@ -18,6 +18,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -251,8 +252,16 @@ def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = Fa
 
 
 @click.group()
-def main() -> None:
+@click.option(
+    "--version",
+    is_flag=True,
+    help="Print the version and exit.",
+)
+def main(version: bool) -> None:
     """Furrow - an autonomous coding agent."""
+    if version:
+        click.echo(f"furrow {__version__}")
+        sys.exit(0)
     configure_logging(settings.log_level)
 
 

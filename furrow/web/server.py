@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from furrow.config import RunResult, Settings, settings
-from furrow.core.events import Event, EventBus
+from furrow.core.events import EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
@@ -40,6 +40,7 @@ DEFAULT_CURRENT: dict[str, Any] = {
     "result": None,
     "task": None,
     "error": None,
+    "events": [],
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
@@ -663,12 +664,6 @@ def _cancel_run(task: asyncio.Task[RunResult]) -> None:
         _CURRENT["error"] = "run cancelled"
 
 
-async def _drain(queue: asyncio.Queue[Event]) -> None:
-    """Consume events so a background run does not fill its queue forever."""
-    while True:
-        await queue.get()
-
-
 async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
     """Run an orchestrator and release its LLM client afterwards.
 
@@ -683,9 +678,25 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+    """Run an orchestrator in the background and keep recent emitted events.
+
+    Events are collected into ``_CURRENT["events"]`` (bounded to the last 500)
+    so that ``GET /api/events`` can surface them for API-started runs, whose
+    events are otherwise discarded (websocket runs stream events directly to
+    the client instead).
+    """
     queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
+    events: list[dict[str, Any]] = []
+    _CURRENT["events"] = events
+
+    async def collect() -> None:
+        while True:
+            event = await queue.get()
+            events.append(event.to_dict())
+            if len(events) > 500:
+                del events[: len(events) - 500]
+
+    drain = asyncio.create_task(collect())
     try:
         return await _run_orchestrator(orchestrator)
     finally:
@@ -773,6 +784,16 @@ async def api_status() -> dict[str, Any]:
     }
 
 
+@app.get("/api/events")
+async def api_events() -> dict[str, Any]:
+    """Recent events from the currently active (or last) API-started run.
+
+    Websocket runs stream events directly to the client and do not populate
+    this list. Returns an empty list when no run has been started via the API.
+    """
+    return {"events": list(_CURRENT.get("events") or [])}
+
+
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
@@ -821,6 +842,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             "result": None,
             "task": run_task,
             "error": None,
+            "events": [],
         }
     )
     return JSONResponse(status_code=200, content={"started": True, "goal": goal})
