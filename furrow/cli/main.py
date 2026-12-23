@@ -195,6 +195,12 @@ def _print_state(state: RunState) -> None:
         for task in state.tasks:
             files_changed = getattr(task, "files_changed", None) or []
             line = f"  {task.id}  {task.status}  {task.description}"
+            attempts = getattr(task, "attempts", 0) or 0
+            if attempts > 0:
+                line += f"  [attempts: {attempts}]"
+            error = getattr(task, "error", None)
+            if error:
+                line += f"  error: {' '.join(str(error).split())}"
             if files_changed:
                 line += f"  [{', '.join(files_changed)}]"
             click.echo(line)
@@ -422,6 +428,77 @@ def status(workspace: Path | None, as_json: bool) -> None:
             click.echo("No furrow run state found.")
         return
     _print_state(state)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=10,
+    help="Number of most recent cycles to show.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run state as JSON instead of a human-readable summary.",
+)
+def history(workspace: Path | None, limit: int, as_json: bool) -> None:
+    """Show the cycle history of the persisted Furrow run."""
+    run_settings = _run_settings(workspace=workspace)
+    store = StateStore(run_settings.state_path())
+    state = store.load()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {"state": state.model_dump(mode="json") if state is not None else None},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if state is None:
+        if store.exists():
+            click.echo("Saved state file exists but could not be read; it may be corrupt.")
+        else:
+            click.echo("No furrow run state found.")
+        return
+    if not state.history:
+        click.echo("No cycle history recorded yet.")
+        return
+    click.echo("Furrow run history")
+    click.echo(f"  Original goal: {state.original_goal}")
+    click.echo(f"  Current goal:  {state.goal}")
+    click.echo(f"  Cycles:        {state.cycles}")
+    for entry in list(state.history)[-limit:][::-1]:
+        click.echo(f"  Cycle {entry.cycle} ({entry.timestamp})")
+        click.echo(f"    {' '.join(entry.goal.split())}")
+        if entry.tests_passed is True:
+            verdict = "PASSED"
+        elif entry.tests_passed is False:
+            verdict = "FAILED"
+        else:
+            verdict = "NOT RUN"
+        summary = " ".join(entry.test_summary.split())
+        if len(summary) > 160:
+            summary = summary[:159] + "\u2026"
+        click.echo(f"    {verdict}  {summary}")
+        usage = entry.usage
+        click.echo(
+            f"    LLM usage: {usage.calls} calls, {usage.total_tokens} tokens "
+            f"(in {usage.input_tokens} / out {usage.output_tokens})"
+        )
+        cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
+        if cost > 0:
+            click.echo(f"    ${cost:.6f}")
+        for task_summary in entry.task_summaries:
+            click.echo(f"      - {' '.join(str(task_summary).split())}")
 
 
 @main.command()

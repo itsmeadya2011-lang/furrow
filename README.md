@@ -75,7 +75,19 @@ furrow status --json --workspace /path/to/project
 
 Add `--json` to print the persisted run state as a single JSON object (with a `state` key, `null` when there is no run) instead of the human-readable summary, for scripts and CI.
 
-The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests.
+The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any; it also shows each task's attempts and error when present. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests.
+
+### `furrow history`
+Show the cycle history of a persisted run, newest cycles first.
+
+```bash
+furrow history
+furrow history --workspace /path/to/project
+furrow history --workspace /path/to/project --limit 3
+furrow history --json --workspace /path/to/project
+```
+
+Options: `--workspace PATH`, `--limit N` (default 10), `--json`. With `--json`, prints a single JSON object `{"state": <RunState>}` (or `{"state": null}` when there is no readable state).
 
 ### `furrow reset`
 Delete the persisted run state (`.furrow/state.json`) so the next `furrow start` begins fresh instead of resuming the previous run. It is idempotent: running it when there is no saved state succeeds without error.
