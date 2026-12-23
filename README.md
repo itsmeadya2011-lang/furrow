@@ -6,7 +6,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 
 - Plans tasks with dependency tracking and parallel execution
 - Worker actually implements code using file and command tools
-- Project-aware test detection (pytest, npm/pnpm/yarn, cargo, go)
+- Plan-only mode: `furrow plan` prints and validates a plan (duplicate ids and dependency cycles are rejected) without executing any task or running tests
 - Event-driven progress with a console UI and FastAPI web interface (readable event log with timestamps, status header, and per-task panels)
 - Finished work is not redone: a task that already completed is skipped when the next plan describes the same work
 - Retried tasks report the union of files changed across attempts, so files touched by an earlier failed attempt are not lost when a retry succeeds
@@ -63,6 +63,27 @@ If `goal` is omitted, Furrow will prompt for it.
 The command exits with status `1` when the run ends `FAILED` (tests ran and did not pass) or when a hard error occurs (planner/execution/tester failure or a rejected plan) — even when no tests ran — and with status `0` for `PASSED` (all tests passed), `SKIPPED` (no test runner detected) and `NOT RUN` (no tests were executed). When the run reported an error, the summary also prints an `Error:` line.
 
 Add `--json` to print the run's `RunResult` as a single JSON object on stdout instead of the human-readable summary. Human/progress output is suppressed so stdout is pure JSON, and exit codes are unchanged: `1` when the run ends `FAILED` (tests ran and did not pass) or with a hard error, `0` for `PASSED`, `SKIPPED` and `NOT RUN`. The object has the `RunResult` fields `passed`, `cycles`, `tasks_completed`, `tasks_failed`, `tasks_blocked`, `tests_run`, `summary`, `stopped_reason`, `skipped`, `error`, `usage`, and `files_changed`. For example: `furrow start "Add JWT auth" --json | jq '.stopped_reason'`.
+
+### `furrow plan "<goal>"`
+Plan a goal and print the resulting task list without executing anything. It is
+useful for reviewing a plan, inspecting dependencies, or validating a plan in CI
+before spending a full run.
+
+```bash
+furrow plan "Add JWT auth to the API"
+```
+
+Options:
+- `--model` — override the LLM model (also the planner, worker and tester models)
+- `--workspace PATH` — project directory to work in
+- `--json` — print the plan as a single JSON object instead of a human-readable summary
+
+The plan is validated before it is printed: plans with duplicate task ids or
+dependency cycles are rejected (`Plan rejected: ...`) and the command exits with
+status `1`. With `--json`, a rejected plan still prints a valid object with
+`"valid": false` and a non-null `"problem"` field. Planning failures (for
+example a provider error) are reported as `Furrow failed: ...` and also exit
+with status `1`.
 
 ### `furrow status`
 Show the persisted state of the last run for a workspace.

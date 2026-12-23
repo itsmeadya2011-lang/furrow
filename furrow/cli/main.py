@@ -2,6 +2,7 @@
 
 Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
+    furrow plan "<goal>"   plan a goal and print the tasks without executing
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
@@ -18,7 +19,8 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
-from furrow.config import RunResult, Settings, settings
+from furrow.agents.planner import PlannerAgent
+from furrow.config import Plan, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -212,6 +214,52 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         return await orchestrator.run()
     finally:
         await release_client(getattr(orchestrator, "client", None))
+
+
+async def _plan_goal(goal: str, run_settings: Settings) -> tuple[Plan, str | None]:
+    """Plan *goal* without executing any task.
+
+    Returns the parsed plan and the reason it is rejected (``None`` when the
+    plan is executable). The LLM client owned by the planner is released even
+    when planning fails. The planner is constructed without an explicit client
+    so that a patched planner (e.g. in tests) that does not need a real client
+    can be used without requiring API keys.
+    """
+    planner = PlannerAgent(settings=run_settings)
+    try:
+        plan = await planner.plan(goal)
+        problem = Orchestrator._plan_problem(plan.tasks)
+    finally:
+        await release_client(getattr(planner, "client", None))
+    return plan, problem
+
+
+def _plan_payload(goal: str, plan: Plan, problem: str | None) -> dict[str, Any]:
+    """JSON representation of a plan-only run."""
+    return {
+        "goal": goal,
+        "rationale": plan.rationale,
+        "tasks": [task.model_dump(mode="json") for task in plan.tasks],
+        "valid": problem is None,
+        "problem": problem,
+    }
+
+
+def _print_plan(goal: str, plan: Plan, problem: str | None) -> None:
+    """Print a plan in a compact, human-readable form."""
+    click.echo("Plan")
+    click.echo(f"  Goal:      {goal}")
+    click.echo(f"  Rationale: {plan.rationale or '(none)'}")
+    click.echo(f"  Tasks:     {len(plan.tasks)}")
+    for index, task in enumerate(plan.tasks, start=1):
+        deps = f" (depends on: {', '.join(task.dependencies)})" if task.dependencies else ""
+        click.echo(f"  {index}. {task.description}{deps}")
+        if task.files:
+            click.echo(f"     Files:   {', '.join(task.files)}")
+    if problem is None:
+        click.echo("Plan is executable.")
+    else:
+        click.secho(f"Plan rejected: {problem}", fg="red")
 
 
 def _execute(goal: str, run_settings: Settings, resume: bool, as_json: bool = False) -> None:
@@ -526,6 +574,57 @@ def resume(
         sys.exit(1)
     goal = state.original_goal or state.goal
     _execute(goal=goal, run_settings=run_settings, resume=True, as_json=as_json)
+
+
+@main.command()
+@click.argument("goal", required=False)
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model (also the planner, worker and tester models).",
+)
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the plan as JSON instead of a human-readable summary.",
+)
+def plan(
+    goal: str | None,
+    model: str | None,
+    workspace: Path | None,
+    as_json: bool,
+) -> None:
+    """Plan GOAL and print the tasks without executing them."""
+    if goal is None:
+        goal = click.prompt("Enter your goal for Furrow")
+    elif goal.strip() == "":
+        click.secho("Goal cannot be empty.", fg="red")
+        raise SystemExit(1)
+    try:
+        run_settings = _run_settings(model=model, workspace=workspace)
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        sys.exit(1)
+    try:
+        plan_obj, problem = asyncio.run(_plan_goal(goal, run_settings))
+    except Exception as exc:
+        click.secho(f"Furrow failed: {exc}", fg="red")
+        sys.exit(1)
+    if as_json:
+        click.echo(
+            json.dumps(_plan_payload(goal, plan_obj, problem), indent=2, sort_keys=True)
+        )
+    else:
+        _print_plan(goal, plan_obj, problem)
+    if problem is not None:
+        sys.exit(1)
 
 
 @main.command()
