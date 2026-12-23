@@ -11,21 +11,22 @@ from furrow.logging import get_logger
 logger = get_logger(__name__)
 
 def strip_code_fences(text: str) -> str:
-    """Remove ```json ... ``` / ``` ... ``` fences. If the text contains exactly one
-    fenced block, return that block's inner content (fence info string dropped).
-    Otherwise strip fence lines from the text and return the remainder."""
+    """Remove ```json ... ``` / ``` ... ``` fences.
+
+    When fenced blocks are present, return the content of the *first* block
+    (fence info string dropped). Multiple fenced blocks are not concatenated,
+    because concatenating two independent JSON objects (or any two blocks of
+    prose) yields text that no longer parses as a single value.  When there are
+    no fenced blocks, the text is returned unchanged.
+    """
     if not isinstance(text, str):
         text = str(text)
 
     fence_pattern = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
-    matches = fence_pattern.findall(text)
-    if len(matches) == 1:
-        return matches[0]
-    result = re.sub(r"```[^\n]*\n", "", text)
-    result = re.sub(r"\n```[ \t]*$", "", result)
-    result = re.sub(r"^```[^\n]*\n", "", result)
-    result = re.sub(r"```[ \t]*$", "", result)
-    return result
+    match = fence_pattern.search(text)
+    if match:
+        return match.group(1)
+    return text
 
 
 def _iter_json_candidates(text: str) -> Iterator[str]:
