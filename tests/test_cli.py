@@ -1260,7 +1260,13 @@ def _make_history_state(n: int, *, tests_passed_pattern: bool = True) -> RunStat
                 test_summary=f"summary {i}",
                 tests_passed=(i % 2 == 0) if tests_passed_pattern else None,
                 task_summaries=[f"task summary {i}"],
-                usage=Usage(calls=i, total_tokens=i * 10, input_tokens=i * 5, output_tokens=i * 5, cost_usd=0.001),
+                usage=Usage(
+                    calls=i,
+                    total_tokens=i * 10,
+                    input_tokens=i * 5,
+                    output_tokens=i * 5,
+                    cost_usd=0.001,
+                ),
             )
         )
     return RunState(
@@ -1313,10 +1319,6 @@ def test_history_defaults_to_ten_cycles(runner: CliRunner, tmp_path: Path) -> No
 
     assert result.exit_code == 0
     assert "Cycle 11" in result.output
-    # ensure cycle 1 not shown as standalone marker
-    lines = result.output.splitlines()
-    assert not any(line.strip() == "Cycle 1 (" or line.strip().startswith("Cycle 1 (") for line in lines if "Cycle 11" not in line and "Cycle 10" not in line and "Cycle 12" not in line and "Cycle 13" not in line and "Cycle 14" not in line and "Cycle 15" not in line and "Cycle 16" not in line and "Cycle 17" not in line and "Cycle 18" not in line and "Cycle 19" not in line)
-    # simpler: no "  Cycle 1 (" line
     assert "  Cycle 1 (" not in result.output
 
 
