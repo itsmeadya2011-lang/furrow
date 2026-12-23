@@ -267,6 +267,13 @@ class Orchestrator:
                 self._stopped_reason = "goal complete"
                 break
             self._merge_plan(plan)
+            # Snapshot the tasks after merging the plan but before executing, so the
+            # guard below can tell a cycle that did real work from one that only
+            # re-planned finished work.
+            before_tasks = [
+                (t.id, t.description, tuple(t.files), tuple(t.dependencies), t.status)
+                for t in self.tasks
+            ]
             waves = self._plan_waves(plan.tasks)
             plan_error = self._plan_problem(plan.tasks)
             if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
@@ -286,6 +293,13 @@ class Orchestrator:
                 self._accumulate_usage()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
+            after_tasks = [
+                (t.id, t.description, tuple(t.files), tuple(t.dependencies), t.status)
+                for t in self.tasks
+            ]
+            # True when this cycle executed or re-scoped at least one task; a
+            # false value with an unchanged plan means the cycle did no work.
+            work_done = before_tasks != after_tasks
             try:
                 test_result = await self.tester.run(self.original_goal, self.tasks)
             except asyncio.CancelledError:
@@ -345,12 +359,30 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            # A cycle that executes no work (an unchanged plan whose tasks are
+            # already terminal) while the suite passes is not progress: without
+            # this the loop would keep planning the same finished work forever.
+            noop_cycle = not work_done and sig == self._prev_sig
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            if noop_cycle and test_result.passed and not skipped:
+                if all(t.status == "completed" for t in plan.tasks):
+                    # Every planned task is already done and the suite passes:
+                    # the goal is complete, so stop instead of replanning it.
+                    self._stopped_reason = "goal complete"
+                    guard_tripped = True
+                else:
+                    # The plan is stuck (e.g. a task that cannot be retried
+                    # anymore) while the suite still passes: repeating the same
+                    # cycle cannot make progress, so treat it as no progress.
+                    self._no_progress += 1
+                    if self._no_progress >= 2:
+                        self._stopped_reason = "no progress"
+                        guard_tripped = True
+            elif no_signal and sig == self._prev_sig:
                 self._no_progress += 1
                 if self._no_progress >= 2:
                     self._stopped_reason = (

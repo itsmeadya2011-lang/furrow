@@ -1018,6 +1018,99 @@ async def test_completed_task_is_not_executed_again_when_the_plan_is_unchanged(t
 
 
 @pytest.mark.asyncio
+async def test_run_stops_when_plan_is_unchanged_and_all_tasks_completed(tmp_path, monkeypatch):
+    """An unchanged plan of completed tasks with a passing suite must not loop.
+
+    Without this the orchestrator replans the same finished work forever when
+    max_cycles is 0 (unlimited): the workers are skipped, the tests pass, and
+    the no-progress guard never trips because the passing test resets it.
+    """
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+    assert result.stopped_reason == "goal complete"
+    assert result.passed is True
+    assert result.cycles == 2
+    # The second cycle must not execute the completed task again.
+    assert calls == ["t1"]
+
+
+@pytest.mark.asyncio
+async def test_run_stops_when_plan_is_stuck_but_tests_pass(tmp_path, monkeypatch):
+    """A plan that cannot make progress and passes the suite must stop too.
+
+    A permanently failed task with an exhausted retry budget that the planner
+    keeps returning would otherwise loop forever even though the tests pass.
+    """
+    calls = []
+
+    class FailingWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="still broken", success=False, error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner([TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+    assert result.stopped_reason == "no progress"
+    assert result.cycles == 3
+    assert calls == ["t1"]
+
+
+@pytest.mark.asyncio
+async def test_resume_of_completed_run_stops_without_looping(tmp_path, monkeypatch):
+    """Resuming a finished run must stop instead of replanning it forever.
+
+    A run stopped by ``max_cycles`` with every task completed and a passing
+    suite would otherwise be resumed into an unbounded replanning loop.
+    """
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    store = StateStore(tmp_path / "state.json")
+    tasks = [TaskModel(id="t1", description="do t1")]
+
+    first = Orchestrator(goal="g", settings=make_settings(tmp_path, max_cycles=1),
+                         state_store=store)
+    first.planner = FakePlanner(tasks)
+    first.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(first.run(), timeout=10)
+    assert result.stopped_reason == "max_cycles reached"
+    assert result.passed is True
+    assert calls == ["t1"]
+
+    resumed = Orchestrator(goal="g", settings=make_settings(tmp_path, max_cycles=0),
+                           state_store=store, resume=True)
+    resumed.planner = FakePlanner(tasks)
+    resumed.tester = FakeTester(passed=True)
+    result2 = await asyncio.wait_for(resumed.run(), timeout=10)
+    assert result2.stopped_reason == "goal complete"
+    assert result2.passed is True
+    # The completed task was not executed again during the resume.
+    assert calls == ["t1"]
+
+
+@pytest.mark.asyncio
 async def test_completed_task_is_executed_again_when_the_description_changed(tmp_path, monkeypatch):
     calls = []
 
