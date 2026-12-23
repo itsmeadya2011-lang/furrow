@@ -143,9 +143,7 @@ def _coerce_plugin(entry: Any, source: str) -> ToolPlugin:
     if isinstance(entry, dict):
         missing = [key for key in ("name", "description", "parameters") if key not in entry]
         if missing:
-            raise ValueError(
-                f"{source}: plugin entry is missing {', '.join(missing)!r} key(s)"
-            )
+            raise ValueError(f"{source}: plugin entry is missing {', '.join(missing)!r} key(s)")
         handler = entry.get("handler") or entry.get("run")
         if not callable(handler):
             raise ValueError(
@@ -153,9 +151,7 @@ def _coerce_plugin(entry: Any, source: str) -> ToolPlugin:
             )
         parameters = entry["parameters"]
         if not isinstance(parameters, dict):
-            raise ValueError(
-                f"{source}: plugin {entry['name']!r} parameters must be a dict"
-            )
+            raise ValueError(f"{source}: plugin {entry['name']!r} parameters must be a dict")
         return ToolPlugin(
             name=str(entry["name"]),
             description=str(entry["description"]),
@@ -212,9 +208,7 @@ def _resolve_spec(spec: str) -> tuple[Any, str, str]:
     except ImportError as exc:
         if candidate.suffix == ".py":
             raise ValueError(f"plugin file not found: {spec!r}") from exc
-        raise ValueError(
-            f"could not import plugin module {spec!r}: {exc}"
-        ) from exc
+        raise ValueError(f"could not import plugin module {spec!r}: {exc}") from exc
     return module, "PLUGINS", spec
 
 

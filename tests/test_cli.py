@@ -186,9 +186,7 @@ def test_status_json_without_state(runner: CliRunner, tmp_path: Path) -> None:
     assert json.loads(result.output) == {"state": None}
 
 
-def test_status_corrupt_state_warns_instead_of_missing(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_status_corrupt_state_warns_instead_of_missing(runner: CliRunner, tmp_path: Path) -> None:
     """A present but unreadable state file reports corruption, not absence.
 
     Exit stays 0 and the output must not claim "no state found".
@@ -205,9 +203,7 @@ def test_status_corrupt_state_warns_instead_of_missing(
     assert "No furrow run state found" not in result.output
 
 
-def test_status_json_corrupt_state_stays_null(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_status_json_corrupt_state_stays_null(runner: CliRunner, tmp_path: Path) -> None:
     """``status --json`` keeps the ``{"state": null}`` shape for a corrupt file."""
     state_path = tmp_path / ".furrow" / "state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,9 +262,7 @@ def test_resume_accepts_model_and_applies_it(
     """`furrow resume --model` overrides the planner/worker/tester models."""
     _write_state(tmp_path)
 
-    result = runner.invoke(
-        main, ["resume", "--workspace", str(tmp_path), "--model", "test-model"]
-    )
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--model", "test-model"])
 
     assert result.exit_code == 0
     settings = fake_orchestrator.init_kwargs["settings"]
@@ -284,9 +278,7 @@ def test_start_resume_ignores_typed_goal_uses_persisted_goal(
     `furrow resume`, instead of silently using the typed goal."""
     _write_state(tmp_path)  # goal/original_goal = "ship it"
 
-    result = runner.invoke(
-        main, ["start", "--resume", "typed goal", "--workspace", str(tmp_path)]
-    )
+    result = runner.invoke(main, ["start", "--resume", "typed goal", "--workspace", str(tmp_path)])
 
     assert result.exit_code == 0
     assert fake_orchestrator.init_kwargs["resume"] is True
@@ -311,9 +303,7 @@ def test_start_resume_without_state_errors(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
     """``start --resume`` with no saved state errors instead of starting fresh."""
-    result = runner.invoke(
-        main, ["start", "--resume", "some goal", "--workspace", str(tmp_path)]
-    )
+    result = runner.invoke(main, ["start", "--resume", "some goal", "--workspace", str(tmp_path)])
 
     assert result.exit_code != 0
     assert "No furrow run state found to resume." in result.output
@@ -348,9 +338,7 @@ def test_start_json_emits_json_for_failing_run(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
     """``start --json`` prints valid JSON with passed=false and exits 1 for a failing run."""
-    fake_orchestrator.result = _make_result(
-        passed=False, cycles=1, tasks_completed=0, tests_run=5
-    )
+    fake_orchestrator.result = _make_result(passed=False, cycles=1, tasks_completed=0, tests_run=5)
 
     result = runner.invoke(main, ["start", "build a thing", "--json"])
 
@@ -384,9 +372,7 @@ def test_resume_json_emits_valid_json(
 ) -> None:
     """``resume --json`` prints valid JSON for a persisted run and propagates quiet."""
     _write_state(tmp_path)
-    fake_orchestrator.result = _make_result(
-        passed=True, cycles=2, tasks_completed=2, tests_run=3
-    )
+    fake_orchestrator.result = _make_result(passed=True, cycles=2, tasks_completed=2, tests_run=3)
 
     result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--json"])
 
@@ -410,9 +396,7 @@ def test_resume_max_cycles_negative_rejected(
 ) -> None:
     _write_state(tmp_path)
 
-    result = runner.invoke(
-        main, ["resume", "--workspace", str(tmp_path), "--max-cycles", "-1"]
-    )
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path), "--max-cycles", "-1"])
 
     assert result.exit_code != 0
 
@@ -594,9 +578,7 @@ def test_start_worker_model_overrides_only_the_worker(
     worker_before = global_settings.worker_model
     tester_before = global_settings.tester_model
 
-    result = runner.invoke(
-        main, ["start", "build a thing", "--worker-model", "worker-x"]
-    )
+    result = runner.invoke(main, ["start", "build a thing", "--worker-model", "worker-x"])
 
     assert result.exit_code == 0
     run_settings = fake_orchestrator.init_kwargs["settings"]
@@ -621,9 +603,7 @@ def test_start_planner_model_overrides_only_the_planner(
     worker_before = global_settings.worker_model
     tester_before = global_settings.tester_model
 
-    result = runner.invoke(
-        main, ["start", "build a thing", "--planner-model", "planner-x"]
-    )
+    result = runner.invoke(main, ["start", "build a thing", "--planner-model", "planner-x"])
 
     assert result.exit_code == 0
     run_settings = fake_orchestrator.init_kwargs["settings"]
@@ -648,9 +628,7 @@ def test_start_tester_model_overrides_only_the_tester(
     worker_before = global_settings.worker_model
     tester_before = global_settings.tester_model
 
-    result = runner.invoke(
-        main, ["start", "build a thing", "--tester-model", "tester-x"]
-    )
+    result = runner.invoke(main, ["start", "build a thing", "--tester-model", "tester-x"])
 
     assert result.exit_code == 0
     run_settings = fake_orchestrator.init_kwargs["settings"]
@@ -1157,9 +1135,7 @@ def test_summary_handles_a_result_without_the_new_fields(
     assert "PASSED" in output
 
 
-def test_status_shows_per_task_files_changed(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_status_shows_per_task_files_changed(runner: CliRunner, tmp_path: Path) -> None:
     state = RunState(
         goal="ship it",
         original_goal="ship it",
@@ -1476,9 +1452,7 @@ def test_history_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) ->
     assert {e["cycle"] for e in hist} == {1, 2, 3, 4, 5}
 
 
-def test_history_corrupt_state_warns_instead_of_missing(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_history_corrupt_state_warns_instead_of_missing(runner: CliRunner, tmp_path: Path) -> None:
     state_path = tmp_path / ".furrow" / "state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text("{ this is not valid json", encoding="utf-8")

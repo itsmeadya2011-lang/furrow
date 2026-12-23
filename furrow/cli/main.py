@@ -187,9 +187,7 @@ def _print_state(state: RunState) -> None:
     skipped = bool(getattr(state, "last_skipped", False))
     passed = getattr(state, "last_passed", None)
     error = _persisted_error(state)
-    text, colour = _result_line(
-        passed=passed, skipped=skipped, tests_run=tests_run, error=error
-    )
+    text, colour = _result_line(passed=passed, skipped=skipped, tests_run=tests_run, error=error)
     click.echo(f"  Tests run:     {tests_run}")
     click.secho(f"  Result:        {text}", fg=colour)
     stopped_reason = str(getattr(state, "stopped_reason", "") or "")

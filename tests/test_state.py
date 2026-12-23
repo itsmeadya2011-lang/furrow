@@ -318,7 +318,6 @@ def test_save_survives_directory_fsync_failure(tmp_path: Path, monkeypatch) -> N
     assert loaded.goal == "survives"
 
 
-
 def test_load_correct_version_loads(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "s.json")
     store.save(RunState(goal="g"))

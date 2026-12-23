@@ -16,9 +16,7 @@ from furrow.core.state import RunState, StateStore
 
 
 class FakeWorker:
-    def __init__(
-        self, task, client=None, settings=None, workspace=None, goal="", plugins=()
-    ):
+    def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
         self.task = task
         self._order = None
 
@@ -92,11 +90,7 @@ async def test_cancel_persists_completed_work_for_resume(tmp_path, monkeypatch):
 
 class FakePlanner:
     def __init__(self, tasks=None, raise_valueerror=False, raise_runtimeerror=False):
-        self.tasks = (
-            [TaskModel(id="t1", description="do t1")]
-            if tasks is None
-            else list(tasks)
-        )
+        self.tasks = [TaskModel(id="t1", description="do t1")] if tasks is None else list(tasks)
         self.raise_valueerror = raise_valueerror
         self.raise_runtimeerror = raise_runtimeerror
         self.calls = 0
@@ -122,8 +116,7 @@ class FakeTester:
         self.skipped = skipped
 
     async def run(self, goal, tasks):
-        return TestResult(passed=self.passed, summary="s", failures=["fail"],
-                          skipped=self.skipped)
+        return TestResult(passed=self.passed, summary="s", failures=["fail"], skipped=self.skipped)
 
 
 class BoomConsole:
@@ -150,9 +143,13 @@ class RecordingConsole:
 
 
 def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries=1):
-    return Settings(_env_file=None, workspace=tmp_path, max_cycles=max_cycles,
-                    max_parallel_tasks=max_parallel_tasks,
-                    max_task_retries=max_task_retries)
+    return Settings(
+        _env_file=None,
+        workspace=tmp_path,
+        max_cycles=max_cycles,
+        max_parallel_tasks=max_parallel_tasks,
+        max_task_retries=max_task_retries,
+    )
 
 
 @pytest.mark.asyncio
@@ -204,6 +201,7 @@ async def test_history_task_summaries_include_id_description_and_status(tmp_path
     await orch.run()
     summaries = orch.history[-1].task_summaries
     assert summaries == ["1: the thing (completed)"]
+
     # A long description is clipped to one line but id and status are kept.
     class FW(FakeWorker):
         async def run(self):
@@ -454,9 +452,7 @@ async def test_status_includes_tests_run_and_error_keys(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_status_reports_error_and_tests_run_when_planner_raises(
-    tmp_path, monkeypatch
-):
+async def test_status_reports_error_and_tests_run_when_planner_raises(tmp_path, monkeypatch):
     """A hard error (planner raises) is surfaced in status() along with tests_run."""
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)
@@ -748,12 +744,11 @@ async def test_worker_files_changed_empty_when_none(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_task_retries_union_files_changed(tmp_path, monkeypatch):
     """A task that fails then succeeds should union files from both attempts."""
+
     class RetryWorker:
         calls = 0
 
-        def __init__(
-            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
-        ):
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
             self.task = task
 
         async def run(self):
@@ -968,8 +963,15 @@ async def test_merge_plan_adopts_result_and_error_from_planned_task(tmp_path, mo
     task.result = "old result"
     task.error = "old error"
     plan = Plan(
-        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies,
-                         result="new result", error="new error")],
+        tasks=[
+            TaskModel(
+                id=task.id,
+                description=task.description,
+                dependencies=task.dependencies,
+                result="new result",
+                error="new error",
+            )
+        ],
         rationale="r",
     )
     orch._merge_plan(plan)
@@ -997,7 +999,9 @@ async def test_resume_restores_no_progress_and_prev_sig(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_completed_task_is_not_executed_again_when_the_plan_is_unchanged(tmp_path, monkeypatch):  # noqa: E501
+async def test_completed_task_is_not_executed_again_when_the_plan_is_unchanged(
+    tmp_path, monkeypatch
+):
     calls = []
 
     class CW(FakeWorker):
@@ -1141,6 +1145,7 @@ async def test_failed_task_with_an_exhausted_budget_stays_failed(tmp_path, monke
     # retry budget is still "failed" (not reset to "pending").`
     task = orch.tasks[0]
     assert task.status == "failed"
+
     # blocked task stays blocked and is not run in next cycle
     class FW2(FakeWorker):
         async def run(self):
@@ -1324,8 +1329,7 @@ async def test_worker_result_attribute_access_failure_marks_task_failed(tmp_path
     events = drain(q)
     assert any(e.type == EventType.ERROR for e in events)
     assert any(
-        e.type == EventType.TASK_FINISHED and not e.data.get("success", True)
-        for e in events
+        e.type == EventType.TASK_FINISHED and not e.data.get("success", True) for e in events
     )
 
 
@@ -1363,6 +1367,7 @@ async def test_usage_cost_carried(tmp_path, monkeypatch):
     assert result.usage.cost_usd == 0.123456
     st = store.load()
     assert st.usage.cost_usd == 0.123456
+
 
 @pytest.mark.asyncio
 async def test_dependents_of_a_blocked_task_are_blocked(tmp_path, monkeypatch):
@@ -1462,10 +1467,12 @@ async def test_duplicate_task_ids_are_rejected_before_execution(tmp_path, monkey
     settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = FakePlanner(tasks=[
-        TaskModel(id="dup", description="first"),
-        TaskModel(id="dup", description="second"),
-    ])
+    orch.planner = FakePlanner(
+        tasks=[
+            TaskModel(id="dup", description="first"),
+            TaskModel(id="dup", description="second"),
+        ]
+    )
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     assert calls == []
@@ -1745,10 +1752,12 @@ async def test_rejected_plan_is_persisted_and_stopped(tmp_path, monkeypatch):
     settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = FakePlanner(tasks=[
-        TaskModel(id="dup", description="first"),
-        TaskModel(id="dup", description="second"),
-    ])
+    orch.planner = FakePlanner(
+        tasks=[
+            TaskModel(id="dup", description="first"),
+            TaskModel(id="dup", description="second"),
+        ]
+    )
     orch.tester = FakeTester(passed=True)
     q = orch.event_bus.subscribe()
     result = await orch.run()
@@ -1761,8 +1770,7 @@ async def test_rejected_plan_is_persisted_and_stopped(tmp_path, monkeypatch):
     assert result.cycles == 0
     assert orch.cycles == 0
     events = drain(q)
-    assert any(e.type == EventType.ERROR and "plan rejected" in e.message
-               for e in events)
+    assert any(e.type == EventType.ERROR and "plan rejected" in e.message for e in events)
     # The rejection is persisted: the state file now exists and loads with the
     # same stopped reason.
     assert store.exists()
@@ -1785,10 +1793,12 @@ async def test_rejected_dependency_cycle_is_persisted_and_stopped(tmp_path, monk
     settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
     store = StateStore(tmp_path / "state.json")
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = FakePlanner(tasks=[
-        TaskModel(id="t1", description="one", dependencies=["t2"]),
-        TaskModel(id="t2", description="two", dependencies=["t1"]),
-    ])
+    orch.planner = FakePlanner(
+        tasks=[
+            TaskModel(id="t1", description="one", dependencies=["t2"]),
+            TaskModel(id="t2", description="two", dependencies=["t1"]),
+        ]
+    )
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     assert calls == []
@@ -1809,9 +1819,7 @@ async def test_resume_after_rejected_plan_stops_without_replanning(tmp_path, mon
     worker_inits: list[str] = []
 
     class FW(FakeWorker):
-        def __init__(
-            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
-        ):
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
             worker_inits.append(task.id)
             super().__init__(task, client, settings, workspace, goal, plugins)
 
@@ -1824,10 +1832,12 @@ async def test_resume_after_rejected_plan_stops_without_replanning(tmp_path, mon
 
     # First run: an unexecutable plan is rejected and persisted.
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = FakePlanner(tasks=[
-        TaskModel(id="dup", description="first"),
-        TaskModel(id="dup", description="second"),
-    ])
+    orch.planner = FakePlanner(
+        tasks=[
+            TaskModel(id="dup", description="first"),
+            TaskModel(id="dup", description="second"),
+        ]
+    )
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     assert result.stopped_reason.startswith("plan rejected")
@@ -1895,8 +1905,7 @@ async def test_blocked_dependency_emits_log_event(tmp_path, monkeypatch):
     assert t2o.status == "blocked"
     events = drain(q)
     assert any(
-        e.type == EventType.LOG and "2" in e.message and "blocked" in e.message
-        for e in events
+        e.type == EventType.LOG and "2" in e.message and "blocked" in e.message for e in events
     )
 
 

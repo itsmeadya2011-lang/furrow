@@ -66,6 +66,7 @@ def make_plugin(
         return result
 
     if async_handler:
+
         async def handler(arguments: dict[str, Any], workspace: Path) -> Any:
             calls.append((arguments, workspace))
             if error is not None:
@@ -272,9 +273,7 @@ def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     plugin, calls = make_plugin()
     client = FakeLLMClient(
         [
-            LLMResponse(
-                tool_calls=[ToolCall(id="t1", name="greet", arguments={"name": "ada"})]
-            ),
+            LLMResponse(tool_calls=[ToolCall(id="t1", name="greet", arguments={"name": "ada"})]),
             LLMResponse(text="done"),
         ]
     )

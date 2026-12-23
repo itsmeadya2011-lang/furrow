@@ -669,7 +669,7 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         "echo $(rm -rf /)",
         "echo `rm -rf /`",
         # every spelling of the HOME variable
-        "rm -rf \"$HOME\"",
+        'rm -rf "$HOME"',
         "rm -rf ${HOME}",
         "rm -rf '$HOME'",
         # redirections that escape the workspace
@@ -694,9 +694,7 @@ async def test_denied_command_table(tmp_path, tmp_path_factory, monkeypatch):
         responses = [
             LLMResponse(
                 text="",
-                tool_calls=[
-                    ToolCall(id="t1", name="run_command", arguments={"command": test_cmd})
-                ],
+                tool_calls=[ToolCall(id="t1", name="run_command", arguments={"command": test_cmd})],
             ),
             LLMResponse(text="done", tool_calls=[]),
         ]
@@ -743,9 +741,7 @@ async def test_allowed_command_table(tmp_path):
         responses = [
             LLMResponse(
                 text="",
-                tool_calls=[
-                    ToolCall(id="t1", name="run_command", arguments={"command": cmd})
-                ],
+                tool_calls=[ToolCall(id="t1", name="run_command", arguments={"command": cmd})],
             ),
             LLMResponse(text="done", tool_calls=[]),
         ]
@@ -1628,6 +1624,7 @@ async def test_execute_tool_invalid_args_do_not_raise(tmp_path):
         assert isinstance(out, str)
         assert out.startswith("error: ")
 
+
 def test_coerce_tool_args_deeply_nested_returns_none(monkeypatch):
     """Deeply nested JSON raises RecursionError inside json.loads; the worker
 
@@ -1668,7 +1665,6 @@ async def test_read_file_truncation_marker(tmp_path):
     assert "[... output truncated ...]" in out
 
 
- 
 @pytest.mark.asyncio
 async def test_run_command_stderr_newline_format(tmp_path):
     from furrow.config import TaskModel
@@ -1720,8 +1716,10 @@ async def test_list_files_runs_in_worker_thread(tmp_path):
     def slow_list(directory):
         seen["tid"] = threading.get_ident()
         import time
+
         time.sleep(0.1)
         from pathlib import Path as _P
+
         return [str(p) for p in _P(directory).rglob("*") if _P(p).is_file()]
 
     client.list_files = slow_list
@@ -1879,9 +1877,7 @@ async def test_search_finds_matches(tmp_path):
     (tmp_path / "b.py").write_text("nothing here\n")
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._search("hello", ".")
     assert "hello world" in out
     assert "a.py" in out
@@ -1895,9 +1891,7 @@ async def test_search_is_case_insensitive(tmp_path):
     (tmp_path / "a.txt").write_text("HELLO\n")
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._search("hello", ".")
     assert "HELLO" in out
 
@@ -1908,9 +1902,7 @@ async def test_search_reports_no_matches(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._search("zzz_not_present", ".")
     assert out == "no matches"
 
@@ -1921,9 +1913,7 @@ async def test_search_invalid_pattern_is_error(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._search("(", ".")
     assert out.startswith("error:")
 
@@ -1934,9 +1924,7 @@ async def test_search_path_escapes_workspace(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._search("x", "../etc")
     assert out == "error: path escapes workspace"
 
@@ -1948,9 +1936,7 @@ async def test_delete_file_removes_file(tmp_path):
     (tmp_path / "gone.txt").write_text("delete me")
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="delete")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._delete_file("gone.txt")
     assert not (tmp_path / "gone.txt").exists()
     assert out.startswith("deleted")
@@ -1962,9 +1948,7 @@ async def test_delete_file_missing_is_error(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="delete")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._delete_file("nope.txt")
     assert out == "error: file not found"
 
@@ -1975,9 +1959,7 @@ async def test_delete_file_path_escapes_workspace(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="delete")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._delete_file("../x")
     assert out == "error: path escapes workspace"
 
@@ -1996,9 +1978,7 @@ async def test_delete_file_removes_symlink_not_target(tmp_path):
 
     settings = make_settings(tmp_path)
     task = TaskModel(id="1", description="delete")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
     out = await agent._delete_file("link.txt")
     assert out == "deleted link.txt"
     assert not link.exists()
@@ -2023,9 +2003,7 @@ async def test_delete_file_symlink_outside_workspace_is_rejected(tmp_path):
 
     settings = make_settings(ws)
     task = TaskModel(id="1", description="delete")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=ws)
     out = await agent._delete_file("link.txt")
     assert out == "error: path escapes workspace"
     assert link.exists()
@@ -2048,9 +2026,7 @@ async def test_search_skips_symlink_escape(tmp_path):
     from furrow.config import TaskModel
 
     task = TaskModel(id="1", description="search")
-    agent = WorkerAgent(
-        task=task, client=FakeLLMClient([]), settings=settings, workspace=ws
-    )
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=ws)
 
     # Symlink target outside the workspace must not be read.
     assert "TOPSECRET_TOKEN" not in await agent._search("TOPSECRET_TOKEN", ".")
