@@ -324,6 +324,12 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
+            elif test_result.passed:
+                # A passing cycle clears any failure feedback left over from an
+                # earlier cycle, so the next plan is planned against the clean
+                # original goal/context instead of stale failure text.
+                self.goal = self.original_goal
+                self._feedback = ""
             elif not test_result.passed:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
@@ -494,11 +500,15 @@ class Orchestrator:
                 old_deps = list(old.dependencies)
                 unchanged = (old_desc == pt.description and old_files == pt.files
                              and old_deps == pt.dependencies)
+                same_work = old_desc == pt.description and old_files == pt.files
                 # Preserve terminal states; only retry-eligible failed tasks may
                 # be reset to pending. Blocked tasks must remain blocked so that
                 # retry budgets and dependency outcomes are not lost across cycles.
+                # A completed task is skipped when its description and files are
+                # unchanged, even if only its dependencies changed (per the
+                # documented merge rule).
                 if old_status == "completed":
-                    if unchanged:
+                    if same_work:
                         pt.status = "completed"
                         self._skip_ids.add(pt.id)
                     else:

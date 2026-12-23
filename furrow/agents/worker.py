@@ -381,7 +381,7 @@ def _is_destructive_find(args: list[str]) -> bool:
     workspace. Scanning stops at a ``--`` terminator, so a read-only ``find``
     (e.g. ``find . -name '*.py'``) stays allowed.
     """
-    destructive = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+    destructive = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprintf", "-fls"}
     for token in args:
         if token == "--":
             break
@@ -695,10 +695,19 @@ _XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
         "parted",
         "poweroff",
         "reboot",
+        "chgrp",
+        "chown",
+        "ln",
+        "mkdir",
         "rm",
+        "rmdir",
+        "setfacl",
+        "setfattr",
+        "shred",
         "shutdown",
         "source",
         "tee",
+        "touch",
         "truncate",
     }
 )
@@ -883,6 +892,177 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+_PATH_PROGRAMS = frozenset(
+    {
+        "truncate",
+        "shred",
+        "mkdir",
+        "rmdir",
+        "touch",
+        "ln",
+        "chmod",
+        "chown",
+        "chgrp",
+        "setfacl",
+        "setfattr",
+    }
+)
+
+# Per-program option specification for _paths_outside_workspace.
+_PATH_VALUE_OPTS: dict[str, tuple[set[str], set[str]]] = {
+    # program: (long value opts, short value letters)
+    "truncate": (
+        {"--size", "--offset", "--head", "--root", "--io-interval", "--length"},
+        {"s", "o", "h", "i", "L"},
+    ),
+    "shred": (
+        {
+            "--iterations",
+            "--zero",
+            "--remove",
+            "--force",
+            "--backup",
+            "--suffix",
+            "--depth",
+            "--dry-run",
+        },
+        {"n", "z", "u", "f", "v", "x"},
+    ),
+    "mkdir": (
+        {"--mode", "--context", "--virtual-options"},
+        {"m", "v", "Z"},
+    ),
+    "touch": (
+        {"--date", "--time", "--reference", "--file"},
+        {"a", "m", "c", "h", "d", "r", "t"},
+    ),
+    "chmod": (
+        {"--reference", "--change", "--quiet", "--silent", "--verbose", "--preserve-root"},
+        {"R", "f", "c", "v", "H", "L", "P"},
+    ),
+    "chown": (
+        {
+            "--reference",
+            "--from",
+            "--dereference",
+            "--no-dereference",
+            "--recursive",
+            "--verbose",
+            "--quiet",
+            "--silent",
+        },
+        {"R", "f", "h", "c", "v", "L", "P", "H"},
+    ),
+    "chgrp": (
+        {
+            "--reference",
+            "--from",
+            "--dereference",
+            "--no-dereference",
+            "--recursive",
+            "--verbose",
+            "--quiet",
+            "--silent",
+        },
+        {"R", "f", "h", "c", "v", "L", "P", "H"},
+    ),
+    "setfacl": (
+        {
+            "--set",
+            "--modify",
+            "--remove",
+            "--restore",
+            "--access",
+            "--default",
+            "--recursive",
+            "--physical",
+            "--logical",
+            "--test",
+        },
+        {"n", "m", "M", "x", "X", "R", "P", "L", "p", "d", "k", "b"},
+    ),
+    "setfattr": (
+        {"--name", "--value", "--encode", "--restore", "--version", "--help"},
+        set(),
+    ),
+    "ln": (
+        {
+            "--target-directory",
+            "-T",
+            "--no-target-directory",
+            "--backup",
+            "--symbolic",
+            "--hard",
+            "--logical",
+            "--physical",
+            "--force",
+            "--interactive",
+            "--no-dereference",
+            "--verbose",
+            "--help",
+        },
+        {"s", "n", "f", "i", "v", "L", "P", "T", "t", "b", "d", "q"},
+    ),
+    "rmdir": (
+        {"--ignore-fail-on-non-empty", "--help", "--version"},
+        {"p", "v"},
+    ),
+}
+
+
+def _paths_outside_workspace(program: str, args: list[str], workspace: Path) -> bool:
+    name = program.lower()
+    if name not in _PATH_PROGRAMS:
+        return False
+    long_value_opts, short_value_letters = _PATH_VALUE_OPTS.get(name, (set(), set()))
+    paths: list[str] = []
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            paths.append(token)
+            i += 1
+            continue
+        if token == "--":
+            options_done = True
+            i += 1
+            continue
+        if token.startswith("--"):
+            if "=" in token:
+                # skip whole token
+                i += 1
+                continue
+            if token in long_value_opts:
+                i += 2
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            letters = token[1:]
+            consumed_next = False
+            for pos, ch in enumerate(letters):
+                if ch in short_value_letters:
+                    if pos == len(letters) - 1:
+                        consumed_next = True
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        paths.append(token)
+        i += 1
+    for path in paths:
+        target = path.strip().strip("\"'")
+        if not target:
+            continue
+        if target in _SPECIAL_WRITE_TARGETS:
+            continue
+        if "$" in target or "`" in target:
+            return True
+        if not _target_inside_workspace(target, workspace):
+            return True
+    return False
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
     normalized = _normalize_command(segment)
@@ -919,6 +1099,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         # find: destructive actions delete files or run commands outside the
         # workspace. Read-only find (e.g. ``find . -name '*.py'``) is allowed.
         if name == "find" and _is_destructive_find(args):
+            return True
+        if name in _PATH_PROGRAMS and _paths_outside_workspace(name, args, workspace):
             return True
         # xargs: it runs an effective command read from stdin, so the visible
         # command line carries no targets. Deny when that command is

@@ -268,6 +268,42 @@ PLUGINS = [
         load_plugins([str(plugin_file)])
 
 
+def test_load_plugins_rejects_builtin_collision(tmp_path: Path) -> None:
+    plugin_file = tmp_path / "builtin_plugin.py"
+    plugin_file.write_text(
+        """
+from furrow.plugins import ToolPlugin
+
+def handler(arguments, workspace):
+    return "ok"
+
+PLUGINS = [
+    ToolPlugin(name="read_file", description="d", parameters={"type": "object"}, handler=handler),
+]
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"collides|built-in"):
+        load_plugins([str(plugin_file)])
+
+    normal_file = tmp_path / "normal_plugin.py"
+    normal_file.write_text(
+        """
+from furrow.plugins import ToolPlugin
+
+def handler(arguments, workspace):
+    return "ok"
+
+PLUGINS = [
+    ToolPlugin(name="normal_tool", description="d", parameters={"type": "object"}, handler=handler),
+]
+""",
+        encoding="utf-8",
+    )
+    plugins = load_plugins([str(normal_file)])
+    assert [p.name for p in plugins] == ["normal_tool"]
+
+
 def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     plugin, calls = make_plugin()
     client = FakeLLMClient(

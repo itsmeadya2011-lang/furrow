@@ -231,6 +231,7 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
     """
     plugins: list[ToolPlugin] = []
     seen: set[str] = set()
+    builtin_names = {tool["name"] for tool in WORKER_TOOLS}
     for raw_spec in specs:
         spec = raw_spec.strip()
         if not spec:
@@ -248,6 +249,11 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
                 )
         for entry in _entries(getattr(module, attribute)):
             plugin = _coerce_plugin(entry, original)
+            if plugin.name in builtin_names:
+                raise ValueError(
+                    f"{original}: plugin tool name {plugin.name!r} collides with "
+                    f"built-in tool {plugin.name!r}"
+                )
             if plugin.name in seen:
                 raise ValueError(f"duplicate plugin tool name {plugin.name!r}")
             seen.add(plugin.name)

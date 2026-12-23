@@ -126,6 +126,44 @@ class FakeTester:
                           skipped=self.skipped)
 
 
+class OnceFailingTester:
+    """A tester that fails on its first run and passes on every later run."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def run(self, goal, tasks):
+        self.calls += 1
+        if self.calls == 1:
+            return TestResult(passed=False, summary="fail", failures=["fail"],
+                              skipped=False)
+        return TestResult(passed=True, summary="ok", failures=[], skipped=False)
+
+
+class RecordingPlanner:
+    """A planner that records the goal/context each plan() call receives."""
+
+    def __init__(self, tasks=None):
+        self.tasks = (
+            [TaskModel(id="t1", description="do t1")]
+            if tasks is None
+            else list(tasks)
+        )
+        self.calls = 0
+        self.received: list[tuple[str, str]] = []
+
+    async def plan(self, goal, context=""):
+        self.calls += 1
+        self.received.append((goal, context))
+        return Plan(
+            tasks=[
+                TaskModel(id=t.id, description=t.description, dependencies=list(t.dependencies))
+                for t in self.tasks
+            ],
+            rationale="r",
+        )
+
+
 class BoomConsole:
     """A console whose print always fails, like a broken terminal."""
 
@@ -708,6 +746,31 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_passing_cycle_clears_stale_feedback(tmp_path, monkeypatch):
+    """A passing cycle after a failing one restores the original goal and
+    clears feedback, so the next plan gets the clean goal/context."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    planner = RecordingPlanner()
+    tester = OnceFailingTester()
+    orch.planner = planner
+    orch.tester = tester
+    result = await orch.run()
+    assert result.cycles == 3
+    assert orch.goal == orch.original_goal == "ORIG"
+    assert orch._feedback == ""
+    # Cycle 1 failed, so cycle 2 was planned against the failure context...
+    assert len(planner.received) == 3
+    assert planner.received[0] == ("ORIG", "")
+    assert planner.received[1][1] == "fail"
+    assert "ORIG" in planner.received[1][0]
+    # ...but after the passing cycle the next plan gets the clean goal/context.
+    assert planner.received[2] == ("ORIG", "")
+
+
+@pytest.mark.asyncio
 async def test_worker_files_changed_recorded_on_task_and_result(tmp_path, monkeypatch):
     class FW(FakeWorker):
         async def run(self):
@@ -1043,6 +1106,45 @@ async def test_completed_task_is_executed_again_when_the_description_changed(tmp
     await orch.run()  # cycle 2
     assert len(calls) == 2
     assert orch.tasks[0].attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_completed_task_with_only_dependency_change_is_skipped(tmp_path, monkeypatch):
+    """A completed task whose only plan change is its dependencies is skipped:
+    same description and files means same work, regardless of dependencies."""
+    calls = []
+
+    class CW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    class SequencePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                tasks = [TaskModel(id="t1", description="do t1", dependencies=[])]
+            else:
+                # Same id/description/files, only dependencies changed.
+                tasks = [TaskModel(id="t1", description="do t1", dependencies=["missing"])]
+            return Plan(tasks=tasks, rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    assert calls == ["t1"]
+    assert task.status == "completed"
+    assert task.attempts == 1
+    # The new dependencies are still copied onto the task.
+    assert task.dependencies == ["missing"]
 
 
 @pytest.mark.asyncio
