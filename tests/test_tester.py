@@ -191,7 +191,7 @@ def test_detect_root_level_tests_do_not_override_makefile_test_target(tmp_path):
 
 
 def test_detect_makefile_with_test_target(tmp_path):
-    """A Makefile containing a `test:` target returns ['make', 'test'].""" 
+    """A Makefile containing a `test:` target returns ['make', 'test']."""
     (tmp_path / "Makefile").write_text("test:\n\tpytest\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
     cmd = run(agent.detect_command())
@@ -280,8 +280,7 @@ def test_run_llm_raises_logs_warning_and_falls_back(tmp_path, caplog, monkeypatc
         res = run(agent.run("goal", []))
     assert isinstance(res, TestResult)
     assert any(
-        "tester LLM unavailable, using local fallback" in r.getMessage()
-        for r in caplog.records
+        "tester LLM unavailable, using local fallback" in r.getMessage() for r in caplog.records
     )
 
 
@@ -750,8 +749,7 @@ def test_truncation_keeps_tail_with_summary_marker(tmp_path, monkeypatch):
     head_start = "START_OF_ORIGINAL_OUTPUT_ABCDEFG"
     padding = ("Y" * 10000) + ("Z" * 20000)
     summary = (
-        "\n=========================== 2 failed, 3 passed in 1.23s "
-        "===========================\n"
+        "\n=========================== 2 failed, 3 passed in 1.23s ===========================\n"
     )
     stdout = (head_start + padding + summary).encode()
 
@@ -781,7 +779,6 @@ def test_truncation_keeps_tail_with_summary_marker(tmp_path, monkeypatch):
     assert head_start not in prompt
 
 
- 
 def test_tester_run_exception_includes_message_in_failures(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\n")
 
@@ -916,10 +913,7 @@ def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch
 
     head = "FAILED tests/test_head.py::test_head - AssertionError: expected 1 got 2\n"
     filler = ("x" * 30000).encode()
-    tail = (
-        "\n=========================== 1 failed, 2 passed in 0.12s "
-        "===========================\n"
-    )
+    tail = "\n=========================== 1 failed, 2 passed in 0.12s ===========================\n"
     stdout = head.encode() + filler + tail.encode()
 
     async def fake_create_subprocess_exec(*args, **kwargs):

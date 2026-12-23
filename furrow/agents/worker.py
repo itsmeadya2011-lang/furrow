@@ -148,7 +148,7 @@ def _normalize_command(command: str) -> str:
     # Canonicalize every spelling of the HOME variable to "$home".
     cmd = _HOME_VAR_RE.sub("$home", cmd)
     # Collapse runs of whitespace to single space
-    cmd = re.sub(r'\s+', ' ', cmd)
+    cmd = re.sub(r"\s+", " ", cmd)
     return cmd
 
 
@@ -706,8 +706,7 @@ _XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
 
 def _git_subcommand(args: list[str]) -> str | None:
     """Return the git subcommand, skipping global options that take a value."""
-    VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace",
-                  "--exec-path"}
+    VALUE_OPTS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
     i = 0
     while i < len(args):
         t = args[i]
@@ -923,9 +922,7 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         # xargs: it runs an effective command read from stdin, so the visible
         # command line carries no targets. Deny when that command is
         # destructive or path-writing, even when xargs has no visible operands.
-        if program == "xargs" and (
-            name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")
-        ):
+        if program == "xargs" and (name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")):
             return True
 
     # DENY a force push
@@ -1351,7 +1348,9 @@ class WorkerAgent:
         try:
             if os.name == "posix":
                 proc = await asyncio.create_subprocess_exec(
-                    "/bin/sh", "-c", command,
+                    "/bin/sh",
+                    "-c",
+                    command,
                     cwd=str(self.workspace),
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,

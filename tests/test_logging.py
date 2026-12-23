@@ -9,8 +9,7 @@ from furrow import logging as furrow_logging
 
 def _has_log_methods(logger: object) -> bool:
     return all(
-        callable(getattr(logger, name, None))
-        for name in ("info", "warning", "error", "debug")
+        callable(getattr(logger, name, None)) for name in ("info", "warning", "error", "debug")
     )
 
 

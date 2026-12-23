@@ -34,5 +34,11 @@ jobs:
       - name: Run ruff check
         run: ruff check .
 
-      - name: Run mypy
+      - name: Run ruff format check
+        run: ruff format --check .
+
+      - name: Run mypy on furrow
         run: mypy furrow
+
+      - name: Run mypy on tests
+        run: mypy tests

@@ -11,16 +11,17 @@ from click.testing import CliRunner
 
 from furrow.agents.worker import WorkerAgent
 from furrow.cli.main import main
-from furrow.config import Plan, Settings, TaskModel, WorkerResult
+from furrow.config import Plan, Settings, TaskModel, Usage, WorkerResult
 from furrow.core.orchestrator import Orchestrator
-from furrow.llm import LLMResponse, ToolCall
+from furrow.llm import LLMClient, LLMResponse, ToolCall
 from furrow.plugins import ToolPlugin, build_worker_tools, load_plugins, tool_schema
 
 
-class FakeLLMClient:
+class FakeLLMClient(LLMClient):
     def __init__(self, responses: list[LLMResponse]) -> None:
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
+        self.total_usage = Usage()
 
     async def chat(
         self,
@@ -66,6 +67,7 @@ def make_plugin(
         return result
 
     if async_handler:
+
         async def handler(arguments: dict[str, Any], workspace: Path) -> Any:
             calls.append((arguments, workspace))
             if error is not None:
@@ -85,7 +87,7 @@ def make_plugin(
             "properties": {"name": {"type": "string"}},
             "required": ["name"],
         },
-        handler=handler_fn,  # type: ignore[arg-type]
+        handler=handler_fn,
     )
     return plugin, calls
 
@@ -272,9 +274,7 @@ def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     plugin, calls = make_plugin()
     client = FakeLLMClient(
         [
-            LLMResponse(
-                tool_calls=[ToolCall(id="t1", name="greet", arguments={"name": "ada"})]
-            ),
+            LLMResponse(tool_calls=[ToolCall(id="t1", name="greet", arguments={"name": "ada"})]),
             LLMResponse(text="done"),
         ]
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -15,6 +16,16 @@ from furrow.config import (
     WorkerResult,
 )
 from furrow.costs import ModelPricing
+
+
+def _settings_without_env_file() -> Settings:
+    """Construct Settings without reading a .env file.
+
+    pydantic-settings supports the ``_env_file`` init argument, but mypy does
+    not expose it on the generated ``Settings.__init__``; routing through
+    ``Any`` keeps the runtime behavior while staying type-checkable here.
+    """
+    return cast(Any, Settings)(_env_file=None)
 
 
 def test_task_model_defaults():
@@ -105,7 +116,7 @@ def test_skipped_can_be_set():
 
 def test_settings_env_override(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FURROW_MAX_CYCLES", "7")
-    s = Settings(_env_file=None)
+    s = _settings_without_env_file()
     assert s.max_cycles == 7
 
 
@@ -228,16 +239,14 @@ def test_usage_add_accumulates_cost_usd():
 
 def test_settings_model_pricing_defaults_to_empty(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("FURROW_MODEL_PRICING", raising=False)
-    s = Settings(_env_file=None)
+    s = _settings_without_env_file()
     assert s.model_pricing == {}
     assert s.pricing_overrides() == {}
 
 
 def test_settings_accepts_model_pricing_as_a_dict():
     s = Settings(
-        model_pricing={
-            "my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)
-        }
+        model_pricing={"my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)}
     )
     assert s.model_pricing["my-model"].input_per_million == 1.0
     assert s.model_pricing["my-model"].output_per_million == 2.0
@@ -247,9 +256,7 @@ def test_settings_accepts_model_pricing_as_a_dict():
 
 
 def test_settings_accepts_model_pricing_as_a_plain_dict():
-    s = Settings(
-        model_pricing={"my-model": {"input_per_million": 1.0, "output_per_million": 2.0}}
-    )
+    s = Settings(model_pricing={"my-model": {"input_per_million": 1.0, "output_per_million": 2.0}})
     assert s.model_pricing["my-model"].input_per_million == 1.0
     assert s.model_pricing["my-model"].output_per_million == 2.0
 
@@ -261,7 +268,7 @@ def test_settings_reads_model_pricing_from_the_environment(
         "FURROW_MODEL_PRICING",
         '{"my-model":{"input_per_million":1.0,"output_per_million":2.0}}',
     )
-    s = Settings(_env_file=None)
+    s = _settings_without_env_file()
     assert s.model_pricing["my-model"].input_per_million == 1.0
     assert s.model_pricing["my-model"].output_per_million == 2.0
     assert s.pricing_overrides() == {
@@ -271,9 +278,7 @@ def test_settings_reads_model_pricing_from_the_environment(
 
 def test_pricing_overrides_returns_a_copy():
     s = Settings(
-        model_pricing={
-            "my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)
-        }
+        model_pricing={"my-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)}
     )
     overrides = s.pricing_overrides()
     overrides["my-model"] = ModelPricing(input_per_million=9.0, output_per_million=9.0)
@@ -292,7 +297,7 @@ def test_settings_test_command_explicit_value():
 
 def test_settings_test_command_env_override(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FURROW_TEST_COMMAND", "pytest --cov")
-    s = Settings(_env_file=None)
+    s = _settings_without_env_file()
     assert s.test_command == "pytest --cov"
 
 
@@ -312,10 +317,10 @@ def test_usage_coerces_non_finite_negative_and_strings_to_zero() -> None:
     from furrow.config import Usage
 
     u = Usage(
-        input_tokens=float("inf"),
-        output_tokens=float("nan"),
+        input_tokens=cast(int, float("inf")),
+        output_tokens=cast(int, float("nan")),
         calls=-5,
-        cost_usd="abc",
+        cost_usd=cast(float, "abc"),
     )
     assert u.input_tokens == 0
     assert u.output_tokens == 0
@@ -326,7 +331,11 @@ def test_usage_coerces_non_finite_negative_and_strings_to_zero() -> None:
 def test_usage_truncates_fractional_int_fields() -> None:
     from furrow.config import Usage
 
-    u = Usage(input_tokens=2.9, output_tokens=3.1, calls=1.9)
+    u = Usage(
+        input_tokens=cast(int, 2.9),
+        output_tokens=cast(int, 3.1),
+        calls=cast(int, 1.9),
+    )
     assert u.input_tokens == 2
     assert u.output_tokens == 3
     assert u.calls == 1
@@ -343,7 +352,7 @@ def test_usage_add_coerces_inf_operand() -> None:
     from furrow.config import Usage
 
     a = Usage(input_tokens=10, cost_usd=0.5)
-    b = Usage(input_tokens=float("inf"), cost_usd=float("nan"))
+    b = Usage(input_tokens=cast(int, float("inf")), cost_usd=float("nan"))
     result = a.add(b)
     assert result is a
     assert a.input_tokens == 10
@@ -356,4 +365,3 @@ def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
 
     u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
     assert estimate_cost("gpt-4o", u) == 0.0
-
