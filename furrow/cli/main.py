@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+import httpx
 from pydantic import ValidationError
 
 from furrow.config import RunResult, Settings, settings
@@ -581,6 +582,32 @@ def reset(workspace: Path | None) -> None:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", help="Host the Furrow web server is bound to.")
+@click.option("--port", type=int, default=8000, help="Port the Furrow web server is bound to.")
+def stop(host: str, port: int) -> None:
+    """Stop a Furrow run currently running in the web server."""
+    url = f"http://{host}:{port}/api/stop"
+    try:
+        response = httpx.post(url, timeout=10.0)
+    except httpx.ConnectError:
+        click.secho(f"Could not reach the Furrow web server at {url}", fg="red")
+        sys.exit(1)
+    except httpx.HTTPError as exc:
+        click.secho(f"Error stopping run: {exc}", fg="red")
+        sys.exit(1)
+    try:
+        body = response.json()
+    except (ValueError, KeyError):
+        click.secho(f"Unexpected response from server: {response.text}", fg="red")
+        sys.exit(1)
+    if body.get("stopped"):
+        click.echo("Furrow run stopped.")
+    else:
+        click.secho("No run in progress.", fg="yellow")
+        sys.exit(1)
 
 
 @main.command()

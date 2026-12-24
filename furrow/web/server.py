@@ -148,6 +148,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div class="meta" id="header-meta">
     <span>cycle <b id="cycle">\u2014</b></span>
     <span>state <b id="state">idle</b></span>
+    <span>blocked <b id="blocked">0</b></span>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
   </div>
@@ -162,6 +163,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const cycleEl = document.getElementById('cycle');
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
+  const blockedEl = document.getElementById('blocked');
   const usageEl = document.getElementById('usage');
   let socket = null;
   let lastSummary = null;
@@ -204,6 +206,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     cycleEl.textContent =
       text(status && status.cycles !== undefined ? status.cycles : '\u2014');
     stateEl.textContent = running ? 'running' : 'stopped';
+    const blocked = status && status.tasks
+      ? status.tasks.filter(function (t) { return text(t.status) === 'blocked'; }).length
+      : 0;
+    blockedEl.textContent = blocked;
     const reason =
       text(status && status.stopped_reason) ||
       text(result && result.stopped_reason) || '';
@@ -257,6 +263,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesChanged = Array.isArray(task.files_changed) && task.files_changed.length
+        ? 'files: ' + task.files_changed.join(', ')
+        : null;
+      if (filesChanged) {
+        const filesEl = document.createElement('span');
+        filesEl.textContent = filesChanged;
+        meta.appendChild(filesEl);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
