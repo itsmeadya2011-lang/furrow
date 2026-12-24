@@ -746,6 +746,7 @@ _START_TUNING_FLAGS = [
     ("--request-timeout", "90.5", "request_timeout", 90.5),
     ("--command-timeout", "60.0", "command_timeout", 60.0),
     ("--test-timeout", "120.0", "test_timeout", 120.0),
+    ("--test-command", "pytest -q", "test_command", "pytest -q"),
     ("--max-tokens", "8192", "max_tokens", 8192),
 ]
 

@@ -36,6 +36,7 @@ MAX_TASK_RETRIES_HELP = "Maximum times a failed task is retried before it is mar
 REQUEST_TIMEOUT_HELP = "LLM request timeout in seconds (> 0)."
 COMMAND_TIMEOUT_HELP = "Worker command timeout in seconds (> 0)."
 TEST_TIMEOUT_HELP = "Test command timeout in seconds (> 0)."
+TEST_COMMAND_HELP = "Explicit test command (e.g. 'pytest -q'); auto-detected when not set."
 MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
 
 
@@ -51,6 +52,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -90,6 +92,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     if planner_model is not None:
@@ -359,6 +363,12 @@ def main() -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    type=str,
+    default=None,
+    help=TEST_COMMAND_HELP,
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -390,6 +400,7 @@ def start(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -410,6 +421,7 @@ def start(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
             planner_model=planner_model,
             worker_model=worker_model,
@@ -657,6 +669,12 @@ def reset(workspace: Path | None) -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    type=str,
+    default=None,
+    help=TEST_COMMAND_HELP,
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -686,6 +704,7 @@ def resume(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -706,6 +725,7 @@ def resume(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
             planner_model=planner_model,
             worker_model=worker_model,

@@ -59,6 +59,7 @@ Options:
 - `--request-timeout S` — LLM request timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--command-timeout S` — worker `run_command` timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
+- `--test-command CMD` — explicit test command (e.g. `pytest -q`) run instead of auto-detection; accepted by `furrow start` and `furrow resume`; the web `/api/start` and `/ws` endpoints accept the same `test_command` field
 - `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
 - `--json` — print the run result as a single JSON object on stdout instead of the human-readable summary; accepted by `furrow start` and `furrow resume`
 
