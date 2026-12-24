@@ -91,7 +91,7 @@ furrow history --workspace /path/to/project --limit 3
 furrow history --json --workspace /path/to/project
 ```
 
-Options: `--workspace PATH`, `--limit N` (default 10), `--json`. With `--json`, prints a single JSON object `{"state": <RunState>}` (or `{"state": null}` when there is no readable state).
+Options: `--workspace PATH`, `--limit N` (default 10), `--json`. With `--json`, prints a single JSON object `{"state": <RunState>}` (or `{"state": null}` when there is no readable state). When `--limit` is given explicitly, the `history` array in that JSON object contains at most the most recent N cycles (the persisted state file itself is unchanged).
 
 ### `furrow reset`
 Delete the persisted run state (`.furrow/state.json`) so the next `furrow start` begins fresh instead of resuming the previous run. It is idempotent: running it when there is no saved state succeeds without error.
@@ -124,6 +124,8 @@ The default web UI is available at [http://127.0.0.1:8000](http://127.0.0.1:8000
 A task status comes from the LLM-planned task, so it is untrusted input: the UI maps it through a fixed set of known statuses (`pending`, `running`, `completed`, `failed`, `blocked`, `skipped`) with an `unknown` fallback before it is used in a CSS class name, and the status text itself is still written with `textContent`.
 
 The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. A resumed run always continues the saved run with its original goal (a goal supplied alongside `resume` is ignored), and resuming without saved state returns an error instead of starting a foreign run. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
+
+The web API has no authentication. It binds to `127.0.0.1` by default; if you pass `--host 0.0.0.0` (or another non-local address) you are exposing the start/stop/run API and persisted state to your network, so only do that behind a trusted reverse proxy with authentication, or on a trusted network.
 
 ### Plugins
 

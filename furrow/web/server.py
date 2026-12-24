@@ -861,6 +861,11 @@ async def api_stop() -> JSONResponse:
     if running and isinstance(task, asyncio.Task) and not task.done():
         _cancel_run(task)
         return JSONResponse(status_code=200, content={"stopped": True})
+    if isinstance(task, asyncio.Task) and task.done() and _CURRENT.get("task") is task:
+        # The run finished but the done callback has not flipped the registry
+        # yet: clear the stale "running" flag so status/stop do not report a
+        # run that is already over. The callback will publish the result.
+        _CURRENT["running"] = False
     return JSONResponse(
         status_code=200, content={"stopped": False, "error": "no run in progress"}
     )

@@ -335,6 +335,20 @@ def test_load_wrong_version_returns_none(tmp_path: Path) -> None:
     assert store.load() is None
 
 
+def test_load_bool_version_returns_none(tmp_path: Path) -> None:
+    # bool is a subclass of int; a JSON true/false version is malformed and
+    # must not be mistaken for 1/0 by the migration gate.
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"version": True, "goal": "g"}), encoding="utf-8")
+    store = StateStore(path)
+    assert store.load() is None
+
+
+def test_migrate_state_rejects_bool_version() -> None:
+    data = {"version": True, "goal": "g"}
+    assert migrate_state(data) == data
+
+
 def test_load_missing_version_defaults_to_state_version(tmp_path: Path) -> None:
     path = tmp_path / "s.json"
     data = {"goal": "g"}

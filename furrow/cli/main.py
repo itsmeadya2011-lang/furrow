@@ -176,6 +176,24 @@ def _persisted_error(state: RunState) -> str | None:
     return None
 
 
+def _require_resume_goal(state: RunState) -> str:
+    """Return the goal a resume should continue.
+
+    Both ``furrow resume`` and ``furrow start --resume`` continue the saved
+    run. A saved run with an empty (or whitespace-only) goal cannot be
+    executed meaningfully, so fail fast instead of silently starting a run
+    with an empty prompt - the same rule the web API enforces.
+    """
+    goal = state.original_goal or state.goal
+    if not goal or not goal.strip():
+        click.secho(
+            "The saved run has an empty goal; run `furrow reset` first.",
+            fg="red",
+        )
+        sys.exit(1)
+    return goal
+
+
 def _print_state(state: RunState) -> None:
     """Print the persisted run state."""
     click.echo("Furrow run status")
@@ -434,7 +452,7 @@ def start(
         if state is None:
             click.secho("No furrow run state found to resume.", fg="red")
             sys.exit(1)
-        goal = state.original_goal or state.goal
+        goal = _require_resume_goal(state)
     elif goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
@@ -504,24 +522,31 @@ def status(workspace: Path | None, as_json: bool) -> None:
 @click.option(
     "--limit",
     type=click.IntRange(min=1),
-    default=10,
-    help="Number of most recent cycles to show.",
+    default=None,
+    help="Number of most recent cycles to show (default 10).",
 )
 @click.option(
     "--json",
     "as_json",
     is_flag=True,
-    help="Print the run state as JSON instead of a human-readable summary.",
+    help="Print the run state as JSON instead of a human-readable summary; "
+    "with --limit, the history array contains at most that many entries.",
 )
-def history(workspace: Path | None, limit: int, as_json: bool) -> None:
+def history(workspace: Path | None, limit: int | None, as_json: bool) -> None:
     """Show the cycle history of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if as_json:
+        payload_state = state.model_dump(mode="json") if state is not None else None
+        if payload_state is not None and limit is not None:
+            # ``--limit`` is a display option: in JSON mode it bounds the
+            # history array too, so consumers see the same recent window the
+            # text view shows. The persisted state itself is never modified.
+            payload_state["history"] = payload_state["history"][-limit:]
         click.echo(
             json.dumps(
-                {"state": state.model_dump(mode="json") if state is not None else None},
+                {"state": payload_state},
                 indent=2,
                 sort_keys=True,
             )
@@ -536,11 +561,12 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
     if not state.history:
         click.echo("No cycle history recorded yet.")
         return
+    effective_limit = limit if limit is not None else 10
     click.echo("Furrow run history")
     click.echo(f"  Original goal: {state.original_goal}")
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
-    for entry in list(state.history)[-limit:][::-1]:
+    for entry in list(state.history)[-effective_limit:][::-1]:
         click.echo(f"  Cycle {entry.cycle} ({entry.timestamp})")
         click.echo(f"    {' '.join(entry.goal.split())}")
         if entry.tests_passed is True:
@@ -724,7 +750,7 @@ def resume(
     if state is None:
         click.secho("No furrow run state found to resume.", fg="red")
         sys.exit(1)
-    goal = state.original_goal or state.goal
+    goal = _require_resume_goal(state)
     _execute(
         goal=goal,
         run_settings=run_settings,

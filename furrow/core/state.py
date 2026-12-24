@@ -68,7 +68,10 @@ def migrate_state(data: dict) -> dict:
     """
     data = dict(data)
     version = data.get("version")
-    if not isinstance(version, int):
+    # ``bool`` is a subclass of ``int``; a JSON ``true``/``false`` version is
+    # malformed and must not be treated as the integers 1/0 (which could make a
+    # corrupted file look like a valid legacy/forward version).
+    if not isinstance(version, int) or isinstance(version, bool):
         return data
     current = STATE_VERSION
     step = version
@@ -193,6 +196,11 @@ class StateStore:
                 "Ignoring state file %s: top-level JSON is not an object",
                 self.path,
             )
+            return None
+        if isinstance(raw_data.get("version"), bool):
+            # ``bool`` is a subclass of ``int``; a JSON true/false version is
+            # malformed and must not be validated/coerced as 1/0.
+            logger.warning("Ignoring state file %s: boolean version", self.path)
             return None
         migrated = migrate_state(raw_data)
         try:

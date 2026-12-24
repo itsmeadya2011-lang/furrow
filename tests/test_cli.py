@@ -1476,6 +1476,53 @@ def test_history_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) ->
     assert {e["cycle"] for e in hist} == {1, 2, 3, 4, 5}
 
 
+def test_history_json_default_keeps_full_history(runner: CliRunner, tmp_path: Path) -> None:
+    """Without an explicit --limit, JSON keeps the full persisted history."""
+    state = _make_history_state(12)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert [e["cycle"] for e in payload["state"]["history"]] == list(range(1, 13))
+
+
+def test_history_json_respects_explicit_limit(runner: CliRunner, tmp_path: Path) -> None:
+    state = _make_history_state(12)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(
+        main,
+        ["history", "--json", "--workspace", str(tmp_path), "--limit", "3"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {"state"}
+    assert [e["cycle"] for e in payload["state"]["history"]] == [10, 11, 12]
+
+
+def test_resume_with_empty_goal_fails(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(goal="", original_goal="", cycles=0)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "empty goal" in result.output
+
+
+def test_start_resume_with_empty_goal_fails(runner: CliRunner, tmp_path: Path) -> None:
+    state = RunState(goal="", original_goal="", cycles=0)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["start", "--resume", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "empty goal" in result.output
+
+
 def test_history_corrupt_state_warns_instead_of_missing(
     runner: CliRunner, tmp_path: Path
 ) -> None:

@@ -647,6 +647,24 @@ async def test_dependency_of_raised_task_is_blocked(tmp_path, monkeypatch):
     assert result.tasks_failed == 1
 
 
+def test_resume_falls_back_to_original_goal_when_working_goal_empty(tmp_path):
+    """A saved state with an empty working goal resumes with the original goal.
+
+    The Orchestrator is what actually runs a resumed cycle, so the fallback
+    lives here; the CLI/web guards additionally reject states where both goals
+    are empty.
+    """
+    state = RunState(goal="", original_goal="real goal", cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    store.save(state)
+    settings = make_settings(tmp_path, max_cycles=1)
+
+    orch = Orchestrator(goal="ignored", settings=settings, state_store=store, resume=True)
+
+    assert orch.goal == "real goal"
+    assert orch.original_goal == "real goal"
+
+
 @pytest.mark.asyncio
 async def test_resume_restores_state_and_loads_it_once(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
@@ -705,6 +723,49 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
     assert orch._feedback == ""
     assert result.skipped is True
     assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_final_summary_includes_tasks_dropped_from_the_last_plan(
+    tmp_path, monkeypatch
+):
+    """A task dropped by a later plan still counts and its files are reported.
+
+    ``RunResult`` summarizes the whole run, not only the last plan: a task that
+    completed in an earlier cycle and is absent from the final plan should still
+    be counted, and its files should still appear in ``files_changed``.
+    """
+
+    class DroppingPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            tasks = (
+                [TaskModel(id="t1", description="one")]
+                if self.calls == 1
+                else [TaskModel(id="t2", description="two")]
+            )
+            return Plan(tasks=tasks, rationale="r")
+
+    class FilesWorker(FakeWorker):
+        async def run(self):
+            files = ["kept.py"] if self.task.id == "t2" else ["dropped.py"]
+            return WorkerResult(summary="ok", success=True, files_changed=files)
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FilesWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = DroppingPlanner()
+    orch.tester = FakeTester(passed=True)
+
+    result = await orch.run()
+
+    assert result.tasks_completed == 2  # t1 completed in cycle 1, t2 in cycle 2
+    assert "dropped.py" in result.files_changed
+    assert "kept.py" in result.files_changed
 
 
 @pytest.mark.asyncio

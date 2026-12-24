@@ -1111,6 +1111,37 @@ async def test_api_stop_does_nothing_when_task_already_done(client: TestClient) 
         server._reset_registry()
 
 
+async def test_api_stop_clears_stale_running_flag_when_task_done(
+    client: TestClient,
+) -> None:
+    """A finished task must not leave the registry reporting a running run."""
+    async def dummy_coro() -> str:
+        return "done"
+
+    task = asyncio.create_task(dummy_coro())
+    await asyncio.sleep(0)  # let it complete
+    server._CURRENT.update(
+        {
+            "running": True,
+            "orchestrator": None,
+            "result": None,
+            "task": task,
+            "error": None,
+        }
+    )
+
+    try:
+        response = client.post("/api/stop")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["stopped"] is False
+        assert body["error"] == "no run in progress"
+        assert server._CURRENT.get("running") is False
+    finally:
+        server._reset_registry()
+
+
 def test_index_contains_stop_button(client: TestClient) -> None:
     """The served page includes a Stop button with id='stop'."""
     html = client.get("/").text

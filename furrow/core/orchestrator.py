@@ -73,7 +73,11 @@ class Orchestrator:
             # overwritten by a second (possibly different) read.
             st = self.state_store.load()
             if st is not None:
-                self.goal = st.goal
+                # Fall back to the original goal only when the persisted working
+                # goal is empty, so a legacy/partial state still resumes with a
+                # usable goal instead of planning an empty one. The CLI/web
+                # guards reject a state where both goals are empty.
+                self.goal = st.goal or st.original_goal
                 self.original_goal = st.original_goal
                 self.cycles = st.cycles
                 self.tasks = list(st.tasks)
@@ -403,14 +407,15 @@ class Orchestrator:
 
         self._say(f"Stopped: {self._escape(self._one_line(self._stopped_reason))}")
 
-        active = (
-            [t for t in self.tasks if t.id in self._active_ids] if self._active_ids else self.tasks
-        )
-        completed = sum(1 for t in active if t.status == "completed")
-        failed = sum(1 for t in active if t.status == "failed")
-        blocked = sum(1 for t in active if t.status == "blocked")
+        # The final summary covers every task the run has tracked, not just the
+        # tasks in the last plan: work completed (or failed) in earlier cycles
+        # remains part of the run, and its files remain part of the workspace
+        # change set. ``_active_ids`` is only the last plan's task set.
+        completed = sum(1 for t in self.tasks if t.status == "completed")
+        failed = sum(1 for t in self.tasks if t.status == "failed")
+        blocked = sum(1 for t in self.tasks if t.status == "blocked")
         files_changed = sorted(
-            {f for t in active for f in (getattr(t, "files_changed", None) or [])}
+            {f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])}
         )
         return RunResult(
             passed=bool(self._last_test_passed) and not self._run_error,
