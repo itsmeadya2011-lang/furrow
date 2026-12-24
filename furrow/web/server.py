@@ -27,6 +27,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +477,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     resume: bool = False
+    plugin_specs: tuple[str, ...] = ()
 
 
 class SocketRequest(BaseModel):
@@ -500,6 +502,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     resume: bool = False
+    plugin_specs: tuple[str, ...] = ()
 
 
 def _reset_registry() -> None:
@@ -730,6 +733,7 @@ def _build_orchestrator(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    plugin_specs: tuple[str, ...] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -752,6 +756,10 @@ def _build_orchestrator(
         worker_model=worker_model,
         tester_model=tester_model,
     )
+    try:
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        raise ValueError(f"invalid plugin: {exc}") from exc
     return Orchestrator(
         goal=goal,
         settings=run_settings,
@@ -830,6 +838,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             planner_model=request.planner_model,
             worker_model=request.worker_model,
             tester_model=request.tester_model,
+            plugin_specs=request.plugin_specs,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -921,6 +930,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 planner_model=request.planner_model,
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
+                plugin_specs=request.plugin_specs,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

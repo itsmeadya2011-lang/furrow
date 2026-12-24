@@ -19,6 +19,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -277,7 +278,22 @@ def _execute(
         sys.exit(1)
 
 
+def _print_version(ctx: click.Context, param: Any, value: Any) -> None:
+    if not value or ctx.resilient_parsing:
+        return
+    click.echo(f"furrow {__version__}")
+    ctx.exit()
+
+
 @click.group()
+@click.option(
+    "--version",
+    is_flag=True,
+    expose_value=False,
+    callback=_print_version,
+    is_eager=True,
+    help="Show the version and exit.",
+)
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
@@ -579,6 +595,11 @@ def reset(workspace: Path | None) -> None:
     if store.exists():
         store.clear()
         click.echo(f"Cleared saved furrow run state: {store.path}")
+        # Best-effort: remove the now-empty .furrow directory if nothing else is in it.
+        try:
+            store.path.parent.rmdir()
+        except OSError:
+            pass
     else:
         click.echo("No furrow run state found.")
 
