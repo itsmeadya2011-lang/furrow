@@ -256,6 +256,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"planner failed: {e}"
                 self._run_error = self._stopped_reason
+                # Undo the cycle increment at the top of the loop: this cycle did not complete.
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -286,6 +287,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"execute failed: {e}"
                 self._run_error = self._stopped_reason
+                # Undo the cycle increment at the top of the loop: this cycle did not complete.
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -298,6 +300,7 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.ERROR, message=str(e)))
                 self._stopped_reason = f"tester failed: {e}"
                 self._run_error = self._stopped_reason
+                # Undo the cycle increment at the top of the loop: this cycle did not complete.
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
@@ -445,6 +448,7 @@ class Orchestrator:
             last_skipped = self._tests_skipped
             last_summary = self._last_summary
         else:
+            # Use the number of completed cycles in history, not the live counter (which was incremented for the cancelled cycle).
             cycles = len(self.history)
             no_progress = self._persisted_no_progress
             prev_sig = self._persisted_prev_sig

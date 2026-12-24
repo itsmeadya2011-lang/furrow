@@ -701,7 +701,20 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
 
 
 async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+    """Run an orchestrator in the background and discard the emitted events.
+
+    Used by POST /api/start for fire-and-forget background runs. There is no
+    websocket client connected to stream events to, so the emitted events are
+    consumed and discarded instead.
+
+    The drain task is necessary to keep the event bus queue from filling up:
+    the orchestrator's ``emit()`` calls use ``put_nowait`` and drop the oldest
+    event when the queue is full. By draining the queue continuously, we avoid
+    silently losing events' ordering context and prevent backpressure from
+    blocking the orchestrator.
+
+    The final run result is still available to callers via GET /api/status.
+    """
     queue = bus.subscribe()
     drain = asyncio.create_task(_drain(queue))
     try:
