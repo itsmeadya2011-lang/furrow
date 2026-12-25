@@ -471,6 +471,7 @@ class StartRequest(BaseModel):
     request_timeout: float | None = Field(default=None, gt=0)
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
+    test_command: str | None = Field(default=None)
     max_tokens: int | None = Field(default=None, ge=1)
     planner_model: str | None = None
     worker_model: str | None = None
@@ -495,6 +496,7 @@ class SocketRequest(BaseModel):
     request_timeout: float | None = Field(default=None, gt=0)
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
+    test_command: str | None = Field(default=None)
     max_tokens: int | None = Field(default=None, ge=1)
     planner_model: str | None = None
     worker_model: str | None = None
@@ -544,6 +546,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -574,6 +577,7 @@ def _run_settings(
             request_timeout,
             command_timeout,
             test_timeout,
+            test_command,
             max_tokens,
             planner_model,
             worker_model,
@@ -603,6 +607,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     if planner_model is not None:
@@ -726,6 +732,7 @@ def _build_orchestrator(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -747,6 +754,7 @@ def _build_orchestrator(
         request_timeout=request_timeout,
         command_timeout=command_timeout,
         test_timeout=test_timeout,
+        test_command=test_command,
         max_tokens=max_tokens,
         planner_model=planner_model,
         worker_model=worker_model,
@@ -830,6 +838,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             planner_model=request.planner_model,
             worker_model=request.worker_model,
             tester_model=request.tester_model,
+            test_command=request.test_command,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -921,6 +930,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 planner_model=request.planner_model,
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
+                test_command=request.test_command,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

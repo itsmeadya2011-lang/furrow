@@ -51,6 +51,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -90,6 +91,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     if planner_model is not None:
@@ -239,6 +242,7 @@ def _execute(
     run_settings: Settings,
     resume: bool,
     as_json: bool = False,
+    test_command: str | None = None,
     plugins: Sequence[ToolPlugin] = (),
 ) -> None:
     """Run the orchestrator and print the summary of the result."""
@@ -359,6 +363,11 @@ def main() -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Explicit test command run instead of auto-detection; blank means auto-detect",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -390,6 +399,7 @@ def start(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -410,6 +420,7 @@ def start(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
             planner_model=planner_model,
             worker_model=worker_model,
@@ -446,6 +457,7 @@ def start(
         run_settings=run_settings,
         resume=resume,
         as_json=as_json,
+        test_command=test_command,
         plugins=plugins,
     )
 
@@ -657,6 +669,11 @@ def reset(workspace: Path | None) -> None:
     help=TEST_TIMEOUT_HELP,
 )
 @click.option(
+    "--test-command",
+    default=None,
+    help="Explicit test command run instead of auto-detection; blank means auto-detect",
+)
+@click.option(
     "--max-tokens",
     type=click.IntRange(min=1),
     default=None,
@@ -686,6 +703,7 @@ def resume(
     request_timeout: float | None,
     command_timeout: float | None,
     test_timeout: float | None,
+    test_command: str | None,
     max_tokens: int | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -706,6 +724,7 @@ def resume(
             request_timeout=request_timeout,
             command_timeout=command_timeout,
             test_timeout=test_timeout,
+            test_command=test_command,
             max_tokens=max_tokens,
             planner_model=planner_model,
             worker_model=worker_model,
@@ -730,6 +749,7 @@ def resume(
         run_settings=run_settings,
         resume=True,
         as_json=as_json,
+        test_command=test_command,
         plugins=plugins,
     )
 
