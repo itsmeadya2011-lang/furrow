@@ -18,7 +18,7 @@ import logging
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -797,6 +797,37 @@ async def api_status() -> dict[str, Any]:
     }
 
 
+@app.get("/api/history")
+async def api_history(limit: int = Query(default=10, ge=1)) -> dict[str, Any]:
+    """The cycle history of the persisted run, newest cycles first.
+
+    Mirrors the CLI ``furrow history`` command: returns the original and
+    current goal, the cycle count, and the most recent history entries
+    (bounded by ``limit``, newest first). Returns empty history when no
+    state file exists or it could not be read.
+    """
+    store = _state_store()
+    state = store.load()
+    if state is None:
+        return {
+            "state": None,
+            "exists": store.exists(),
+            "history": [],
+            "original_goal": "",
+            "current_goal": "",
+            "cycles": 0,
+        }
+    entries = list(state.history)[-limit:][::-1]
+    return {
+        "state": state.model_dump(mode="json"),
+        "exists": store.exists(),
+        "history": [e.model_dump(mode="json") for e in entries],
+        "original_goal": state.original_goal,
+        "current_goal": state.goal,
+        "cycles": state.cycles,
+    }
+
+
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
@@ -863,6 +894,27 @@ async def api_stop() -> JSONResponse:
         return JSONResponse(status_code=200, content={"stopped": True})
     return JSONResponse(
         status_code=200, content={"stopped": False, "error": "no run in progress"}
+    )
+
+
+@app.post("/api/reset")
+async def api_reset() -> JSONResponse:
+    """Delete the persisted furrow run state.
+
+    Mirrors the CLI ``furrow reset`` command: clears the state file
+    (``.furrow/state.json`` by default) so the next run starts fresh.
+    Idempotent: succeeds even when no state file exists.
+    """
+    store = _state_store()
+    if store.exists():
+        store.clear()
+        return JSONResponse(
+            status_code=200,
+            content={"reset": True, "path": str(store.path)},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"reset": False, "error": "no state file found"},
     )
 
 
