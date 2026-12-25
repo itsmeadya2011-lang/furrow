@@ -348,7 +348,10 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            sig = "|".join(
+                f"{t.id}:{t.description}:{','.join(sorted(t.files))}:{','.join(sorted(t.dependencies))}"
+                for t in plan.tasks
+            )
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
@@ -683,6 +686,16 @@ class Orchestrator:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.TASK_FINISHED,
+                        data={
+                            "task": task.id,
+                            "success": True,
+                            "summary": task.result or "already completed",
+                        },
+                    )
+                )
                 return
             async with sem:
                 task.status = "running"

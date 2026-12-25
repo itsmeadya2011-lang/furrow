@@ -391,6 +391,26 @@ async def test_events(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_skipped_task_emits_task_finished(tmp_path, monkeypatch):
+    """A task already completed from a prior cycle emits TASK_FINISHED when
+    skipped, so event consumers see every task outcome."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)  # fail cycle 1 so cycle 2 runs
+    q = orch.event_bus.subscribe()
+    await orch.run()
+    types = []
+    while not q.empty():
+        types.append(q.get_nowait().type)
+    # Cycle 1: t1 executes (TASK_FINISHED). Cycle 2: same plan, t1 unchanged,
+    # so it is skipped and still emits TASK_FINISHED.
+    assert types.count(EventType.TASK_FINISHED) >= 2
+
+
+@pytest.mark.asyncio
 async def test_planner_valueerror(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

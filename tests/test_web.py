@@ -465,6 +465,39 @@ def test_websocket_applies_model_and_max_parallel_tasks_overrides(
     assert run_settings.max_parallel_tasks == 7
 
 
+def test_websocket_applies_test_command_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A ``test_command`` override reaches the orchestrator's settings via websocket."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "test_command": "pytest -x --quiet"})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -x --quiet"
+
+
+def test_api_start_applies_test_command_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A ``test_command`` override reaches the orchestrator's settings via POST /api/start."""
+    response = client.post(
+        "/api/start", json={"goal": "build it", "test_command": "pytest -x --quiet"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.test_command == "pytest -x --quiet"
+
+
 def test_websocket_applies_per_role_model_overrides(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:

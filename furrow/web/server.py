@@ -471,6 +471,7 @@ class StartRequest(BaseModel):
     request_timeout: float | None = Field(default=None, gt=0)
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
+    test_command: str | None = None
     max_tokens: int | None = Field(default=None, ge=1)
     planner_model: str | None = None
     worker_model: str | None = None
@@ -495,6 +496,7 @@ class SocketRequest(BaseModel):
     request_timeout: float | None = Field(default=None, gt=0)
     command_timeout: float | None = Field(default=None, gt=0)
     test_timeout: float | None = Field(default=None, gt=0)
+    test_command: str | None = None
     max_tokens: int | None = Field(default=None, ge=1)
     planner_model: str | None = None
     worker_model: str | None = None
@@ -544,6 +546,7 @@ def _run_settings(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -574,6 +577,7 @@ def _run_settings(
             request_timeout,
             command_timeout,
             test_timeout,
+            test_command,
             max_tokens,
             planner_model,
             worker_model,
@@ -603,6 +607,8 @@ def _run_settings(
         updates["command_timeout"] = command_timeout
     if test_timeout is not None:
         updates["test_timeout"] = test_timeout
+    if test_command is not None:
+        updates["test_command"] = test_command
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
     if planner_model is not None:
@@ -635,6 +641,8 @@ def _describe_validation_error(exc: ValidationError) -> str:
             return "command_timeout must be greater than 0"
         if location == "test_timeout":
             return "test_timeout must be greater than 0"
+        if location == "test_command":
+            return "test_command must be a string"
         if location == "max_tokens":
             return "max_tokens must be greater than or equal to 1"
         if location == "goal":
@@ -726,6 +734,7 @@ def _build_orchestrator(
     request_timeout: float | None = None,
     command_timeout: float | None = None,
     test_timeout: float | None = None,
+    test_command: str | None = None,
     max_tokens: int | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
@@ -747,6 +756,7 @@ def _build_orchestrator(
         request_timeout=request_timeout,
         command_timeout=command_timeout,
         test_timeout=test_timeout,
+        test_command=test_command,
         max_tokens=max_tokens,
         planner_model=planner_model,
         worker_model=worker_model,
@@ -826,6 +836,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             request_timeout=request.request_timeout,
             command_timeout=request.command_timeout,
             test_timeout=request.test_timeout,
+            test_command=request.test_command,
             max_tokens=request.max_tokens,
             planner_model=request.planner_model,
             worker_model=request.worker_model,
@@ -917,6 +928,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 request_timeout=request.request_timeout,
                 command_timeout=request.command_timeout,
                 test_timeout=request.test_timeout,
+                test_command=request.test_command,
                 max_tokens=request.max_tokens,
                 planner_model=request.planner_model,
                 worker_model=request.worker_model,
