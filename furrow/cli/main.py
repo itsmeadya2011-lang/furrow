@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from importlib.metadata import PackageNotFoundError, version as _distribution_version
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -277,7 +278,14 @@ def _execute(
         sys.exit(1)
 
 
+try:
+    __version__ = _distribution_version("furrow")
+except PackageNotFoundError:
+    __version__ = "0.1.0"
+
+
 @click.group()
+@click.version_option(version=__version__, prog_name="furrow")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
