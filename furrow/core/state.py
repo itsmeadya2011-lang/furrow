@@ -33,6 +33,17 @@ STATE_VERSION = 1
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")
 
+__all__ = [
+    "STATE_VERSION",
+    "DEFAULT_STATE_RELATIVE_PATH",
+    "HistoryEntry",
+    "RunState",
+    "StateStore",
+    "migrate_state",
+    "state_path_for",
+    "utcnow",
+]
+
 
 # Migration steps keyed by the version they take you *from*. Each step upgrades
 # a payload from version N to version N+1 and must set data["version"] to N+1.

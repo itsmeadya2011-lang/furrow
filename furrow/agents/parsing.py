@@ -10,6 +10,15 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "strip_code_fences",
+    "extract_json",
+    "parse_json",
+    "parse_plan",
+    "parse_test_result",
+    "DuplicateJSONKeyError",
+]
+
 def strip_code_fences(text: str) -> str:
     """Remove ```json ... ``` / ``` ... ``` fences. If the text contains exactly one
     fenced block, return that block's inner content (fence info string dropped).

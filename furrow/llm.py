@@ -24,6 +24,13 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "LLMClient",
+    "LLMResponse",
+    "ToolCall",
+    "release_client",
+]
+
 try:
     from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
 

@@ -48,6 +48,14 @@ from furrow.agents.prompts import WORKER_TOOLS
 Handler = Callable[[dict[str, Any], Path], str | Awaitable[str]]
 
 
+__all__ = [
+    "ToolPlugin",
+    "load_plugins",
+    "tool_schema",
+    "build_worker_tools",
+]
+
+
 @dataclass(frozen=True)
 class ToolPlugin:
     """A tool added to the worker's tool set.
