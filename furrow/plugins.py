@@ -230,7 +230,7 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
     loaded, an entry is malformed, or two plugins share a tool name.
     """
     plugins: list[ToolPlugin] = []
-    seen: set[str] = set()
+    seen: set[str] = {tool["name"] for tool in WORKER_TOOLS}
     for raw_spec in specs:
         spec = raw_spec.strip()
         if not spec:
@@ -249,7 +249,9 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
         for entry in _entries(getattr(module, attribute)):
             plugin = _coerce_plugin(entry, original)
             if plugin.name in seen:
-                raise ValueError(f"duplicate plugin tool name {plugin.name!r}")
+                raise ValueError(
+                    f"plugin tool name {plugin.name!r} collides with an existing tool"
+                )
             seen.add(plugin.name)
             plugins.append(plugin)
     return plugins

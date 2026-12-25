@@ -572,12 +572,23 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
     default=None,
     help=WORKSPACE_HELP,
 )
-def reset(workspace: Path | None) -> None:
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the result as a JSON object instead of a human-readable summary.",
+)
+def reset(workspace: Path | None, as_json: bool) -> None:
     """Delete the persisted Furrow run state."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    if store.exists():
+    cleared = store.exists()
+    if cleared:
         store.clear()
+    if as_json:
+        click.echo(json.dumps({"cleared": cleared, "path": str(store.path)}))
+        return
+    if cleared:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
@@ -732,6 +743,18 @@ def resume(
         as_json=as_json,
         plugins=plugins,
     )
+
+
+@main.command()
+def version() -> None:
+    """Print the Furrow package version."""
+    import importlib.metadata
+
+    try:
+        version = importlib.metadata.version("furrow")
+    except importlib.metadata.PackageNotFoundError:
+        version = "0.1.0"
+    click.echo(f"furrow {version}")
 
 
 @main.command()

@@ -269,6 +269,7 @@ class Orchestrator:
                     Event(type=EventType.LOG, message="no tasks planned - goal complete")
                 )
                 self._stopped_reason = "goal complete"
+                self._accumulate_usage()
                 break
             self._merge_plan(plan)
             waves = self._plan_waves(plan.tasks)
@@ -518,7 +519,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
