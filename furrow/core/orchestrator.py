@@ -436,7 +436,13 @@ class Orchestrator:
         touched so far.  The write is synchronous, so it still runs while the
         task is being cancelled; a failure is reported as an ERROR event
         instead of being swallowed.
+
+        Usage is normally accumulated at the end of a cycle, so a cancellation
+        that lands mid-cycle would otherwise drop the in-flight cycle's LLM
+        spend from the persisted total.  Fold that usage in first so the
+        persisted state never under-reports what the run already spent.
         """
+        self._accumulate_usage()
         if self._cycle_complete:
             cycles = self.cycles
             no_progress = self._no_progress

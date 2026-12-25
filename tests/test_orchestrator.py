@@ -1450,6 +1450,147 @@ async def test_dependency_cycle_is_rejected_before_execution(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_cancel_mid_cycle_persists_inflight_usage(tmp_path, monkeypatch):
+    """Usage from the interrupted cycle is persisted, not just completed cycles."""
+    from furrow.config import Usage
+
+    class UsageClient:
+        def __init__(self):
+            self.total_usage = Usage()
+
+        def register(self, units=1):
+            calls = self.total_usage.calls + units
+            self.total_usage = Usage(
+                input_tokens=10 * calls,
+                output_tokens=5 * calls,
+                calls=calls,
+                cost_usd=0.01 * calls,
+            )
+
+    class UsageWorker(FakeWorker):
+        block_t2 = True
+
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
+            super().__init__(task, client=client, settings=settings, workspace=workspace,
+                             goal=goal, plugins=plugins)
+            self.client = client
+
+        async def run(self):
+            if hasattr(self.client, "register"):
+                self.client.register(1)
+            if UsageWorker.block_t2 and self.task.id == "t2":
+                await asyncio.Event().wait()
+            return await super().run()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", UsageWorker)
+    UsageWorker.block_t2 = True
+    settings = make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2)
+    store = StateStore(tmp_path / "state.json")
+    client = UsageClient()
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one"), TaskModel(id="t2", description="two")
+    ])
+    orch.tester = FakeTester(passed=False)
+
+    runner = asyncio.create_task(orch.run())
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        statuses = {t.id: t.status for t in orch.tasks}
+        if statuses.get("t1") == "completed" and statuses.get("t2") == "running":
+            break
+        await asyncio.sleep(0.01)
+    else:
+        runner.cancel()
+        pytest.fail("timed out waiting for t2 to start")
+
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    saved = store.load()
+    assert saved is not None
+    assert saved.usage.input_tokens == client.total_usage.input_tokens
+    assert saved.usage.output_tokens == client.total_usage.output_tokens
+    assert saved.usage.calls == client.total_usage.calls
+    assert saved.usage.cost_usd == client.total_usage.cost_usd
+
+
+@pytest.mark.asyncio
+async def test_resume_after_cancel_does_not_double_count_inflight_usage(tmp_path, monkeypatch):
+    """Resuming after a cancelled run counts the interrupted usage exactly once."""
+    from furrow.config import Usage
+
+    class UsageClient:
+        def __init__(self):
+            self.total_usage = Usage()
+
+        def register(self, units=1):
+            calls = self.total_usage.calls + units
+            self.total_usage = Usage(
+                input_tokens=10 * calls,
+                output_tokens=5 * calls,
+                calls=calls,
+                cost_usd=0.01 * calls,
+            )
+
+    class UsageWorker(FakeWorker):
+        block_t2 = True
+
+        def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
+            super().__init__(task, client=client, settings=settings, workspace=workspace,
+                             goal=goal, plugins=plugins)
+            self.client = client
+
+        async def run(self):
+            if hasattr(self.client, "register"):
+                self.client.register(1)
+            if UsageWorker.block_t2 and self.task.id == "t2":
+                await asyncio.Event().wait()
+            return await super().run()
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", UsageWorker)
+    UsageWorker.block_t2 = True
+    settings = make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2)
+    store = StateStore(tmp_path / "state.json")
+    client = UsageClient()
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one"), TaskModel(id="t2", description="two")
+    ])
+    orch.tester = FakeTester(passed=False)
+
+    runner = asyncio.create_task(orch.run())
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        statuses = {t.id: t.status for t in orch.tasks}
+        if statuses.get("t1") == "completed" and statuses.get("t2") == "running":
+            break
+        await asyncio.sleep(0.01)
+    else:
+        runner.cancel()
+        pytest.fail("timed out waiting for t2 to start")
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    saved = store.load()
+    assert saved is not None
+    assert saved.usage.calls == client.total_usage.calls
+
+    UsageWorker.block_t2 = False
+    fresh = UsageClient()
+    orch2 = Orchestrator(goal="g", client=fresh, settings=settings, state_store=store, resume=True)
+    orch2.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one"), TaskModel(id="t2", description="two")
+    ])
+    orch2.tester = FakeTester(passed=True)
+    result = await orch2.run()
+    assert result.usage.calls == saved.usage.calls + 1
+    assert result.usage.input_tokens == saved.usage.input_tokens + 10
+
+
+@pytest.mark.asyncio
 async def test_duplicate_task_ids_are_rejected_before_execution(tmp_path, monkeypatch):
     calls = []
 
