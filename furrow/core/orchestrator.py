@@ -891,3 +891,4 @@ class Orchestrator:
             for t in wave:
                 if t.status in {"failed", "blocked"}:
                     unavailable.add(t.id)
+        # End of _execute wave loop.
