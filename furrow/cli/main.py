@@ -5,12 +5,15 @@ Commands:
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
+    furrow doctor          diagnose the environment and configuration
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata as _importlib_metadata
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,6 +22,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from furrow import __version__
 from furrow.config import RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -278,6 +282,7 @@ def _execute(
 
 
 @click.group()
+@click.version_option(version=__version__, prog_name="furrow")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)
@@ -752,6 +757,139 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the doctor report as JSON instead of a human-readable summary.",
+)
+def doctor(workspace: Path | None, as_json: bool) -> None:
+    """Diagnose the Furrow environment and configuration.
+
+    Checks the Python version, installed packages, environment variables,
+    workspace state, and configuration so you can verify Furrow is set up
+    correctly before running.
+    """
+    import platform
+
+    report: dict[str, Any] = {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "furrow_version": __version__,
+        "packages": {},
+        "env": {},
+        "workspace": {},
+        "issues": [],
+    }
+
+    # --- Packages ---
+    for name in ("furrow", "pytest", "ruff", "mypy", "click", "pydantic",
+                 "fastapi", "uvicorn", "anthropic", "openai", "httpx", "rich",
+                 "tenacity", "structlog", "python-dotenv", "aiofiles"):
+        try:
+            version = _importlib_metadata.version(name)
+            report["packages"][name] = version
+        except _importlib_metadata.PackageNotFoundError:
+            report["packages"][name] = None
+            report["issues"].append(f"package not installed: {name}")
+
+    # --- Environment variables ---
+    for key in sorted(os.environ):
+        if key.startswith("FURROW_") or key in (
+            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_BASE_URL",
+        ):
+            value = os.environ[key]
+            # Mask API keys and secrets: show only whether they are set.
+            if any(secret in key.lower() for secret in ("key", "secret", "token")):
+                report["env"][key] = "***" if value else ""
+            else:
+                report["env"][key] = value
+
+    # --- Workspace ---
+    run_settings = _run_settings(workspace=workspace)
+    state_path = run_settings.state_path()
+    store = StateStore(state_path)
+    report["workspace"]["path"] = str(run_settings.workspace)
+    report["workspace"]["state_file"] = str(state_path)
+    report["workspace"]["state_exists"] = store.exists()
+    if store.exists():
+        state = store.load()
+        if state is not None:
+            report["workspace"]["cycles"] = state.cycles
+            report["workspace"]["original_goal"] = state.original_goal
+            report["workspace"]["stopped_reason"] = state.stopped_reason
+            report["workspace"]["tasks"] = len(state.tasks)
+            report["workspace"]["tests_run"] = state.tests_run
+        else:
+            report["workspace"]["state_readable"] = False
+            report["issues"].append("state file exists but could not be read (corrupt)")
+    else:
+        report["workspace"]["state_readable"] = True
+
+    # --- .env file ---
+    env_file = run_settings.workspace / ".env"
+    report["workspace"]["env_file"] = str(env_file)
+    report["workspace"]["env_file_exists"] = env_file.is_file()
+
+    # --- Summary ---
+    if report["issues"]:
+        report["status"] = "issues_found"
+    else:
+        report["status"] = "ok"
+
+    if as_json:
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+        return
+
+    click.echo("Furrow doctor report")
+    click.echo(f"  Python:        {report['python']}")
+    click.echo(f"  Platform:      {report['platform']}")
+    click.echo(f"  Furrow version: {report['furrow_version']}")
+    click.echo()
+    click.echo("Installed packages:")
+    for name in sorted(report["packages"]):
+        version = report["packages"][name]
+        status = version if version else "NOT INSTALLED"
+        click.secho(f"  {name:20s} {status}", fg="green" if version else "red")
+    click.echo()
+    if report["env"]:
+        click.echo("Environment variables (FURROW_* and API keys):")
+        for key in sorted(report["env"]):
+            value = report["env"][key]
+            click.echo(f"  {key}={value}")
+        click.echo()
+    click.echo("Workspace:")
+    ws = report["workspace"]
+    click.echo(f"  Path:          {ws['path']}")
+    click.echo(f"  State file:    {ws['state_file']}")
+    click.echo(f"  State exists:  {ws['state_exists']}")
+    if "state_readable" in ws and not ws["state_readable"]:
+        click.secho("  State readable: NO (corrupt)", fg="red")
+    if "cycles" in ws:
+        click.echo(f"  Cycles:        {ws['cycles']}")
+        click.echo(f"  Tasks:         {ws['tasks']}")
+        click.echo(f"  Tests run:     {ws['tests_run']}")
+        click.echo(f"  Stopped:       {ws.get('stopped_reason', '(none)')}")
+        if "original_goal" in ws:
+            click.echo(f"  Original goal: {ws['original_goal']}")
+    click.echo(f"  .env file:     {'exists' if ws['env_file_exists'] else 'not found'}")
+    click.echo()
+    if report["issues"]:
+        click.secho("Issues found:", fg="red", bold=True)
+        for issue in report["issues"]:
+            click.secho(f"  - {issue}", fg="red")
+        sys.exit(1)
+    else:
+        click.secho("No issues found.", fg="green", bold=True)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -210,18 +211,30 @@ class StateStore:
             return None
         return state
 
-    def save(self, state: RunState) -> None:
+    def save(self, state: RunState, backup: bool = True) -> None:
         """Serialize state to JSON and write it ATOMICALLY.
 
         The payload is written to a temporary file in the same directory, then
         flushed, fsync'ed and moved into place with ``os.replace``. If anything
         fails the temporary file is removed and the error is re-raised.
+
+        When *backup* is true and a state file already exists, a copy of the
+        previous state is written to a ``.bak`` sidecar file before the
+        replacement, so the last good state can be recovered if the new write
+        is ever found to be corrupt.
         """
         state.updated_at = utcnow()
         payload = json.dumps(state.model_dump(mode="json"), indent=2)
 
         parent = self.path.parent
         parent.mkdir(parents=True, exist_ok=True)
+
+        if backup and self.path.is_file():
+            backup_path = self.path.with_name(self.path.name + ".bak")
+            try:
+                shutil.copy2(self.path, backup_path)
+            except OSError as exc:  # pragma: no cover - best effort backup
+                logger.warning("Could not create state backup %s: %s", backup_path, exc)
 
         tmp_name: str | None = None
         try:

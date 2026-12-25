@@ -258,6 +258,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      const started = text(task.started_at);
+      const finished = text(task.finished_at);
+      if (started) {
+        const startedEl = document.createElement('span');
+        startedEl.textContent = 'started: ' + started.slice(11, 19);
+        meta.appendChild(startedEl);
+      }
+      if (finished) {
+        const finishedEl = document.createElement('span');
+        finishedEl.textContent = 'finished: ' + finished.slice(11, 19);
+        meta.appendChild(finishedEl);
+      }
+      if (started && finished) {
+        const startMs = Date.parse(started);
+        const endMs = Date.parse(finished);
+        if (!isNaN(startMs) && !isNaN(endMs)) {
+          const durationMs = endMs - startMs;
+          const durationEl = document.createElement('span');
+          const secs = (durationMs / 1000).toFixed(1);
+          durationEl.textContent = 'duration: ' + secs + 's';
+          meta.appendChild(durationEl);
+        }
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
