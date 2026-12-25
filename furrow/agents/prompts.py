@@ -98,6 +98,10 @@ WORKER_TOOLS: list[dict] = [
             "properties": {
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
+                "case_sensitive": {
+                    "type": "boolean",
+                    "description": "when true, match case exactly (default: case-insensitive)",
+                },
             },
             "required": ["pattern"],
         },

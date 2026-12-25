@@ -1156,6 +1156,7 @@ class WorkerAgent:
             return await self._search(
                 str(args.get("pattern", "")),
                 str(args.get("path", "")) if args.get("path") is not None else ".",
+                bool(args.get("case_sensitive", False)),
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
@@ -1250,14 +1251,15 @@ class WorkerAgent:
             text = f"{text}\n{note}" if text else note
         return text
 
-    async def _search(self, pattern: str, path: str) -> str:
+    async def _search(self, pattern: str, path: str, case_sensitive: bool = False) -> str:
         if not pattern.strip():
             return "error: missing pattern"
         resolved = resolve_in_workspace(self.workspace, path)
         if resolved is None:
             return "error: path escapes workspace"
         try:
-            regex = re.compile(pattern, re.IGNORECASE)
+            flags = 0 if case_sensitive else re.IGNORECASE
+            regex = re.compile(pattern, flags)
         except re.error as exc:
             return f"error: invalid pattern: {exc}"
 

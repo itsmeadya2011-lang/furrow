@@ -1903,6 +1903,24 @@ async def test_search_is_case_insensitive(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_search_case_sensitive(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "a.txt").write_text("HELLO\n")
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="search")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    # case-sensitive: "hello" must NOT match "HELLO"
+    out = await agent._search("hello", ".", case_sensitive=True)
+    assert out == "no matches"
+    # case-insensitive default: "hello" matches "HELLO"
+    out = await agent._search("hello", ".")
+    assert "HELLO" in out
+
+
+@pytest.mark.asyncio
 async def test_search_reports_no_matches(tmp_path):
     from furrow.config import TaskModel
 
