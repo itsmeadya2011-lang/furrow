@@ -475,6 +475,104 @@ async def test_status_reports_error_and_tests_run_when_planner_raises(
 
 
 @pytest.mark.asyncio
+async def test_status_includes_passed_and_skipped(tmp_path, monkeypatch):
+    """status() exposes passed/skipped/summary counts mirroring RunResult."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert status["passed"] is True
+    assert status["skipped"] is False
+    assert status["summary"] == "s"
+
+
+@pytest.mark.asyncio
+async def test_status_includes_task_counts_and_files_changed(tmp_path, monkeypatch):
+    """status() reports tasks_completed, tasks_failed, tasks_blocked, files_changed."""
+    class FW(FakeWorker):
+        async def run(self):
+            if self.task.id == "1":
+                # Dependency fails: dependents become blocked.
+                return WorkerResult(summary="nope", success=False, files_changed=[], error="boom")
+            if self.task.id == "2":
+                # Depends on t1 (failed): blocked, never runs.
+                return WorkerResult(summary="ok", success=True, files_changed=["b.py"])
+            # t3 independent and succeeds.
+            return WorkerResult(summary="ok", success=True, files_changed=["a.py", "c.py"])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    t1 = TaskModel(id="1", description="one")
+    t2 = TaskModel(id="2", description="two", dependencies=["1"])
+    t3 = TaskModel(id="3", description="three")
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[t1, t2, t3])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert status["tasks_completed"] == 1  # t3
+    assert status["tasks_failed"] == 1  # t1
+    assert status["tasks_blocked"] == 1  # t2 blocked by t1
+    assert status["files_changed"] == ["a.py", "c.py"]  # only completed tasks' files
+
+
+@pytest.mark.asyncio
+async def test_status_before_any_test_has_passed_none(tmp_path, monkeypatch):
+    """Before any test runs, status() reports passed=None and summary=''."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert status["passed"] is None
+    assert status["skipped"] is False
+    assert status["summary"] == ""
+
+
+@pytest.mark.asyncio
+async def test_status_includes_skipped_when_no_test_runner(tmp_path, monkeypatch):
+    """A skipped run reports skipped=True in status()."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    await orch.run()
+    status = orch.status()
+    assert status["skipped"] is True
+    assert status["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_uses_old_status_consistently(tmp_path, monkeypatch):
+    """_merge_plan reads old_status once and uses it consistently (no old.status reads)."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    task = orch.tasks[0]
+    task.status = "blocked"
+    plan = Plan(
+        tasks=[TaskModel(id=task.id, description=task.description, dependencies=task.dependencies)],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert orch.tasks[0].status == "blocked"
+
+
+@pytest.mark.asyncio
 async def test_console_reports_progress(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

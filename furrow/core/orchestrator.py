@@ -142,6 +142,12 @@ class Orchestrator:
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
+        completed = sum(1 for t in self.tasks if t.status == "completed")
+        failed = sum(1 for t in self.tasks if t.status == "failed")
+        blocked = sum(1 for t in self.tasks if t.status == "blocked")
+        files_changed = sorted(
+            {f for t in self.tasks for f in (getattr(t, "files_changed", None) or [])}
+        )
         return {
             "goal": self.goal,
             "original_goal": self.original_goal,
@@ -153,6 +159,13 @@ class Orchestrator:
             "error": self._run_error or None,
             "no_progress": self._no_progress,
             "prev_sig": self._prev_sig,
+            "passed": self._last_test_passed,
+            "skipped": self._tests_skipped,
+            "summary": self._last_summary,
+            "tasks_completed": completed,
+            "tasks_failed": failed,
+            "tasks_blocked": blocked,
+            "files_changed": files_changed,
         }
 
     def _console(self) -> Any:
@@ -518,7 +531,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
