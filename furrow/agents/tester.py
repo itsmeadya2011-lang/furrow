@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +15,7 @@ from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
 from furrow.logging import get_logger
+from furrow.process import kill_process_tree
 
 logger = get_logger(__name__)
 
@@ -207,21 +206,6 @@ class TesterAgent:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.workspace = Path(workspace) if workspace is not None else Path(self.settings.workspace)
-
-    @staticmethod
-    async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-        """Kill the test command and any grandchildren it spawned."""
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, AttributeError):
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-        else:  # pragma: no cover - non-POSIX fallback
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
 
     async def detect_command(self) -> list[str] | None:
         # 1. Explicit override via settings
@@ -466,7 +450,7 @@ class TesterAgent:
                 try:
                     done, _pending = await asyncio.wait({communicate_task}, timeout=timeout)
                     if not done:
-                        await self._kill_process_tree(proc)
+                        await kill_process_tree(proc)
                         timed_out = True
                         returncode = 1
                         try:
@@ -488,7 +472,7 @@ class TesterAgent:
                     # run cannot leave the test process (or its children) behind.
                     if not communicate_task.done():
                         communicate_task.cancel()
-                    await self._kill_process_tree(proc)
+                    await kill_process_tree(proc)
                     raise
 
             full_output = (
