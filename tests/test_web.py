@@ -415,6 +415,34 @@ def test_api_start_without_test_command_keeps_the_default(
     assert fake_orchestrator.init_kwargs["settings"].test_command == server.settings.test_command
 
 
+def test_api_start_with_workspace_applies_it(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """POST /api/start accepts ``workspace`` and applies it to the run settings."""
+    custom_workspace = tmp_path / "custom_ws"
+    custom_workspace.mkdir()
+    response = client.post(
+        "/api/start", json={"goal": "build it", "workspace": str(custom_workspace)}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    settings_obj = fake_orchestrator.init_kwargs["settings"]
+    assert settings_obj.workspace == custom_workspace
+
+
+def test_api_start_without_workspace_keeps_the_default(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Omitting ``workspace`` leaves the default untouched (no behavior change)."""
+    response = client.post("/api/start", json={"goal": "build it"})
+
+    assert response.status_code == 200
+    settings_obj = fake_orchestrator.init_kwargs["settings"]
+    assert settings_obj.workspace == server.settings.workspace
+
+
 def test_api_start_rejects_a_second_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -572,6 +600,26 @@ def test_websocket_applies_the_test_command_override(
 
     assert fake_orchestrator.instances, "the run must have started"
     assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -x"
+
+
+def test_websocket_applies_workspace_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """The websocket payload accepts ``workspace`` and applies it."""
+    custom_workspace = tmp_path / "ws_ws"
+    custom_workspace.mkdir()
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "workspace": str(custom_workspace)})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["settings"].workspace == custom_workspace
 
 
 def test_websocket_applies_model_and_max_parallel_tasks_overrides(

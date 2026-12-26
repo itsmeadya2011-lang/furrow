@@ -554,6 +554,7 @@ class StartRequest(BaseModel):
     """
 
     goal: str = ""
+    workspace: str | None = None
     max_cycles: int | None = Field(default=None, ge=0)
     model: str | None = None
     max_parallel_tasks: int | None = Field(default=None, ge=1)
@@ -579,6 +580,7 @@ class SocketRequest(BaseModel):
     """
 
     goal: str = ""
+    workspace: str | None = None
     max_cycles: int | None = Field(default=None, ge=0)
     model: str | None = None
     max_parallel_tasks: int | None = Field(default=None, ge=1)
@@ -643,6 +645,7 @@ def _run_settings(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    workspace: str | None = None,
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
 
@@ -674,6 +677,7 @@ def _run_settings(
             worker_model,
             tester_model,
             test_command,
+            workspace,
         )
     ):
         return settings
@@ -709,6 +713,8 @@ def _run_settings(
         updates["tester_model"] = tester_model
     if test_command is not None:
         updates["test_command"] = test_command
+    if workspace is not None:
+        updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -829,6 +835,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    workspace: str | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -851,6 +858,7 @@ def _build_orchestrator(
         worker_model=worker_model,
         tester_model=tester_model,
         test_command=test_command,
+        workspace=workspace,
     )
     return Orchestrator(
         goal=goal,
@@ -950,6 +958,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            workspace=request.workspace,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1042,6 +1051,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                workspace=request.workspace,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
