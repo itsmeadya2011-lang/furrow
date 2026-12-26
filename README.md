@@ -37,6 +37,8 @@ pip install -e ".[dev]"
 
 ## Usage
 
+- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow resume`, `furrow web` — each is documented below.
+
 ### `furrow start "<goal>"`
 Start (or resume) a run for the specified goal.
 

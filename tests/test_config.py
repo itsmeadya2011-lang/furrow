@@ -79,6 +79,15 @@ def test_settings_state_path_custom_state_file():
     assert s.state_path(Path("/tmp/ws")) == Path("/tmp/ws/custom/state.json")
 
 
+def test_settings_reads_state_file_from_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("FURROW_STATE_FILE", "custom/state.json")
+    s = Settings(_env_file=None)
+    assert s.state_file == Path("custom/state.json")
+    assert s.state_path(tmp_path) == tmp_path / "custom/state.json"
+
+
 def test_settings_state_path_no_argument_uses_workspace():
     s = Settings(workspace=Path("/my/workspace"))
     assert s.state_path() == Path("/my/workspace/.furrow/state.json")

@@ -785,6 +785,22 @@ def test_resume_help_documents_test_command(runner: CliRunner) -> None:
     assert "--test-command" in result.output
 
 
+def test_version_flag_prints_version_and_exits_zero(runner: CliRunner) -> None:
+    """``furrow --version`` prints the package version and exits with status 0."""
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert "0.1.0" in result.output
+
+
+def test_version_flag_listed_in_help_output(runner: CliRunner) -> None:
+    """``--version`` shows up in ``furrow --help`` output."""
+    result = runner.invoke(main, ["--help"])
+
+    assert result.exit_code == 0
+    assert "--version" in result.output
+
+
 def test_resume_accepts_per_role_model_flags(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:
