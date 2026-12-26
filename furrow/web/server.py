@@ -5,6 +5,7 @@ orchestrator event to the browser:
 
     GET  /            single page UI (inline HTML/CSS/JS)
     GET  /api/state  persisted run state
+    GET  /api/history  persisted cycle history (newest first)
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
     WS   /ws         run a goal and stream its events
@@ -18,7 +19,7 @@ import logging
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -125,6 +126,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
+  .history { margin-top: 1.25rem; border: 1px solid #2b3240; border-radius: 8px; padding: .75rem;
+    background: #141821; }
+  .history h2 { margin: 0 0 .5rem; font-size: 1rem; color: #f0f2f5; }
+  .cycle { border: 1px solid #2b3240; border-left-width: 4px; border-radius: 6px;
+    padding: .5rem .7rem; margin-bottom: .5rem; background: #171b23; }
+  .cycle-passed { border-left-color: #57d38c; }
+  .cycle-failed { border-left-color: #e0685f; }
+  .cycle-unknown { border-left-color: #f0b367; }
+  .cycle-head { display: flex; justify-content: space-between; align-items: baseline;
+    margin-bottom: .3rem; }
+  .cycle-title { font-weight: 700; color: #f0f2f5; }
+  .cycle-verdict { font-size: .8rem; font-weight: 700; text-transform: uppercase; }
+  .cycle-summary { margin: 0 0 .3rem; font-size: .9rem; color: #d7dae0; white-space: pre-wrap; }
+  .cycle-meta { font-size: .85rem; color: #8a93a5; margin-bottom: .3rem; }
+  .cycle-tasks { margin: 0; padding-left: 1.2rem; font-size: .85rem; color: #8a93a5; }
   .status-pending { color: #8a93a5; }
   .status-running { color: #4c8dff; }
   .status-completed { color: #57d38c; }
@@ -154,7 +170,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </div>
 <pre id="log"></pre>
 <div class="panels" id="tasks"></div>
-<script>
+<section class="history" id="history-panel">
+  <h2>Cycle history</h2>
+  <div id="history-list"></div>
+</section><script>
   const logEl = document.getElementById('log');
   const goalEl = document.getElementById('goal');
   const tasksEl = document.getElementById('tasks');
@@ -163,6 +182,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const historyListEl = document.getElementById('history-list');
   let socket = null;
   let lastSummary = null;
   let lastPayload = null;
@@ -179,6 +199,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return value === undefined || value === null ? '' : String(value);
   }
 
+  function truncate(value, max) {
+    const s = text(value);
+    return s.length > max ? s.slice(0, max) + '\u2026' : s;
+  }
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
   const SAFE_STATUSES = {
@@ -286,6 +310,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const res = await fetch('/api/state');
       const body = await res.json();
       if (body.state && body.state.tasks) { renderTasks(body.state.tasks); }
+      loadHistory();
     } catch (err) {
       append('! could not load state');
     }
@@ -312,10 +337,82 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  function verdictClass(passed) {
+    if (passed === true) { return 'cycle-passed'; }
+    if (passed === false) { return 'cycle-failed'; }
+    return 'cycle-unknown';
+  }
+
+  function renderHistory(entries) {
+    while (historyListEl.firstChild) {
+      historyListEl.removeChild(historyListEl.firstChild);
+    }
+    const list = entries || [];
+    if (list.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'panel-empty';
+      empty.textContent = 'No cycle history yet.';
+      historyListEl.appendChild(empty);
+      return;
+    }
+    list.forEach(function (entry) {
+      const row = document.createElement('div');
+      row.className = 'cycle ' + verdictClass(entry.tests_passed);
+      const head = document.createElement('div');
+      head.className = 'cycle-head';
+      const title = document.createElement('span');
+      title.className = 'cycle-title';
+      title.textContent = 'Cycle ' + text(entry.cycle);
+      const verdict = document.createElement('span');
+      verdict.className = 'cycle-verdict';
+      verdict.textContent = entry.tests_passed === true ? 'PASSED'
+        : (entry.tests_passed === false ? 'FAILED' : 'NOT RUN');
+      head.appendChild(title);
+      head.appendChild(verdict);
+      row.appendChild(head);
+      const summary = document.createElement('p');
+      summary.className = 'cycle-summary';
+      summary.textContent = truncate(entry.test_summary, 200);
+      row.appendChild(summary);
+      const usage = (entry && entry.usage) || {};
+      const calls = Number(usage.calls) || 0;
+      const total = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+      const cost = Number(usage.cost_usd) || 0;
+      const meta = document.createElement('div');
+      meta.className = 'cycle-meta';
+      meta.textContent = calls + ' calls, ' + total + ' tokens'
+        + (cost > 0 ? ', $' + cost.toFixed(6) : '');
+      row.appendChild(meta);
+      const tasks = entry.task_summaries || [];
+      if (tasks.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'cycle-tasks';
+        tasks.forEach(function (t) {
+          const li = document.createElement('li');
+          li.textContent = truncate(t, 200);
+          ul.appendChild(li);
+        });
+        row.appendChild(ul);
+      }
+      historyListEl.appendChild(row);
+    });
+  }
+
+  async function loadHistory() {
+    try {
+      const res = await fetch('/api/history');
+      const body = await res.json();
+      renderHistory(body.history || []);
+    } catch (err) {
+      /* keep the last rendered history */
+    }
+  }
+
   function connect(payload) {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (socket) { socket.close(); }
     lastPayload = payload;
+    renderHistory([]);
     clientStarted = true;
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     socket = new WebSocket(scheme + '://' + location.host + '/ws');
@@ -327,11 +424,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
       lastSummary = null;
       socket.send(JSON.stringify(payload));
     };
-    function truncate(value, max) {
-      const s = text(value);
-      return s.length > max ? s.slice(0, max) + '\u2026' : s;
-    }
-
     function eventTime(msg) {
       const ts = msg && msg.timestamp;
       if (!ts) { return '--:--:--'; }
@@ -401,6 +493,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (msg.type === 'done') {
         clientStarted = false;
         loadStatus();
+        loadHistory();
       }
     };
     socket.onclose = function () {
@@ -446,8 +539,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   };
 
   loadState();
-  loadStatus();
-</script>
+  loadStatus();</script>
 </body>
 </html>
 """
@@ -790,6 +882,25 @@ async def api_state() -> dict[str, Any]:
         "state": state.model_dump(mode="json") if state is not None else None,
         "exists": store.exists(),
     }
+
+
+@app.get("/api/history")
+async def api_history(
+    limit: int = Query(default=10, ge=1, le=100),
+) -> dict[str, Any]:
+    """The persisted cycle history, newest first, capped at ``limit`` entries.
+
+    ``count`` is the total number of recorded cycles and ``exists`` mirrors
+    whether a state file is present (a corrupt file yields an empty list while
+    still reporting ``exists`` true). Without a readable state the list is
+    empty and ``exists`` is false only when the file is missing.
+    """
+    store = _state_store()
+    state = store.load()
+    if state is None:
+        return {"history": [], "count": 0, "exists": store.exists()}
+    entries = [entry.model_dump(mode="json") for entry in reversed(state.history)]
+    return {"history": entries[:limit], "count": len(state.history), "exists": True}
 
 
 @app.get("/api/status")

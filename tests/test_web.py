@@ -22,7 +22,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from furrow.config import RunResult, settings
 from furrow.core.events import Event, EventBus, EventType
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.web import server
 
 
@@ -282,6 +282,87 @@ def test_api_state_with_state(client: TestClient, tmp_path: Path) -> None:
     assert body["exists"] is True
     assert body["state"]["original_goal"] == "ship it"
 
+
+def test_api_history_without_state(client: TestClient) -> None:
+    response = client.get("/api/history")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["history"] == []
+    assert body["count"] == 0
+    assert body["exists"] is False
+
+
+def test_api_history_returns_newest_first_and_respects_limit(
+    client: TestClient, tmp_path: Path
+) -> None:
+    store = StateStore(tmp_path / ".furrow" / "state.json")
+    store.save(
+        RunState(
+            goal="g",
+            original_goal="g",
+            history=[
+                HistoryEntry(cycle=1, tests_passed=True, test_summary="one"),
+                HistoryEntry(cycle=2, tests_passed=False, test_summary="two"),
+            ],
+        )
+    )
+
+    response = client.get("/api/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert [e["cycle"] for e in body["history"]] == [2, 1]
+    assert body["history"][0]["test_summary"] == "two"
+    assert body["count"] == 2
+
+    response = client.get("/api/history?limit=1")
+    assert response.status_code == 200
+    body = response.json()
+    assert [e["cycle"] for e in body["history"]] == [2]
+    assert body["count"] == 2
+
+
+def test_api_history_corrupt_state_reports_empty_but_existing(
+    client: TestClient, tmp_path: Path
+) -> None:
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{not json", encoding="utf-8")
+
+    response = client.get("/api/history")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["history"] == []
+    assert body["count"] == 0
+    assert body["exists"] is True
+
+
+def test_api_history_rejects_an_invalid_limit(client: TestClient) -> None:
+    assert client.get("/api/history?limit=0").status_code == 422
+    assert client.get("/api/history?limit=101").status_code == 422
+
+
+def test_index_contains_history_panel(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    assert 'id="history-list"' in html
+    assert "renderHistory" in html
+    assert "/api/history" in html
+
+
+def test_index_script_loads_history_without_polling(client: TestClient) -> None:
+    response = client.get("/")
+    html = response.text
+    start = html.index("<script>")
+    end = html.index("</script>", start)
+    script = html[start + len("<script>"):end]
+    assert script.count("/api/history") == 1
+    assert "loadHistory();" in script
+    assert "setInterval(" not in script
+    assert script.endswith("loadState();\n  loadStatus();")
+    assert script.count("/api/status") == 1
 
 def test_api_start_returns_started(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]

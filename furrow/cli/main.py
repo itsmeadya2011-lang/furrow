@@ -5,6 +5,8 @@ Commands:
     furrow status          show the persisted state of the last run
     furrow resume          continue the persisted run
     furrow web             serve the web UI
+    furrow history         show cycle history
+    furrow reset           reset persisted state
 """
 
 from __future__ import annotations

@@ -417,6 +417,38 @@ def test_resume_max_cycles_negative_rejected(
     assert result.exit_code != 0
 
 
+def test_web_passes_host_and_port_to_the_server(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, int]] = []
+
+    def fake_run(host: str, port: int) -> None:
+        calls.append((host, port))
+
+    monkeypatch.setattr("furrow.web.server.run", fake_run)
+
+    result = runner.invoke(main, ["web", "--host", "0.0.0.0", "--port", "9090"])
+
+    assert result.exit_code == 0
+    assert calls == [("0.0.0.0", 9090)]
+
+
+def test_web_defaults_host_and_port(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, int]] = []
+
+    def fake_run(host: str, port: int) -> None:
+        calls.append((host, port))
+
+    monkeypatch.setattr("furrow.web.server.run", fake_run)
+
+    result = runner.invoke(main, ["web"])
+
+    assert result.exit_code == 0
+    assert calls == [("127.0.0.1", 8000)]
+
+
 def test_web_reports_friendly_error_on_bind_failure(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
