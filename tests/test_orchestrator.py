@@ -1914,3 +1914,72 @@ async def test_status_includes_no_progress_and_prev_sig(tmp_path, monkeypatch):
     assert "prev_sig" in status
     assert status["no_progress"] == 2
     assert status["prev_sig"] != ""
+
+
+@pytest.mark.asyncio
+async def test_record_task_failure_marks_failed_when_budget_exhausted(tmp_path, monkeypatch):
+    """_record_task_failure marks a task failed when retry_attempts > max_retries."""
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    task = TaskModel(id="t1", description="do it")
+    exc = RuntimeError("boom")
+    orch._record_task_failure(task, exc, max_retries=1)
+    assert task.status == "failed"
+    assert task.attempts == 1
+    assert task.retry_attempts == 1
+    assert task.error == "RuntimeError: boom"
+    assert task.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_record_task_failure_marks_pending_when_retries_remain(tmp_path, monkeypatch):
+    """_record_task_failure keeps a task pending when retries remain."""
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    task = TaskModel(id="t1", description="do it")
+    orch._record_task_failure(task, ValueError("bad"), max_retries=2)
+    assert task.status == "pending"
+    assert task.attempts == 1
+    assert task.retry_attempts == 1
+    assert task.error == "ValueError: bad"
+
+
+@pytest.mark.asyncio
+async def test_record_task_failure_emits_error_and_task_finished_events(
+    tmp_path, monkeypatch
+):
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    q = orch.event_bus.subscribe()
+    task = TaskModel(id="t1", description="do it")
+    orch._record_task_failure(task, OSError("disk full"), max_retries=0)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    tf_events = [e for e in events if e.type == EventType.TASK_FINISHED]
+    assert len(error_events) == 1
+    assert "disk full" in error_events[0].message
+    assert error_events[0].data["task"] == "t1"
+    assert len(tf_events) == 1
+    assert tf_events[0].data["success"] is False
+    assert tf_events[0].data["task"] == "t1"
+
+
+@pytest.mark.asyncio
+async def test_record_task_failure_logs_retry_attempt(tmp_path, monkeypatch):
+    """When retries remain, a LOG event records the retry attempt number."""
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    q = orch.event_bus.subscribe()
+    task = TaskModel(id="t1", description="do it")
+    orch._record_task_failure(task, RuntimeError("x"), max_retries=3)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    log_events = [e for e in events if e.type == EventType.LOG]
+    assert any("attempt 1 of 4" in e.message for e in log_events)

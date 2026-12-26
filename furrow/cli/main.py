@@ -187,6 +187,12 @@ def _print_state(state: RunState) -> None:
     click.echo(f"  Original goal: {state.original_goal}")
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
+    completed = sum(1 for t in state.tasks if t.status == "completed")
+    failed = sum(1 for t in state.tasks if t.status == "failed")
+    blocked = sum(1 for t in state.tasks if t.status == "blocked")
+    click.echo(f"  Tasks completed: {completed}")
+    click.echo(f"  Tasks failed:    {failed}")
+    click.echo(f"  Tasks blocked:   {blocked}")
     click.echo(f"  Updated:       {state.updated_at}")
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))
