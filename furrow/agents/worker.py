@@ -285,6 +285,11 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
                 # The first non-option token of ``timeout`` is its DURATION
                 # operand (``10``, ``5s``, ...); the command follows it.
                 i += 1
+            if base == "timeout" and i < len(tokens) and tokens[i] == "--":
+                # ``timeout DURATION -- COMMAND`` (and option-bearing forms such
+                # as ``timeout -s KILL 5 -- rm ...``): the ``--`` terminator
+                # may appear after the DURATION, before the real command.
+                i += 1
             continue
         break
     if i >= len(tokens):
