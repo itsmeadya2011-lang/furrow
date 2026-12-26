@@ -563,7 +563,29 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
             click.echo(f"    ${cost:.6f}")
         for task_summary in entry.task_summaries:
             click.echo(f"      - {' '.join(str(task_summary).split())}")
-
+    # Aggregate usage across all recorded cycles.
+    total_calls = 0
+    total_tokens = 0
+    total_input = 0
+    total_output = 0
+    total_cost = 0.0
+    for entry in state.history:
+        usage = getattr(entry, "usage", None)
+        if usage is None:
+            continue
+        total_calls += int(getattr(usage, "calls", 0) or 0)
+        total_tokens += int(getattr(usage, "total_tokens", 0) or 0)
+        total_input += int(getattr(usage, "input_tokens", 0) or 0)
+        total_output += int(getattr(usage, "output_tokens", 0) or 0)
+        total_cost += float(getattr(usage, "cost_usd", 0.0) or 0.0)
+    if total_calls > 0:
+        click.echo("  Total LLM usage:")
+        click.echo(
+            f"    {total_calls} calls, {total_tokens} tokens "
+            f"(in {total_input} / out {total_output})"
+        )
+        if total_cost > 0:
+            click.echo(f"    ${total_cost:.6f}")
 
 @main.command()
 @click.option(
@@ -752,6 +774,182 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+DEFAULT_IMPROVE_GOAL = (
+    "Improve the Furrow codebase itself: review the source for bugs, "
+    "missing features, performance issues, and maintainability problems. "
+    "Fix issues, add tests, and make the code cleaner and more robust. "
+    "Prefer small, targeted changes and run the test suite to verify."
+)
+
+
+@main.command()
+@click.argument("goal", required=False)
+@click.option(
+    "--model",
+    default=None,
+    help="Override the LLM model (also the planner, worker and tester models).",
+)
+@click.option(
+    "--planner-model",
+    default=None,
+    type=str,
+    help="Override the planner model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--worker-model",
+    default=None,
+    type=str,
+    help="Override the worker model only; takes precedence over `--model`.",
+)
+@click.option(
+    "--tester-model",
+    default=None,
+    type=str,
+    help="Override the tester model only; takes precedence over `--model`.",
+)
+@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option("--resume", is_flag=True, help="Resume the persisted improve run instead of starting fresh.")
+@click.option(
+    "--max-parallel-tasks",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_PARALLEL_TASKS_HELP,
+)
+@click.option(
+    "--max-worker-iterations",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_WORKER_ITERATIONS_HELP,
+)
+@click.option(
+    "--max-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_RETRIES_HELP,
+)
+@click.option(
+    "--max-task-retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=MAX_TASK_RETRIES_HELP,
+)
+@click.option(
+    "--request-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=REQUEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--command-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=COMMAND_TIMEOUT_HELP,
+)
+@click.option(
+    "--test-timeout",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=TEST_TIMEOUT_HELP,
+)
+@click.option(
+    "--max-tokens",
+    type=click.IntRange(min=1),
+    default=None,
+    help=MAX_TOKENS_HELP,
+)
+@click.option(
+    "--plugin",
+    "plugin_specs",
+    multiple=True,
+    default=(),
+    help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the run result as JSON instead of a human-readable summary.",
+)
+def improve(
+    goal: str | None,
+    model: str | None,
+    max_cycles: int | None,
+    workspace: Path | None,
+    resume: bool,
+    max_parallel_tasks: int | None,
+    max_worker_iterations: int | None,
+    max_retries: int | None,
+    max_task_retries: int | None,
+    request_timeout: float | None,
+    command_timeout: float | None,
+    test_timeout: float | None,
+    max_tokens: int | None,
+    planner_model: str | None,
+    worker_model: str | None,
+    tester_model: str | None,
+    plugin_specs: tuple[str, ...],
+    as_json: bool,
+) -> None:
+    """Run Furrow to improve its own codebase (self-improvement mode).
+
+    Defaults to a general improvement goal covering bug fixes, missing
+    features, performance, and maintainability. Pass a custom GOAL to narrow
+    the scope (e.g. "add a lint rule for unused imports").
+    """
+    try:
+        run_settings = _run_settings(
+            model=model,
+            max_cycles=max_cycles,
+            workspace=workspace,
+            max_parallel_tasks=max_parallel_tasks,
+            max_worker_iterations=max_worker_iterations,
+            max_retries=max_retries,
+            max_task_retries=max_task_retries,
+            request_timeout=request_timeout,
+            command_timeout=command_timeout,
+            test_timeout=test_timeout,
+            max_tokens=max_tokens,
+            planner_model=planner_model,
+            worker_model=worker_model,
+            tester_model=tester_model,
+        )
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        sys.exit(1)
+    try:
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        click.secho(f"Invalid plugin: {exc}", fg="red")
+        sys.exit(1)
+
+    if resume:
+        store = StateStore(run_settings.state_path())
+        state = store.load()
+        if state is None:
+            click.secho("No furrow run state found to resume.", fg="red")
+            sys.exit(1)
+        goal = state.original_goal or state.goal
+    elif goal is None:
+        goal = DEFAULT_IMPROVE_GOAL
+    elif goal.strip() == "":
+        click.secho("Goal cannot be empty.", fg="red")
+        raise SystemExit(1)
+
+    _execute(
+        goal=goal,
+        run_settings=run_settings,
+        resume=resume,
+        as_json=as_json,
+        plugins=plugins,
+    )
 
 
 if __name__ == "__main__":

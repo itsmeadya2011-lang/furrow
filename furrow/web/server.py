@@ -277,6 +277,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
         panel.appendChild(errorEl);
       }
 
+      const filesChanged = task.files_changed;
+      if (filesChanged && filesChanged.length) {
+        const filesEl = document.createElement('div');
+        filesEl.textContent = 'files changed: ' + filesChanged.join(', ');
+        panel.appendChild(filesEl);
+      }
+
       tasksEl.appendChild(panel);
     });
   }

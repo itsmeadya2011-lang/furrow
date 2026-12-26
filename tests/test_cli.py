@@ -16,7 +16,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
-from furrow.cli.main import _execute, _run_settings, main
+from furrow.cli.main import DEFAULT_IMPROVE_GOAL, _execute, _run_settings, main
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import HistoryEntry, RunState, StateStore
 
@@ -1526,3 +1526,56 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+class TestImproveCommand:
+    def test_improve_no_goal_uses_default(
+        self, runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+    ) -> None:
+        result = runner.invoke(main, ["improve"])
+
+        assert result.exit_code == 0
+        assert fake_orchestrator.init_kwargs["goal"] == DEFAULT_IMPROVE_GOAL
+
+    def test_improve_custom_goal(
+        self, runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+    ) -> None:
+        result = runner.invoke(main, ["improve", "add lint rule"])
+
+        assert result.exit_code == 0
+        assert fake_orchestrator.init_kwargs["goal"] == "add lint rule"
+
+    def test_improve_resume_no_state_errors(
+        self, runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+    ) -> None:
+        result = runner.invoke(main, ["improve", "--resume", "--workspace", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "No furrow run state found to resume." in result.output
+        assert fake_orchestrator.init_kwargs == {}
+
+    def test_improve_empty_goal_errors(
+        self, runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+    ) -> None:
+        result = runner.invoke(main, ["improve", "   "])
+
+        assert result.exit_code == 1
+        assert "Goal cannot be empty." in result.output
+        assert fake_orchestrator.init_kwargs == {}
+
+    def test_improve_json_works(
+        self, runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+    ) -> None:
+        result = runner.invoke(main, ["improve", "--json"])
+
+        assert result.exit_code == 0
+
+
+def test_history_aggregate_usage_printed(runner: CliRunner, tmp_path: Path) -> None:
+    state = _make_history_state(3)
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Total LLM usage:" in result.output
