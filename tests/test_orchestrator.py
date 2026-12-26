@@ -1914,3 +1914,31 @@ async def test_status_includes_no_progress_and_prev_sig(tmp_path, monkeypatch):
     assert "prev_sig" in status
     assert status["no_progress"] == 2
     assert status["prev_sig"] != ""
+
+
+@pytest.mark.asyncio
+async def test_merge_plan_keeps_blocked_task_when_plan_is_unchanged(tmp_path, monkeypatch):
+    """A blocked task whose plan is unchanged stays blocked (retry_attempts
+    is synced to attempts but the task is never re-executed)."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [
+        TaskModel(id="t1", description="do the thing", status="blocked", attempts=2)
+    ]
+    plan = Plan(
+        tasks=[
+            TaskModel(
+                id="t1",
+                description="do the thing",
+                files=[],
+                dependencies=[],
+            )
+        ],
+        rationale="r",
+    )
+    orch._merge_plan(plan)
+    assert plan.tasks[0].status == "blocked"
+    # retry_attempts is synced to the cumulative attempts counter
+    assert plan.tasks[0].retry_attempts == 2
