@@ -518,7 +518,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -861,16 +861,25 @@ class Orchestrator:
         for wave in waves:
             runnable = []
             for t in wave:
-                if t.status == "failed":
-                    # The retry budget was exhausted in an earlier cycle and the
-                    # plan kept the task unchanged: it stays failed and is not
-                    # executed again.
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.LOG,
-                            message=f"task {t.id} already failed - not retrying",
+                if t.status in {"failed", "blocked"}:
+                    # The retry budget was exhausted (failed) or a dependency
+                    # failed earlier (blocked) in a previous cycle: the task
+                    # stays terminal and is not executed again. Blocked tasks
+                    # also block their own dependents.
+                    if t.status == "blocked":
+                        self.event_bus.emit(
+                            Event(
+                                type=EventType.LOG,
+                                message=f"task {t.id} already blocked - not retrying",
+                            )
                         )
-                    )
+                    else:
+                        self.event_bus.emit(
+                            Event(
+                                type=EventType.LOG,
+                                message=f"task {t.id} already failed - not retrying",
+                            )
+                        )
                     unavailable.add(t.id)
                     continue
                 if any(d in unavailable for d in t.dependencies):
