@@ -1364,6 +1364,56 @@ async def test_usage_cost_carried(tmp_path, monkeypatch):
     st = store.load()
     assert st.usage.cost_usd == 0.123456
 
+
+@pytest.mark.asyncio
+async def test_cancel_persists_llm_usage_from_cancelled_cycle(tmp_path, monkeypatch):
+    """LLM usage from a cancelled cycle is folded into the persisted state.
+
+    The cancelled cycle's calls live in ``client.total_usage``; without
+    ``_accumulate_usage()`` in ``_persist_on_cancel`` they are never persisted
+    and are lost from cost accounting on resume.
+    """
+    from furrow.config import Usage
+
+    class FakeClient:
+        def __init__(self):
+            self.total_usage = Usage(input_tokens=100, output_tokens=200, calls=3, cost_usd=0.05)
+
+    class BlockingWorker(FakeWorker):
+        async def run(self):
+            # Simulate an in-flight LLM call: block until the run is cancelled.
+            await asyncio.Event().wait()
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", BlockingWorker)
+    settings = make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2)
+    store = StateStore(tmp_path / "state.json")
+    client = FakeClient()
+    orch = Orchestrator(goal="g", client=client, settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="one")])
+    orch.tester = FakeTester(passed=True)
+
+    runner = asyncio.create_task(orch.run())
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if orch.tasks and orch.tasks[0].status == "running":
+            break
+        await asyncio.sleep(0.01)
+    else:
+        runner.cancel()
+        pytest.fail("timed out waiting for t1 to start running")
+
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    saved = store.load()
+    assert saved is not None
+    assert saved.usage.calls == 3
+    assert saved.usage.input_tokens == 100
+    assert saved.usage.output_tokens == 200
+    assert saved.usage.cost_usd == 0.05
+
 @pytest.mark.asyncio
 async def test_dependents_of_a_blocked_task_are_blocked(tmp_path, monkeypatch):
     calls = []
@@ -1390,6 +1440,63 @@ async def test_dependents_of_a_blocked_task_are_blocked(tmp_path, monkeypatch):
     assert by_id["2"] == "blocked"
     assert by_id["3"] == "blocked"
     assert "3" not in calls
+    assert result.tasks_blocked == 2
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_stays_blocked_when_dependency_dropped(tmp_path, monkeypatch):
+    """A task blocked in a previous cycle must not run just because a later
+    plan dropped its (now missing) dependency; its dependents stay blocked too.
+
+    Cycle 1 plans t1 -> t2 -> t3 and fails t1, so t2/t3 become blocked. Cycle 2
+    drops t1 but keeps t2/t3 (t2 still lists t1 as a dependency). Without the
+    blocked-task guard, t2's dropped dependency is treated as satisfied and t2
+    (then t3) would be executed.
+    """
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            if self.task.id == "t1":
+                return WorkerResult(
+                    summary="fail", success=False, files_changed=[], error="boom"
+                )
+            return WorkerResult(
+                summary=f"did {self.task.id}", success=True, files_changed=[]
+            )
+
+    class TwoCyclePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls == 1:
+                tasks = [
+                    TaskModel(id="t1", description="one"),
+                    TaskModel(id="t2", description="two", dependencies=["t1"]),
+                    TaskModel(id="t3", description="three", dependencies=["t2"]),
+                ]
+            else:
+                tasks = [
+                    TaskModel(id="t2", description="two", dependencies=["t1"]),
+                    TaskModel(id="t3", description="three", dependencies=["t2"]),
+                ]
+            return Plan(tasks=tasks, rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = TwoCyclePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    by_id = {t.id: t.status for t in orch.tasks}
+    assert calls == ["t1"], calls
+    assert by_id["t1"] == "failed"
+    assert by_id["t2"] == "blocked"
+    assert by_id["t3"] == "blocked"
     assert result.tasks_blocked == 2
 
 

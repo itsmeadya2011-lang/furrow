@@ -683,6 +683,8 @@ _WRITE_PATH_PROGRAMS = frozenset({"tee", "cp", "mv", "install"})
 _XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
     {
         "chmod",
+        "chgrp",
+        "chown",
         "cp",
         "dd",
         "eval",
@@ -690,15 +692,20 @@ _XARGS_DESTRUCTIVE_PROGRAMS = frozenset(
         "halt",
         "init",
         "install",
+        "ln",
+        "mkdir",
         "mkfs",
         "mv",
         "parted",
         "poweroff",
         "reboot",
+        "rename",
         "rm",
+        "rmdir",
         "shutdown",
         "source",
         "tee",
+        "touch",
         "truncate",
     }
 )
@@ -923,10 +930,16 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         # xargs: it runs an effective command read from stdin, so the visible
         # command line carries no targets. Deny when that command is
         # destructive or path-writing, even when xargs has no visible operands.
-        if program == "xargs" and (
-            name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")
-        ):
-            return True
+        # Re-check the effective command with the full policy (wrappers
+        # resolved) so interpreters, busybox applets, destructive find
+        # actions, force pushes, and path-writing programs cannot hide behind
+        # xargs.
+        if program == "xargs":
+            if name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs."):
+                return True
+            inner = shlex.join([name, *args])
+            if _is_dangerous_segment(inner, workspace):
+                return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):

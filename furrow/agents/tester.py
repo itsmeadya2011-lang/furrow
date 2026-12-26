@@ -406,6 +406,16 @@ class TesterAgent:
             if llm_result.summary:
                 notes.append(llm_result.summary)
 
+        # Resolve an inconsistent verdict: a passing result must never carry
+        # failure details.  Prefer the already-extracted structured failures
+        # (do not fall back to a broad keyword scan here).
+        if passed and failures:
+            passed = False
+            notes.append(
+                "Failure details were found in the test output despite a passing verdict; "
+                "the run is treated as failed."
+            )
+
         if not failures and not passed:
             failures = [status]
 

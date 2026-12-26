@@ -876,6 +876,43 @@ def test_new_command_guard_bypasses(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_xargs_bypass_closed(tmp_path):
+    denied_commands = [
+        "xargs sh -c 'rm -rf /'",
+        "xargs bash -c 'rm -rf /'",
+        "xargs python3 -c 'import os; os.system(\"rm -rf /\")'",
+        "xargs node -e 'require(\"fs\").rmSync(\"/\")'",
+        "xargs perl -e 'system(\"rm -rf /\")'",
+        "xargs ruby -e 'system(\"rm -rf /\")'",
+        "xargs php -r 'system(\"rm -rf /\");'",
+        "xargs lua -e 'os.execute(\"rm -rf /\")'",
+        "xargs busybox rm -rf /",
+        "xargs toybox rm -rf /",
+        "xargs find . -delete",
+        "xargs git push --force origin main",
+        "xargs mkdir /tmp/x",
+        "xargs touch /tmp/x",
+        "xargs ln -s /tmp/x /tmp/y",
+        "xargs chown root /tmp/x",
+        "xargs rmdir /tmp/x",
+        "xargs sh -c 'echo $(rm -rf /)'",
+        "xargs env rm -rf /",
+        "xargs timeout 5 rm -rf /",
+    ]
+    allowed_commands = [
+        "xargs pytest -q",
+        "xargs grep foo",
+        "xargs python3 script.py",
+        "xargs find . -name '*.py'",
+        "xargs echo hi",
+        "xargs sh script.sh",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_checks_command_substitutions(tmp_path):
     """The text of a command substitution is checked with the same rules.
 

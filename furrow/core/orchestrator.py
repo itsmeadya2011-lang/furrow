@@ -437,6 +437,10 @@ class Orchestrator:
         task is being cancelled; a failure is reported as an ERROR event
         instead of being swallowed.
         """
+        # Fold the LLM usage of the cancelled cycle (live in the client) into
+        # the persisted usage so it is not lost from cost accounting on resume.
+        # Safe if already called this cycle: the delta is then zero.
+        self._accumulate_usage()
         if self._cycle_complete:
             cycles = self.cycles
             no_progress = self._no_progress
@@ -869,6 +873,21 @@ class Orchestrator:
                         Event(
                             type=EventType.LOG,
                             message=f"task {t.id} already failed - not retrying",
+                        )
+                    )
+                    unavailable.add(t.id)
+                    continue
+                if t.status == "blocked":
+                    # A task preserved as blocked by a previous cycle must not be
+                    # re-executed, even when a later plan dropped its (now missing)
+                    # dependency. Treat it as unavailable so its dependents stay
+                    # blocked too.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=(
+                                f"task {t.id} was blocked in a previous cycle - not re-running"
+                            ),
                         )
                     )
                     unavailable.add(t.id)

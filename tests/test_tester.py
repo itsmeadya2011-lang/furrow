@@ -862,6 +862,31 @@ def test_green_command_contradictory_verdict_is_failed(tmp_path, monkeypatch):
     assert "fail" in res.summary.lower()
 
 
+def test_green_command_llm_passed_but_structured_failure_extracted(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(
+            returncode=0,
+            stdout=b"FAILED tests/test_x.py::test_y - boom\n",
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green", "failures": []}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    assert res.passed is False
+    assert any("test_y" in failure for failure in res.failures)
+    assert "failure details" in res.summary.lower() or "passing verdict" in res.summary.lower()
+
+
 def test_green_command_green_verdict_regression(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\n")
 
