@@ -12,6 +12,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import json
 import sys
 from collections.abc import Sequence
@@ -282,7 +283,11 @@ def _execute(
         sys.exit(1)
 
 
+__version__ = importlib.metadata.version("furrow")
+
+
 @click.group()
+@click.version_option(__version__, prog_name="furrow", message="%(prog)s %(version)s")
 def main() -> None:
     """Furrow - an autonomous coding agent."""
     configure_logging(settings.log_level)

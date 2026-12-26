@@ -1273,3 +1273,77 @@ def test_index_script_resume_sends_an_empty_goal(client: TestClient) -> None:
     assert "resume: true" in handler
     assert "goal: ''" in handler
     assert "goalEl.value" not in handler
+
+
+def test_api_start_applies_plugin_specs(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/start accepts ``plugin_specs`` and loads them as worker tools."""
+    loaded: list[list[str]] = []
+
+    def fake_load_plugins(specs):
+        loaded.append(list(specs))
+        return []
+
+    monkeypatch.setattr("furrow.web.server.load_plugins", fake_load_plugins)
+
+    response = client.post(
+        "/api/start",
+        json={"goal": "build it", "plugin_specs": ["./my_plugin.py", "mypkg.plugins:TOOLS"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    assert loaded == [["./my_plugin.py", "mypkg.plugins:TOOLS"]]
+    assert fake_orchestrator.init_kwargs["plugins"] == []
+
+
+def test_api_start_without_plugin_specs_does_not_load_plugins(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omitting ``plugin_specs`` loads no plugins and calls load_plugins with [].
+
+    This guards against a regression where plugin_specs was added but never
+    wired through to the orchestrator.
+    """
+    called = False
+
+    def fake_load_plugins(specs):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr("furrow.web.server.load_plugins", fake_load_plugins)
+
+    response = client.post("/api/start", json={"goal": "build it"})
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    assert called is True
+    assert fake_orchestrator.init_kwargs["plugins"] == []
+
+
+def test_websocket_applies_plugin_specs(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The websocket path accepts ``plugin_specs`` and loads them as worker tools."""
+    loaded: list[list[str]] = []
+
+    def fake_load_plugins(specs):
+        loaded.append(list(specs))
+        return []
+
+    monkeypatch.setattr("furrow.web.server.load_plugins", fake_load_plugins)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugin_specs": ["./my_plugin.py"]})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert loaded == [["./my_plugin.py"]]
+    assert fake_orchestrator.init_kwargs["plugins"] == []

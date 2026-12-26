@@ -2058,3 +2058,78 @@ async def test_search_skips_symlink_escape(tmp_path):
     out = await agent._search("visible_match", ".")
     assert "visible_match" in out
     assert "ok.txt" in out
+
+
+def test_copy_path_arguments_short_cluster_t_is_not_a_value():
+    """``-tf`` is ``-t`` plus ``-f``, not ``-t`` with value ``f``.
+
+    Before the fix, the remainder of a short-flag cluster after ``t`` was
+    treated as an attached value for ``-t``, so ``-tf`` would wrongly record
+    ``f`` as a target directory.  Only ``-t=value`` reads from the cluster.
+    """
+    from furrow.agents.worker import _copy_path_arguments
+
+    ws = Path("/tmp/ws").resolve()
+
+    # -tf: t then f. f is a separate flag, not a target-directory value.
+    operands, target_dirs = _copy_path_arguments("cp", ["-tf", str(ws / "out.txt")])
+    assert target_dirs == [], f"expected no target dirs, got {target_dirs}"
+    assert operands == ["-tf", str(ws / "out.txt")], f"unexpected operands: {operands}"
+
+    # -t=value: attached value IS a target directory.
+    operands, target_dirs = _copy_path_arguments("cp", ["-t=" + str(ws / "dest"), "a.txt"])
+    assert target_dirs == [str(ws / "dest")], f"unexpected target dirs: {target_dirs}"
+    assert operands == ["a.txt"], f"unexpected operands: {operands}"
+
+    # -t value (separate token): still works.
+    operands, target_dirs = _copy_path_arguments("cp", ["-t", str(ws / "dest"), "a.txt"])
+    assert target_dirs == [str(ws / "dest")], f"unexpected target dirs: {target_dirs}"
+    assert operands == ["a.txt"], f"unexpected operands: {operands}"
+
+    # --target-directory=value (long form with =) still works.
+    operands, target_dirs = _copy_path_arguments(
+        "cp", ["--target-directory=" + str(ws / "dest"), "a.txt"]
+    )
+    assert target_dirs == [str(ws / "dest")], f"unexpected target dirs: {target_dirs}"
+    assert operands == ["a.txt"], f"unexpected operands: {operands}"
+
+    # --target-directory value (separate token) still works.
+    operands, target_dirs = _copy_path_arguments(
+        "cp", ["--target-directory", str(ws / "dest"), "a.txt"]
+    )
+    assert target_dirs == [str(ws / "dest")], f"unexpected target dirs: {target_dirs}"
+    assert operands == ["a.txt"], f"unexpected operands: {operands}"
+
+
+def test_copy_path_arguments_t_cluster_outside_workspace_is_still_denied():
+    """``cp -tf /outside/file`` must still be denied because /outside/file is
+    an operand (source), not a target dir - the target dir check must not
+    mistakenly treat ``f`` as the destination."""
+    from furrow.agents.worker import _copy_path_arguments, _writes_outside_workspace
+
+    ws = Path("/tmp/ws").resolve()
+    outside = "/tmp/outside.txt"
+
+    # -tf: f is not consumed as target dir, /outside.txt remains an operand.
+    operands, target_dirs = _copy_path_arguments("cp", ["-tf", outside])
+    assert target_dirs == [], f"expected no target dirs, got {target_dirs}"
+    assert outside in operands, f"expected {outside} in operands, got {operands}"
+
+    # For cp, only the last operand (destination) is checked as write target.
+    assert _writes_outside_workspace("cp -tf " + outside, ws) is True
+
+
+def test_copy_path_arguments_install_short_cluster_m_value():
+    """``-m755`` for install: m is a value-taking flag, not a target directory."""
+    from furrow.agents.worker import _copy_path_arguments
+
+    ws = Path("/tmp/ws").resolve()
+
+    # install -m755 a.txt b.txt: -m takes value 755 attached in cluster.
+    operands, target_dirs = _copy_path_arguments("install", ["-m755", str(ws / "a.txt"), str(ws / "b.txt")])
+    assert target_dirs == [], f"expected no target dirs, got {target_dirs}"
+    assert operands == [
+        "-m755",
+        str(ws / "a.txt"),
+        str(ws / "b.txt"),
+    ], f"unexpected operands: {operands}"

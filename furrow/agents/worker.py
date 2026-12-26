@@ -817,15 +817,18 @@ def _copy_path_arguments(name: str, args: list[str]) -> tuple[list[str], list[st
             consumed_next = False
             for pos, ch in enumerate(letters):
                 if ch == "t":
-                    if pos < len(letters) - 1:
-                        attached = letters[pos + 1 :]
-                        if attached.startswith("="):
-                            attached = attached[1:]
+                    # ``-t`` takes its value as the next argument, never from
+                    # the remainder of the same short-flag cluster (e.g. ``-tf``
+                    # is ``-t`` plus ``-f``, not ``-t f``).  Only the ``-t=value``
+                    # spelled-out form reads from the cluster itself.
+                    if pos == len(letters) - 1:
+                        if i + 1 < len(args):
+                            target_dirs.append(args[i + 1])
+                            consumed_next = True
+                    elif letters[pos + 1] == "=":
+                        attached = letters[pos + 2:]
                         if attached:
                             target_dirs.append(attached)
-                    elif i + 1 < len(args):
-                        target_dirs.append(args[i + 1])
-                        consumed_next = True
                     break
                 if ch in short_value_opts:
                     # At the end of the cluster the value is the next token;

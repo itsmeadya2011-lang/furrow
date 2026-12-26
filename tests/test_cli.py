@@ -1623,3 +1623,28 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+def test_version_flag_prints_version_and_exits_zero(runner: CliRunner) -> None:
+    """``furrow --version`` prints the package version and exits 0."""
+    import importlib.metadata
+
+    expected = importlib.metadata.version("furrow")
+
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert expected in result.output
+    assert "furrow" in result.output.lower()
+
+
+def test_version_flag_on_start_subcommand_prints_version(runner: CliRunner) -> None:
+    """``furrow start --version`` also prints the version (click forwards it)."""
+    import importlib.metadata
+
+    expected = importlib.metadata.version("furrow")
+
+    result = runner.invoke(main, ["start", "--version"])
+
+    assert result.exit_code == 0
+    assert expected in result.output
