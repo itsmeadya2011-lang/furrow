@@ -60,6 +60,7 @@ Options:
 - `--command-timeout S` — worker `run_command` timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
+- `--test-command CMD` — explicit test command to run instead of auto-detection (blank/empty means auto-detect); overrides `FURROW_TEST_COMMAND`; accepted by `furrow start` and `furrow resume`
 - `--json` — print the run result as a single JSON object on stdout instead of the human-readable summary; accepted by `furrow start` and `furrow resume`
 
 If `goal` is omitted, Furrow will prompt for it.

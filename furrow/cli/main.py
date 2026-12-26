@@ -55,6 +55,7 @@ def _run_settings(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -98,6 +99,8 @@ def _run_settings(
         updates["worker_model"] = worker_model
     if tester_model is not None:
         updates["tester_model"] = tester_model
+    if test_command is not None:
+        updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -365,6 +368,15 @@ def main() -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--test-command",
+    type=str,
+    default=None,
+    help=(
+        "Explicit test command to run instead of auto-detection "
+        "(blank/empty means auto-detect); overrides FURROW_TEST_COMMAND."
+    ),
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -391,6 +403,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    test_command: str | None,
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
@@ -411,6 +424,7 @@ def start(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            test_command=test_command,
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
@@ -663,6 +677,15 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--test-command",
+    type=str,
+    default=None,
+    help=(
+        "Explicit test command to run instead of auto-detection "
+        "(blank/empty means auto-detect); overrides FURROW_TEST_COMMAND."
+    ),
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -687,6 +710,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    test_command: str | None,
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
@@ -707,6 +731,7 @@ def resume(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            test_command=test_command,
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,

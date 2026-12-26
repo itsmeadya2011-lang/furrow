@@ -688,6 +688,71 @@ def test_start_per_role_model_wins_over_global_model(
     assert global_settings.tester_model != "all-x"
 
 
+def test_start_test_command_flag_sets_the_test_command(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """``--test-command`` reaches the run settings and leaves global settings alone."""
+    from furrow.config import settings as global_settings
+
+    before = global_settings.test_command
+
+    result = runner.invoke(main, ["start", "build a thing", "--test-command", "pytest -x -q"])
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -x -q"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.test_command == before
+
+
+def test_resume_test_command_flag_sets_the_test_command(
+    runner: CliRunner,
+    fake_orchestrator: type[FakeOrchestrator],
+    tmp_path: Path,
+) -> None:
+    """``furrow resume --test-command`` applies the override to the resumed run."""
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    before = global_settings.test_command
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--test-command", "npm test"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "npm test"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.test_command == before
+
+
+def test_start_empty_test_command_means_auto_detect(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty ``--test-command`` is treated as "no explicit command" (None)."""
+    monkeypatch.delenv("FURROW_TEST_COMMAND", raising=False)
+
+    result = runner.invoke(main, ["start", "build a thing", "--test-command", ""])
+
+    assert result.exit_code == 0
+    assert not fake_orchestrator.init_kwargs["settings"].test_command
+
+
+def test_start_help_documents_test_command(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["start", "--help"])
+
+    assert result.exit_code == 0
+    assert "--test-command" in result.output
+    assert "test command" in result.output.lower()
+
+
+def test_resume_help_documents_test_command(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["resume", "--help"])
+
+    assert result.exit_code == 0
+    assert "--test-command" in result.output
+
+
 def test_resume_accepts_per_role_model_flags(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
 ) -> None:

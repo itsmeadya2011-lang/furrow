@@ -298,6 +298,42 @@ def test_api_start_returns_started(
     assert kwargs["event_bus"] is not None
 
 
+def test_api_start_applies_the_test_command_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """POST /api/start accepts ``test_command`` and applies it to the run."""
+    response = client.post(
+        "/api/start", json={"goal": "build it", "test_command": "pytest -x"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "build it"
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -x"
+
+
+def test_api_start_blank_test_command_means_auto_detect(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A blank ``test_command`` is treated as "no explicit command" (None)."""
+    response = client.post("/api/start", json={"goal": "build it", "test_command": ""})
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    assert not fake_orchestrator.init_kwargs["settings"].test_command
+
+
+def test_api_start_without_test_command_keeps_the_default(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Omitting ``test_command`` leaves the default untouched (no behavior change)."""
+    response = client.post("/api/start", json={"goal": "build it"})
+
+    assert response.status_code == 200
+    assert fake_orchestrator.init_kwargs["settings"].test_command == server.settings.test_command
+
+
 def test_api_start_rejects_a_second_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -437,6 +473,24 @@ def test_websocket_applies_a_valid_max_cycles_override(
     assert fake_orchestrator.instances, "the run must have started"
     run_settings = fake_orchestrator.init_kwargs["settings"]
     assert run_settings.max_cycles == 2
+
+
+def test_websocket_applies_the_test_command_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The websocket payload accepts ``test_command`` and applies it."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "test_command": "pytest -x"})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -x"
 
 
 def test_websocket_applies_model_and_max_parallel_tasks_overrides(
