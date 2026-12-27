@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import uvicorn
@@ -28,6 +29,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -154,11 +156,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
+  <textarea id="plugins" placeholder="plugin specs (one per line or comma-separated)"></textarea>
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
   <button id="clearlog">Clear</button>
 </div>
+<!-- plugin specs: a .py path, a dotted module, or module:attribute -->
 <div class="header" id="header">
   <div class="goal" id="goal-display">\u2014</div>
   <div class="meta" id="header-meta">
@@ -176,6 +180,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </section><script>
   const logEl = document.getElementById('log');
   const goalEl = document.getElementById('goal');
+  const pluginsEl = document.getElementById('plugins');
   const tasksEl = document.getElementById('tasks');
   const goalDisplayEl = document.getElementById('goal-display');
   const cycleEl = document.getElementById('cycle');
@@ -203,6 +208,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const s = text(value);
     return s.length > max ? s.slice(0, max) + '\u2026' : s;
   }
+
+  function parsePluginSpecs(value) {
+    return String(value || '')
+      .split(/[,\n\r]+/)
+      .map(function (s) { return s.trim(); })
+      .filter(function (s) { return s !== ''; });
+  }
+
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
   const SAFE_STATUSES = {
@@ -524,11 +537,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    connect({ goal: goalEl.value, plugins: parsePluginSpecs(pluginsEl.value), resume: false });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
-    connect({ goal: '', resume: true });
+    connect({ goal: '', plugins: parsePluginSpecs(pluginsEl.value), resume: true });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;
@@ -569,6 +582,7 @@ class StartRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    plugins: list[str] = Field(default_factory=list)
 
 
 class SocketRequest(BaseModel):
@@ -594,6 +608,7 @@ class SocketRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    plugins: list[str] = Field(default_factory=list)
 
 
 def _reset_registry() -> None:
@@ -829,6 +844,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugin_specs: Sequence[str] | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -852,12 +868,14 @@ def _build_orchestrator(
         tester_model=tester_model,
         test_command=test_command,
     )
+    plugins = load_plugins(plugin_specs) if plugin_specs else ()
     return Orchestrator(
         goal=goal,
         settings=run_settings,
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -950,6 +968,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugin_specs=request.plugins,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -957,6 +976,11 @@ async def api_start(request: StartRequest) -> JSONResponse:
         return JSONResponse(
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
+        )
+    except ValueError as value_error:
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": str(value_error)},
         )
     run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
@@ -1042,11 +1066,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugin_specs=request.plugins,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
             await _send_error(websocket, _describe_validation_error(validation_error))
+            return
+        except ValueError as value_error:
+            await _send_error(websocket, str(value_error))
             return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)

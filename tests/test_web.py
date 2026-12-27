@@ -40,6 +40,7 @@ class FakeOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        plugins: Any = (),
     ) -> None:
         FakeOrchestrator.instances.append(self)
         FakeOrchestrator.init_kwargs = {
@@ -49,6 +50,7 @@ class FakeOrchestrator:
             "state_store": state_store,
             "event_bus": event_bus,
             "resume": resume,
+            "plugins": plugins,
         }
         self.goal = goal
         self.event_bus = event_bus
@@ -139,6 +141,28 @@ def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
             return True
         time.sleep(0.02)
     return predicate()
+
+
+def _write_ping_plugin(tmp_path: Path) -> Path:
+    """Write a temp plugin file exposing one ``ping`` tool and return its path."""
+    plugin_file = tmp_path / "ping_plugin.py"
+    plugin_file.write_text(
+        "from furrow.plugins import ToolPlugin\n"
+        "\n"
+        "def ping_handler(arguments, workspace):\n"
+        '    return "pong"\n'
+        "\n"
+        "PLUGINS = [\n"
+        "    ToolPlugin(\n"
+        '        name="ping",\n'
+        '        description="Ping tool",\n'
+        "        parameters={\"type\": \"object\", \"properties\": {}, \"additionalProperties\": False},\n"
+        "        handler=ping_handler,\n"
+        "    )\n"
+        "]\n",
+        encoding="utf-8",
+    )
+    return plugin_file
 
 
 @pytest.fixture(autouse=True)
@@ -702,6 +726,49 @@ def test_websocket_resume_without_state_rejects_a_goal(
     assert fake_orchestrator.instances == [], "no run may be started"
 
 
+def test_websocket_with_valid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """A valid plugin file reaches the orchestrator via WS /ws."""
+    plugin_file = _write_ping_plugin(tmp_path)
+
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "plugins": [str(plugin_file)]})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[-1]["type"] == "done"
+    assert fake_orchestrator.instances, "the run must have started"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert any(plugin.name == "ping" for plugin in plugins), plugins
+
+
+def test_websocket_with_invalid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unresolvable plugin spec yields an error frame and starts nothing."""
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "plugins": ["definitely_not_a_furrow_plugin_module"]})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
 def test_api_status_reports_not_running_after_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -1176,6 +1243,38 @@ def test_api_start_resume_without_state_rejects_a_goal(
     assert body["started"] is False
     assert body["error"] == "no goal to resume"
     assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_with_valid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """A valid plugin file reaches the orchestrator via POST /api/start."""
+    plugin_file = _write_ping_plugin(tmp_path)
+
+    response = client.post("/api/start", json={"goal": "x", "plugins": [str(plugin_file)]})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert body["goal"] == "x"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert any(plugin.name == "ping" for plugin in plugins), plugins
+
+
+def test_api_start_with_invalid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unresolvable plugin spec is rejected with HTTP 400 and starts nothing."""
+    response = client.post(
+        "/api/start",
+        json={"goal": "x", "plugins": ["definitely_not_a_furrow_plugin_module"]},
+    )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
 
 
 def test_api_stop_when_idle_returns_stopped_false(client: TestClient) -> None:

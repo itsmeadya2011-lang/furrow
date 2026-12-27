@@ -168,6 +168,14 @@ furrow resume --plugin ./my_plugin.py
 
 Plugins run inside the Furrow process with the user's privileges, outside the shell-command sandbox, so only load plugins you wrote or otherwise trust. A plugin tool name cannot collide with a built-in tool or another plugin; duplicates are rejected at load time.
 
+### Web API and UI
+
+The web API accepts plugins per run, mirroring CLI `--plugin`. Include a `plugins` array of spec strings (a `.py` path, a dotted module, or `module:attribute`) in the JSON body of `POST /api/start` and in the first message of `WS /ws`. Specs follow the same rules as CLI `--plugin` specs.
+
+The web UI has a plugin input that accepts one spec per line or comma-separated.
+
+`furrow web` has no `--plugin` flag; specs are passed per run. Plugins are not persisted in run state, so you must supply them again on resume. Invalid specs are rejected with HTTP 400 (REST) or an error frame (websocket), and no run starts.
+
 ## Configuration
 
 Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file if present). Available settings:
