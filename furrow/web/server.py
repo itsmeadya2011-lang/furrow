@@ -41,6 +41,7 @@ DEFAULT_CURRENT: dict[str, Any] = {
     "result": None,
     "task": None,
     "error": None,
+    "events": [],
 }
 
 # Registry of the run that is currently active (or of the last one that ran).
@@ -779,10 +780,20 @@ def _cancel_run(task: asyncio.Task[RunResult]) -> None:
         _CURRENT["error"] = "run cancelled"
 
 
-async def _drain(queue: asyncio.Queue[Event]) -> None:
-    """Consume events so a background run does not fill its queue forever."""
+_EVENT_BUFFER_LIMIT = 1000
+
+
+async def _drain_and_buffer(queue: asyncio.Queue[Event], buffer: list) -> None:
+    """Consume events from the queue and buffer them (bounded).
+
+    The buffer keeps the most recent events so that the REST API can surface
+    progress from background runs started via ``POST /api/start``.
+    """
     while True:
-        await queue.get()
+        event = await queue.get()
+        buffer.append(event.to_dict())
+        if len(buffer) > _EVENT_BUFFER_LIMIT:
+            del buffer[: len(buffer) - _EVENT_BUFFER_LIMIT]
 
 
 async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
@@ -798,13 +809,30 @@ async def _run_orchestrator(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
-async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus) -> RunResult:
-    """Run an orchestrator in the background and discard the emitted events."""
+async def _run_and_drain(orchestrator: Orchestrator, bus: EventBus, buffer: list) -> RunResult:
+    """Run an orchestrator in the background, buffering recent events.
+
+    Instead of discarding all emitted events, they are kept in a bounded
+    buffer attached to ``_CURRENT["events"]`` so the REST API can surface
+    progress from background runs started via ``POST /api/start``.
+    """
+    _CURRENT["events"] = buffer
     queue = bus.subscribe()
-    drain = asyncio.create_task(_drain(queue))
+    drain = asyncio.create_task(_drain_and_buffer(queue, buffer))
     try:
         return await _run_orchestrator(orchestrator)
     finally:
+        # Drain any events still sitting in the queue (the drain task may not
+        # have run yet if the orchestrator never yielded control) so the
+        # buffer reflects everything the run emitted.
+        while True:
+            try:
+                event = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            buffer.append(event.to_dict())
+        if len(buffer) > _EVENT_BUFFER_LIMIT:
+            del buffer[: len(buffer) - _EVENT_BUFFER_LIMIT]
         drain.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await drain
@@ -916,6 +944,17 @@ async def api_status() -> dict[str, Any]:
     }
 
 
+@app.get("/api/events")
+async def api_events() -> dict[str, Any]:
+    """Recent buffered events from the current/last background run.
+
+    Returns the most recent events emitted by a run started via
+    ``POST /api/start`` (or the websocket endpoint). Events are kept in a
+    bounded buffer; older events are dropped when the limit is reached.
+    """
+    return {"events": list(_CURRENT.get("events", []))}
+
+
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
@@ -958,7 +997,9 @@ async def api_start(request: StartRequest) -> JSONResponse:
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
         )
-    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
+    buffer: list[dict[str, Any]] = []
+    _CURRENT["events"] = buffer
+    run_task = asyncio.create_task(_run_and_drain(orchestrator, bus, buffer))
     _TASKS.add(run_task)
     run_task.add_done_callback(_on_run_done)
     _CURRENT.update(
@@ -1058,6 +1099,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "result": None,
                 "task": run_task,
                 "error": None,
+                "events": [],
             }
         )
         while True:

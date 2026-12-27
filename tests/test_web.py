@@ -450,6 +450,50 @@ def test_api_status_reports_run_error(client: TestClient) -> None:
     server._reset_registry()
 
 
+def test_api_events_empty_when_no_run(client: TestClient) -> None:
+    """GET /api/events returns an empty list when no run has emitted events."""
+    server._reset_registry()
+    response = client.get("/api/events")
+
+    assert response.status_code == 200
+    assert response.json() == {"events": []}
+
+
+def test_run_and_drain_buffers_events() -> None:
+    """_run_and_drain buffers emitted events for REST API retrieval."""
+    bus = EventBus()
+    buffer: list[dict[str, Any]] = []
+    orchestrator = FakeOrchestrator(goal="build it", event_bus=bus)
+    result = asyncio.run(server._run_and_drain(orchestrator, bus, buffer))
+
+    assert result.passed is True
+    assert buffer, "expected buffered events"
+    types = {e["type"] for e in buffer}
+    assert "cycle_started" in types
+    assert "task_finished" in types
+
+
+def test_api_events_lists_are_copies_not_live_references(client: TestClient) -> None:
+    """GET /api/events returns a copy so callers cannot mutate the live buffer."""
+    server._reset_registry()
+    response = client.get("/api/events")
+    events = response.json()["events"]
+    events.append("mutated")
+    response2 = client.get("/api/events")
+    assert response2.json()["events"] == []
+
+
+def test_api_events_from_start_endpoint(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """GET /api/events returns the events buffer after POST /api/start."""
+    client.post("/api/start", json={"goal": "build it"})
+    response = client.get("/api/events")
+    assert response.status_code == 200
+    assert "events" in response.json()
+    assert isinstance(response.json()["events"], list)
+
+
 def test_websocket_streams_events(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -940,8 +984,9 @@ async def test_run_and_drain_returns_result() -> None:
     )
     stub = _SentinelOrchestrator(sentinel)
     bus = EventBus()
+    buffer: list[dict[str, Any]] = []
 
-    result = await server._run_and_drain(cast(Any, stub), bus)
+    result = await server._run_and_drain(cast(Any, stub), bus, buffer)
 
     assert result is sentinel
     assert bus.subscriber_count == 0
@@ -951,9 +996,10 @@ async def test_run_and_drain_propagates_exception() -> None:
     """A failing run propagates and still leaves no subscriber behind."""
     stub = _BoomOrchestrator()
     bus = EventBus()
+    buffer: list[dict[str, Any]] = []
 
     with pytest.raises(RuntimeError, match="boom"):
-        await server._run_and_drain(cast(Any, stub), bus)
+        await server._run_and_drain(cast(Any, stub), bus, buffer)
 
     assert bus.subscriber_count == 0
 
@@ -980,7 +1026,8 @@ async def test_run_and_drain_awaits_and_cancels_the_drain_task(
 
     monkeypatch.setattr(asyncio, "create_task", tracking_create_task)
 
-    result = await server._run_and_drain(cast(Any, _SentinelOrchestrator(sentinel)), bus)
+    buffer: list[dict[str, Any]] = []
+    result = await server._run_and_drain(cast(Any, _SentinelOrchestrator(sentinel)), bus, buffer)
 
     assert result is sentinel
     assert len(created) == 1
