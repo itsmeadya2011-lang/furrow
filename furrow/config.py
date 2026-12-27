@@ -183,6 +183,16 @@ class Settings(BaseSettings):
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
 
+    @field_validator("state_file", mode="before")
+    @classmethod
+    def _state_file_must_be_relative(cls, v: Any) -> Any:
+        """Reject absolute state file paths so state is never written outside the workspace."""
+        if isinstance(v, (str, Path)):
+            p = Path(v)
+            if p.is_absolute():
+                raise ValueError("state_file must be a relative path (resolved against the workspace)")
+        return v
+
     @field_validator("test_command", mode="before")
     @classmethod
     def _blank_test_command_is_none(cls, v: Any) -> Any:
