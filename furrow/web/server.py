@@ -31,6 +31,9 @@ from furrow.llm import release_client
 
 logger = logging.getLogger(__name__)
 
+__all__ = ["app", "run", "POLL_INTERVAL", "StartRequest", "SocketRequest"]
+
+
 app = FastAPI(title="Furrow")
 
 POLL_INTERVAL = 0.05

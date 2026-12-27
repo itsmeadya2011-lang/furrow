@@ -42,6 +42,9 @@ TEST_TIMEOUT_HELP = "Test command timeout in seconds (> 0)."
 MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
 
 
+__all__ = ["main", "_execute", "_run_settings"]
+
+
 def _run_settings(
     model: str | None = None,
     max_cycles: int | None = None,

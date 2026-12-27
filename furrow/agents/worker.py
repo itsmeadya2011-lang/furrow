@@ -20,6 +20,20 @@ from furrow.plugins import ToolPlugin, build_worker_tools
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "WorkerAgent",
+    "is_command_denied",
+    "resolve_in_workspace",
+    "DENIED_COMMANDS",
+    "DENIED_PROGRAMS",
+    "TRUNCATED_STOP_REASONS",
+    "MAX_LIST_ENTRIES",
+    "MAX_READ_CHARS",
+    "MAX_SEARCH_RESULTS",
+    "MAX_SEARCH_LINE_CHARS",
+    "MAX_SEARCH_FILE_BYTES",
+]
+
 # Substring patterns that are denied in a command. They are matched
 # case-insensitively against the normalized command.
 DENIED_COMMANDS = (

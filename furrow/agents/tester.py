@@ -20,6 +20,14 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "TesterAgent",
+    "resolve_test_timeout",
+    "resolve_request_timeout",
+    "parse_test_output",
+]
+
+
 # Fallback timeout for the test command when ``Settings.test_timeout`` is not
 # available (the setting is read defensively, see ``resolve_test_timeout``).
 DEFAULT_TEST_TIMEOUT = 600.0
