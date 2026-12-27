@@ -873,6 +873,17 @@ class Orchestrator:
                     )
                     unavailable.add(t.id)
                     continue
+                if t.status == "blocked":
+                    # A task blocked in an earlier cycle stays blocked until its
+                    # dependencies resolve; do not re-execute it here.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=f"task {t.id} already blocked - not retrying",
+                        )
+                    )
+                    unavailable.add(t.id)
+                    continue
                 if any(d in unavailable for d in t.dependencies):
                     blocking = next(d for d in t.dependencies if d in unavailable)
                     t.status = "blocked"
