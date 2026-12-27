@@ -292,6 +292,7 @@ class TesterAgent:
             if not has_package and not has_cargo and not has_go_mod:
                 return [sys.executable, "-m", "pytest", "-q"]
 
+        # Native language runners take precedence over a generic Makefile.
         if (self.workspace / "Cargo.toml").is_file():
             return ["cargo", "test", "-q"]
         if (self.workspace / "go.mod").is_file():

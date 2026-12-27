@@ -191,7 +191,8 @@ class Settings(BaseSettings):
         return v
 
     def state_path(self, workspace: Path | None = None) -> Path:
-        """Absolute path of the run-state file: (workspace or self.workspace) / self.state_file"""
+        """Path of the run-state file: (workspace or self.workspace) /
+        self.state_file, resolved against the process cwd when both are relative."""
         base = Path(workspace) if workspace is not None else Path(self.workspace)
         return base / Path(self.state_file)
 

@@ -103,6 +103,24 @@ def test_detect_go_mod(tmp_path):
     assert cmd == ["go", "test", "./..."]
 
 
+def test_detect_cargo_wins_over_makefile_test_target(tmp_path):
+    """Native Cargo runner wins over a generic Makefile `test:` target."""
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "Makefile").write_text("test:\n\tcargo test\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["cargo", "test", "-q"]
+
+
+def test_detect_go_wins_over_makefile_test_target(tmp_path):
+    """Native go runner wins over a generic Makefile `test:` target."""
+    (tmp_path / "go.mod").write_text("module example.com/m\n")
+    (tmp_path / "Makefile").write_text("test:\n\tgo test ./...\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["go", "test", "./..."]
+
+
 def test_detect_tests_dir_with_pyproject_uses_pytest(tmp_path):
     """tests/ plus pyproject.toml returns pytest (Python markers win)."""
     (tmp_path / "tests").mkdir()
