@@ -239,6 +239,28 @@ def test_reset_with_state_removes_the_file(runner: CliRunner, tmp_path: Path) ->
     assert "Cleared" in result.output
 
 
+def test_reset_reports_failure_when_deletion_fails(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real unlink failure is reported on stderr and exits nonzero."""
+    _write_state(tmp_path)
+    state_path = tmp_path / ".furrow" / "state.json"
+    assert state_path.is_file()
+
+    def raise_permission_error(self: Path) -> None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(Path, "unlink", raise_permission_error)
+
+    result = runner.invoke(main, ["reset", "--workspace", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "Failed to clear" in result.stderr
+    assert "permission denied" in result.stderr
+    assert "Cleared" not in result.stdout
+    assert state_path.is_file()
+
+
 def test_resume_without_state(runner: CliRunner, tmp_path: Path) -> None:
     result = runner.invoke(main, ["resume", "--workspace", str(tmp_path)])
 
@@ -975,6 +997,36 @@ def test_run_settings_rejects_out_of_range_value_directly() -> None:
     assert global_settings.max_parallel_tasks == before
 
 
+def test_start_json_on_orchestrator_failure_is_pure_json(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """With --json, an orchestrator exception emits JSON on stdout and the
+    human message on stderr, keeping stdout parseable as JSON."""
+    fake_orchestrator.error = RuntimeError("boom")
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"] == "boom"
+    assert "Furrow failed:" not in result.stdout
+
+
+def test_start_json_keyboard_interrupt_exits_130_with_json(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """With --json, Ctrl-C exits 130 and stdout stays pure JSON."""
+    fake_orchestrator.error = KeyboardInterrupt()
+
+    result = runner.invoke(main, ["start", "build a thing", "--json"])
+
+    assert result.exit_code == 130
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert "Furrow failed:" not in result.stdout
+
+
 def test_start_stops_gracefully_on_keyboard_interrupt(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -982,7 +1034,7 @@ def test_start_stops_gracefully_on_keyboard_interrupt(
 
     result = runner.invoke(main, ["start", "build a thing"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 130
     assert "Furrow stopped by user." in result.output
 
 
@@ -1587,6 +1639,64 @@ def test_history_json_output_is_valid_json(runner: CliRunner, tmp_path: Path) ->
     hist = payload["state"]["history"]
     assert isinstance(hist, list) and len(hist) > 0
     assert {e["cycle"] for e in hist} == {1, 2, 3, 4, 5}
+
+
+def _make_skipped_history_state() -> RunState:
+    """A RunState whose most recent cycle was skipped (no test runner)."""
+    history = [
+        HistoryEntry(
+            cycle=1,
+            goal="goal 1",
+            test_summary="summary 1",
+            tests_passed=True,
+            task_summaries=["task summary 1"],
+        ),
+        HistoryEntry(
+            cycle=2,
+            goal="goal 2",
+            test_summary="no test runner detected",
+            tests_passed=True,
+            skipped=True,
+            task_summaries=["task summary 2"],
+        ),
+    ]
+    return RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=2,
+        history=history,
+    )
+
+
+def test_history_prints_skipped_for_a_skipped_cycle(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state = _make_skipped_history_state()
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Cycle 2" in result.output
+    assert "SKIPPED" in result.output
+    # The passing cycle still renders PASSED; SKIPPED only replaces the skipped one.
+    assert "PASSED" in result.output
+
+
+def test_history_json_dumps_skipped_for_a_skipped_cycle(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state = _make_skipped_history_state()
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["history", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    hist = payload["state"]["history"]
+    by_cycle = {e["cycle"]: e for e in hist}
+    assert by_cycle[2]["skipped"] is True
+    assert by_cycle[1]["skipped"] is False
 
 
 def test_history_corrupt_state_warns_instead_of_missing(

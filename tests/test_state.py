@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from furrow.config import TaskModel
 from furrow.core.state import (
     STATE_VERSION,
@@ -91,6 +93,28 @@ def test_round_trip_tasks_and_history(tmp_path: Path) -> None:
     assert loaded.history[0].task_summaries == expected_summaries
 
 
+def test_history_entry_skipped_round_trips_through_save_and_load(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.json")
+    entry = HistoryEntry(
+        cycle=1,
+        goal="ship it",
+        tests_passed=True,
+        skipped=True,
+    )
+    state = RunState(goal="ship it", original_goal="ship it", cycles=1, history=[entry])
+    store.save(state)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert len(loaded.history) == 1
+    assert loaded.history[0].skipped is True
+
+
+def test_history_entry_skipped_defaults_to_false() -> None:
+    entry = HistoryEntry(cycle=1, goal="ship it", tests_passed=True)
+    assert entry.skipped is False
+
+
 def test_save_leaves_no_stray_files(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     store = StateStore(state_dir / "s.json")
@@ -126,6 +150,25 @@ def test_clear_removes_file_and_is_idempotent(tmp_path: Path) -> None:
 
     store.clear()
     assert store.exists() is False
+
+
+def test_clear_propagates_oserror_other_than_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a missing file is silent; other OSError failures propagate."""
+    store = StateStore(tmp_path / "s.json")
+    store.save(RunState(goal="g"))
+    assert store.exists() is True
+
+    def raise_permission_error(self: Path) -> None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(Path, "unlink", raise_permission_error)
+
+    with pytest.raises(PermissionError):
+        store.clear()
+
+    assert store.exists() is True
 
 
 def test_save_updates_updated_at(tmp_path: Path) -> None:

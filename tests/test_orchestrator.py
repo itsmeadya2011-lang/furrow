@@ -708,6 +708,29 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_skipped_cycle_records_skipped_in_history(tmp_path, monkeypatch):
+    """A cycle where the tester reports skipped yields a history entry with
+    skipped=True; a normal passing cycle leaves skipped False (the default)."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True, skipped=True)
+    await orch.run()
+    assert orch.history[-1].skipped is True
+
+    # A normal passing cycle has skipped False (default).
+    settings2 = make_settings(tmp_path / "ws2", max_cycles=1)
+    store2 = StateStore(tmp_path / "ws2" / "state.json")
+    orch2 = Orchestrator(goal="g", settings=settings2, state_store=store2)
+    orch2.planner = FakePlanner()
+    orch2.tester = FakeTester(passed=True)
+    await orch2.run()
+    assert orch2.history[-1].skipped is False
+
+
+@pytest.mark.asyncio
 async def test_worker_files_changed_recorded_on_task_and_result(tmp_path, monkeypatch):
     class FW(FakeWorker):
         async def run(self):

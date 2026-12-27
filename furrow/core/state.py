@@ -15,6 +15,7 @@ Design notes:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -100,6 +101,7 @@ class HistoryEntry(BaseModel):
     test_summary: str = ""
     timestamp: str = Field(default_factory=utcnow)
     usage: Usage = Field(default_factory=Usage)
+    skipped: bool = False
 
 
 class RunState(BaseModel):
@@ -249,10 +251,12 @@ class StateStore:
                     logger.warning("Could not remove temporary file %s", tmp_name)
 
     def clear(self) -> None:
-        """Delete the state file if it exists; never raise when it is already missing."""
-        try:
+        """Delete the state file if it exists.
+
+        A missing file is not an error: ``FileNotFoundError`` is swallowed so
+        ``clear`` is idempotent. Any other ``OSError`` (permission denied, a
+        busy file, and so on) propagates so callers can report the failure
+        instead of claiming the state was cleared.
+        """
+        with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:  # pragma: no cover - best effort cleanup
-            logger.warning("Could not remove state file %s: %s", self.path, exc)

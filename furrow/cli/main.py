@@ -240,6 +240,18 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         await release_client(getattr(orchestrator, "client", None))
 
 
+def _emit_json_failure(message: str) -> None:
+    """Emit a machine-readable failure object as the only stdout content.
+
+    With ``--json`` stdout must stay pure JSON, so a failed run prints a single
+    JSON object shaped like the success payload (with an ``ok`` flag and the
+    error message) and any human-readable text is written to stderr instead.
+    """
+    payload = RunResult(passed=False, error=message).model_dump(mode="json")
+    payload["ok"] = False
+    click.echo(json.dumps(payload, indent=2, sort_keys=True))
+
+
 def _execute(
     goal: str,
     run_settings: Settings,
@@ -260,13 +272,22 @@ def _execute(
     try:
         result = asyncio.run(_run_and_release(orchestrator))
     except KeyboardInterrupt:
-        click.echo("Furrow stopped by user.")
-        sys.exit(0)
+        if as_json:
+            _emit_json_failure("cancelled by user")
+            click.secho("Furrow stopped by user.", fg="yellow", err=True)
+        else:
+            click.echo("Furrow stopped by user.")
+        # 128 + SIGINT, the conventional exit status for an interrupted run.
+        sys.exit(130)
     except asyncio.CancelledError:
         click.echo("Furrow stopped: run cancelled.")
         sys.exit(1)
     except Exception as exc:
-        click.secho(f"Furrow failed: {exc}", fg="red")
+        if as_json:
+            _emit_json_failure(str(exc))
+            click.secho(f"Furrow failed: {exc}", fg="red", err=True)
+        else:
+            click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
     if as_json:
         # Machine-readable output: pure JSON on stdout, no human-readable summary.
@@ -561,7 +582,9 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
     for entry in list(state.history)[-limit:][::-1]:
         click.echo(f"  Cycle {entry.cycle} ({entry.timestamp})")
         click.echo(f"    {' '.join(entry.goal.split())}")
-        if entry.tests_passed is True:
+        if getattr(entry, "skipped", False):
+            verdict = "SKIPPED"
+        elif entry.tests_passed is True:
             verdict = "PASSED"
         elif entry.tests_passed is False:
             verdict = "FAILED"
@@ -595,7 +618,13 @@ def reset(workspace: Path | None) -> None:
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
     if store.exists():
-        store.clear()
+        try:
+            store.clear()
+        except OSError as exc:
+            click.secho(
+                f"Failed to clear saved furrow run state: {exc}", fg="red", err=True
+            )
+            sys.exit(1)
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
