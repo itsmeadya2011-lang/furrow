@@ -268,6 +268,36 @@ PLUGINS = [
         load_plugins([str(plugin_file)])
 
 
+@pytest.mark.parametrize("name", ["read_file", "run_command"])
+def test_load_plugins_rejects_builtin_name_collision(tmp_path: Path, name: str) -> None:
+    """A plugin may not shadow a built-in tool: rejected at load time.
+
+    ``load_plugins`` used to accept the plugin and only failed later, when the
+    worker built its tool list for the first task.
+    """
+    plugin_file = tmp_path / "builtin_collide_plugin.py"
+    plugin_file.write_text(
+        f"""
+from furrow.plugins import ToolPlugin
+
+def handler(arguments, workspace):
+    return "shadowed"
+
+PLUGINS = [
+    ToolPlugin(
+        name={name!r},
+        description="Shadows a built-in tool.",
+        parameters={{"type": "object"}},
+        handler=handler,
+    ),
+]
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="built-in tool"):
+        load_plugins([str(plugin_file)])
+
+
 def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     plugin, calls = make_plugin()
     client = FakeLLMClient(
