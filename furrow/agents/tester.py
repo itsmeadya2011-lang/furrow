@@ -238,10 +238,16 @@ class TesterAgent:
         has_setup_cfg = (self.workspace / "setup.cfg").is_file()
         has_tox_ini = (self.workspace / "tox.ini").is_file()
         has_requirements = (self.workspace / "requirements.txt").is_file()
+        has_setup_py = (self.workspace / "setup.py").is_file()
 
         # Python projects with tests/ dir always use pytest, even if package.json exists
         if has_tests_dir and (
-            has_pyproject or has_pytest_ini or has_setup_cfg or has_tox_ini or has_requirements
+            has_pyproject
+            or has_pytest_ini
+            or has_setup_cfg
+            or has_tox_ini
+            or has_requirements
+            or has_setup_py
         ):
             return [sys.executable, "-m", "pytest", "-q"]
 
@@ -279,6 +285,7 @@ class TesterAgent:
             "pyproject.toml",
             "pytest.ini",
             "setup.cfg",
+            "setup.py",
             "tox.ini",
             "requirements.txt",
         ]
@@ -309,14 +316,15 @@ class TesterAgent:
                     if re.match(r"^test\s*:", line):
                         return ["make", "test"]
 
-        # Root-level test_*.py files with no runner markers: pytest still
-        # discovers them (no tests/ directory, pyproject.toml or config needed).
+        # Root-level test_*.py / *_test.py files with no runner markers:
+        # pytest discovers test_*.py, unittest discovers *_test.py.
         if not (
             (self.workspace / "package.json").is_file()
             or (self.workspace / "Cargo.toml").is_file()
             or (self.workspace / "go.mod").is_file()
         ) and any(
-            (self.workspace / path).is_file() for path in self.workspace.glob("test_*.py")
+            (self.workspace / path).is_file()
+            for path in (*self.workspace.glob("test_*.py"), *self.workspace.glob("*_test.py"))
         ):
             return [sys.executable, "-m", "pytest", "-q"]
 
