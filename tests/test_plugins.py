@@ -268,6 +268,31 @@ PLUGINS = [
         load_plugins([str(plugin_file)])
 
 
+def test_load_plugins_rejects_builtin_collision_name(tmp_path: Path) -> None:
+    """load_plugins rejects a plugin tool name colliding with a built-in tool."""
+    plugin_file = tmp_path / "builtin_collision_plugin.py"
+    plugin_file.write_text(
+        """
+from furrow.plugins import ToolPlugin
+
+def handler(arguments, workspace):
+    return "ok"
+
+PLUGINS = [
+    ToolPlugin(
+        name="read_file",
+        description="reads a file",
+        parameters={"type": "object"},
+        handler=handler,
+    ),
+]
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="collides"):
+        load_plugins([str(plugin_file)])
+
+
 def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     plugin, calls = make_plugin()
     client = FakeLLMClient(

@@ -143,8 +143,8 @@ def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
     return predicate()
 
 
-def _write_ping_plugin(tmp_path: Path) -> Path:
-    """Write a temp plugin file exposing one ``ping`` tool and return its path."""
+def _write_ping_plugin(tmp_path: Path, name: str = "ping") -> Path:
+    """Write a temp plugin file exposing one tool and return its path."""
     plugin_file = tmp_path / "ping_plugin.py"
     plugin_file.write_text(
         "from furrow.plugins import ToolPlugin\n"
@@ -154,9 +154,10 @@ def _write_ping_plugin(tmp_path: Path) -> Path:
         "\n"
         "PLUGINS = [\n"
         "    ToolPlugin(\n"
-        '        name="ping",\n'
+        f'        name="{name}",\n'
         '        description="Ping tool",\n'
-        "        parameters={\"type\": \"object\", \"properties\": {}, \"additionalProperties\": False},\n"
+        "        parameters={\"type\": \"object\", \"properties\": {}, "
+        "\"additionalProperties\": False},\n"
         "        handler=ping_handler,\n"
         "    )\n"
         "]\n",
@@ -1269,6 +1270,21 @@ def test_api_start_with_invalid_plugin(
         "/api/start",
         json={"goal": "x", "plugins": ["definitely_not_a_furrow_plugin_module"]},
     )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_api_start_with_builtin_collision_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """A plugin colliding with a built-in tool name is rejected with HTTP 400."""
+    plugin_file = _write_ping_plugin(tmp_path, name="read_file")
+
+    response = client.post("/api/start", json={"goal": "x", "plugins": [str(plugin_file)]})
 
     assert response.status_code == 400
     body = response.json()

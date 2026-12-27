@@ -227,10 +227,10 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
     may be a single plugin or a list/tuple of plugins.
 
     Raises :class:`ValueError` with a descriptive message when a spec cannot be
-    loaded, an entry is malformed, or two plugins share a tool name.
+    loaded, an entry is malformed, two plugins share a tool name, or one collides with a built-in.
     """
     plugins: list[ToolPlugin] = []
-    seen: set[str] = set()
+    seen: set[str] = {tool["name"] for tool in WORKER_TOOLS}
     for raw_spec in specs:
         spec = raw_spec.strip()
         if not spec:
@@ -249,7 +249,10 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
         for entry in _entries(getattr(module, attribute)):
             plugin = _coerce_plugin(entry, original)
             if plugin.name in seen:
-                raise ValueError(f"duplicate plugin tool name {plugin.name!r}")
+                raise ValueError(
+                    f"duplicate plugin tool name {plugin.name!r}"
+                    " collides with an existing tool"
+                )
             seen.add(plugin.name)
             plugins.append(plugin)
     return plugins
