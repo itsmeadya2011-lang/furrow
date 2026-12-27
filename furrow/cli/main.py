@@ -571,6 +571,9 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
         if len(summary) > 160:
             summary = summary[:159] + "\u2026"
         click.echo(f"    {verdict}  {summary}")
+        stopped_reason = str(getattr(entry, "stopped_reason", "") or "")
+        if stopped_reason:
+            click.echo(f"    stopped: {stopped_reason}")
         usage = entry.usage
         click.echo(
             f"    LLM usage: {usage.calls} calls, {usage.total_tokens} tokens "
