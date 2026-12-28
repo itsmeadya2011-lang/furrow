@@ -17,7 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from furrow.cli.main import _execute, _run_settings, main
-from furrow.config import RunResult, TaskModel, Usage
+from furrow.config import Provider, RunResult, TaskModel, Usage
 from furrow.core.state import HistoryEntry, RunState, StateStore
 
 
@@ -275,6 +275,88 @@ def test_resume_accepts_model_and_applies_it(
     assert settings.planner_model == "test-model"
     assert settings.worker_model == "test-model"
     assert settings.tester_model == "test-model"
+
+
+def test_start_fallback_flags_reach_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``furrow start --fallback-provider/--fallback-model`` reach the run settings."""
+    from furrow.config import settings as global_settings
+
+    provider_before = global_settings.fallback_provider
+    model_before = global_settings.fallback_model
+
+    result = runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--workspace",
+            str(tmp_path),
+            "--fallback-provider",
+            "openai",
+            "--fallback-model",
+            "gpt-4",
+        ],
+    )
+
+    assert result.exit_code == 0
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.fallback_provider == Provider.OPENAI
+    assert settings.fallback_model == "gpt-4"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.fallback_provider == provider_before
+    assert global_settings.fallback_model == model_before
+
+
+def test_resume_fallback_flags_reach_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``furrow resume --fallback-provider/--fallback-model`` reach the run settings."""
+    from furrow.config import settings as global_settings
+
+    _write_state(tmp_path)
+    provider_before = global_settings.fallback_provider
+    model_before = global_settings.fallback_model
+
+    result = runner.invoke(
+        main,
+        [
+            "resume",
+            "--workspace",
+            str(tmp_path),
+            "--fallback-provider",
+            "openai",
+            "--fallback-model",
+            "gpt-4",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    settings = fake_orchestrator.init_kwargs["settings"]
+    assert settings.fallback_provider == Provider.OPENAI
+    assert settings.fallback_model == "gpt-4"
+    # The global settings object must not be mutated by a single run.
+    assert global_settings.fallback_provider == provider_before
+    assert global_settings.fallback_model == model_before
+
+
+@pytest.mark.parametrize("command", ["start", "resume"])
+def test_rejects_invalid_fallback_provider(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path, command: str
+) -> None:
+    """An invalid --fallback-provider value exits nonzero and starts no run."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        [command, "build a thing", "--workspace", str(tmp_path),
+         "--fallback-provider", "bogus"],
+    )
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}
 
 
 def test_start_resume_ignores_typed_goal_uses_persisted_goal(

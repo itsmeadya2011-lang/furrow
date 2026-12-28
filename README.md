@@ -179,6 +179,8 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_PLANNER_MODEL` | `claude-3-5-haiku-20241022` | Model for the planner |
 | `FURROW_WORKER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the worker |
 | `FURROW_TESTER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the tester |
+| `FURROW_FALLBACK_PROVIDER` | (none) | Fallback LLM provider used when the primary fails: `anthropic`, `openai`, or `ollama` |
+| `FURROW_FALLBACK_MODEL` | (none) | Model for all roles on the fallback provider; when unset, the primary's per-role models are used on the fallback provider |
 | `FURROW_ANTHROPIC_API_KEY` | (none) | Anthropic API key |
 | `FURROW_OPENAI_API_KEY` | (none) | OpenAI API key |
 | `FURROW_OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama OpenAI-compatible base URL |
@@ -209,6 +211,12 @@ The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0
 4. **Repeat** — If tests fail, the goal is amended with failure details to guide the next cycle. `max_cycles` controls termination (0 = unlimited). The worker uses a real tool-calling loop with `read_file`, `write_file`, `list_files`, and `run_command` to actually modify files in the sandboxed workspace, plus any plugin tools supplied with `--plugin` (see Plugins above).
 
 The loop is fail-safe: a planner error, an execution error, a tester error or a state-save error no longer crashes the run. A planner, execution or tester error emits an ERROR event, sets a stopped reason (`planner failed: ...`, `execute failed: ...`, `tester failed: ...`) and ends the loop cleanly with a normal run result; a state-save error emits an ERROR event with the path that could not be written and the run keeps going. Cancellation (`asyncio.CancelledError`) still propagates. An exception raised while handling a worker's result is converted into a task failure that consumes one attempt — it used to be swallowed by `asyncio.gather(..., return_exceptions=True)` — so a task is never left in an inconsistent state.
+
+## Fallback routing
+
+When the primary provider/model fails, the same request is retried on the fallback provider. If `FURROW_FALLBACK_MODEL` (or `--fallback-model`) is set, that model is used for the planner, worker and tester on the fallback provider; otherwise the primary's per-role models are used with the fallback provider. If the fallback also fails, its error (chained to the primary error) is raised and the run stops like any LLM failure. Usage and cost from both providers are aggregated and reported in the run summary and `furrow status`.
+
+The `--fallback-provider` and `--fallback-model` flags are available on `furrow start` and `furrow resume`; the `FURROW_FALLBACK_PROVIDER` and `FURROW_FALLBACK_MODEL` environment variables work as well. With no fallback provider configured, requests go to the primary provider as usual, and cancellation of the primary request is not retried on the fallback.
 
 ## LLM token accounting
 

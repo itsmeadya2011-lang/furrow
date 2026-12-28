@@ -452,6 +452,8 @@ def start(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            fallback_provider=fallback_provider,
+            fallback_model=fallback_model,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
@@ -773,6 +775,8 @@ def resume(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            fallback_provider=fallback_provider,
+            fallback_model=fallback_model,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
