@@ -886,6 +886,9 @@ async def test_merge_plan_retries_failed_with_attempts_left(tmp_path, monkeypatc
     )
     orch._merge_plan(plan)
     assert plan.tasks[0].status == "pending"
+    # A retryable failed task gets a fresh per-version retry budget: the
+    # stale retry_attempts must not cause it to fail immediately on retry.
+    assert plan.tasks[0].retry_attempts == 0
 
 
 @pytest.mark.asyncio

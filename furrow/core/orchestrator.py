@@ -533,24 +533,28 @@ class Orchestrator:
                     old.result = pt.result
                 if pt.error is not None:
                     old.error = pt.error
-                # Keep the per-version retry budget consistent: a re-scoped
-                # completed task already had its budget reset above; anything
-                # else syncs to the cumulative attempts counter, which also
-                # repairs budgets restored from state files written by older
-                # versions that lack the ``retry_attempts`` field.
-                if old_status == "completed" and pt.status == "pending":
-                    # Re-scoped completed task: fresh per-version budget, cumulative
-                    # ``attempts`` counter keeps counting.
-                    old.retry_attempts = 0
-                elif old_status == "failed" and not unchanged and pt.status == "pending":
-                    # Re-scoped failed task: fresh per-version budget, cumulative
-                    # ``attempts`` counter keeps counting.
+                # Keep the per-version retry budget consistent: any task that
+                # enters this cycle as "pending" starts with a fresh budget;
+                # terminal tasks sync to the cumulative attempts counter, which
+                # also repairs budgets restored from state files written by
+                # older versions that lack the ``retry_attempts`` field.
+                if pt.status == "pending":
+                    # A task entering this cycle as "pending" gets a fresh
+                    # per-version retry budget. The cumulative ``attempts``
+                    # counter keeps counting across versions and cycles, but
+                    # ``retry_attempts`` is per-cycle, so it resets here. This
+                    # covers re-scoped completed/failed tasks, unchanged failed
+                    # tasks with budget left, and tasks already pending from an
+                    # interrupted cycle. Without this, an unchanged failed task
+                    # reset to "pending" would keep a stale retry_attempts and
+                    # could fail immediately on retry without doing any work.
                     old.retry_attempts = 0
                 else:
-                    # Normal (non-re-scoped) tasks: sync the per-version budget to
-                    # the cumulative attempts counter. This also repairs budgets
-                    # restored from state files written by older versions that lack
-                    # the ``retry_attempts`` field.
+                    # Terminal or non-retryable tasks (completed, failed with
+                    # exhausted budget, blocked): sync the budget to the
+                    # cumulative attempts counter. This also repairs budgets
+                    # restored from state files written by older versions that
+                    # lack the ``retry_attempts`` field.
                     old.retry_attempts = old.attempts
                 plan.tasks[index] = old
             else:
