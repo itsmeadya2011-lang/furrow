@@ -23,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 from furrow.config import RunResult, settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
+from furrow.plugins import ToolPlugin
 from furrow.web import server
 
 
@@ -40,6 +41,7 @@ class FakeOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        plugins: Any = (),
     ) -> None:
         FakeOrchestrator.instances.append(self)
         FakeOrchestrator.init_kwargs = {
@@ -49,6 +51,7 @@ class FakeOrchestrator:
             "state_store": state_store,
             "event_bus": event_bus,
             "resume": resume,
+            "plugins": plugins,
         }
         self.goal = goal
         self.event_bus = event_bus
@@ -149,8 +152,10 @@ def isolated_server(
     run_settings = settings.model_copy(update={"workspace": tmp_path})
     monkeypatch.setattr(server, "settings", run_settings)
     server._reset_registry()
+    server._reset_server_plugins()
     yield tmp_path
     server._reset_registry()
+    server._reset_server_plugins()
 
 
 @pytest.fixture
@@ -995,6 +1000,23 @@ def test_index_contains_status_skipped_css_rule(client: TestClient) -> None:
     assert ".status-skipped" in html
 
 
+def test_index_shows_task_files_changed(client: TestClient) -> None:
+    """The task panels render each task's files_changed list."""
+    html = client.get("/").text
+    assert "panel-files" in html, "missing .panel-files CSS class"
+    assert "task.files_changed" in html, "renderTasks does not read task.files_changed"
+
+
+def test_index_has_a_plugin_input(client: TestClient) -> None:
+    """The start bar exposes a plugins input that is sent with each run."""
+    html = client.get("/").text
+    assert 'id="plugins"' in html, "missing the plugins input"
+    script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    assert "getElementById('plugins')" in script, "script does not bind to #plugins"
+    assert "plugin_specs" in script, "script does not send plugin_specs"
+    assert "parseSpecs" in script, "script has no parseSpecs helper"
+
+
 def test_start_request_rejects_negative_max_cycles(client: TestClient) -> None:
     response = client.post("/api/start", json={"goal": "x", "max_cycles": -1})
     assert response.status_code == 422
@@ -1065,6 +1087,103 @@ def test_api_start_rejects_out_of_range_overrides_without_starting_a_run(
     ):
         response = client.post("/api/start", json=payload)
         assert response.status_code == 422, payload
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def _dummy_plugin() -> ToolPlugin:
+    """A trivial builtin-shaped plugin used to exercise plugin plumbing."""
+    def handler(arguments: dict[str, Any], workspace: Path) -> str:
+        return "dummy"
+
+    return ToolPlugin(
+        name="dummy_tool",
+        description="Dummy tool for testing.",
+        parameters={"type": "object", "properties": {}, "required": []},
+        handler=handler,
+    )
+
+
+def test_api_start_passes_request_plugins_to_the_orchestrator(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """POST /api/start with plugin_specs loads them and passes them to the run."""
+    response = client.post(
+        "/api/start", json={"goal": "build it", "plugin_specs": ["dummy_tool"]}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert plugins is not None
+    assert [p.name for p in plugins] == ["dummy_tool"]
+
+
+def test_api_start_combines_server_and_request_plugins(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Server-loaded plugins (via _SERVER_PLUGINS) are prepended to request plugins."""
+    server._SERVER_PLUGINS.extend([_dummy_plugin()])
+    response = client.post(
+        "/api/start", json={"goal": "build it", "plugin_specs": ["dummy_tool"]}
+    )
+
+    assert response.status_code == 200
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert [p.name for p in plugins] == ["dummy_tool", "dummy_tool"]
+
+
+def test_api_start_rejects_invalid_plugins_without_starting_a_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unloadable plugin spec is rejected with 400 and no run is started."""
+    response = client.post(
+        "/api/start", json={"goal": "build it", "plugin_specs": ["nonexistent_module_xyz"]}
+    )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert "Invalid plugin" in body["error"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_websocket_passes_request_plugins_to_the_orchestrator(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The websocket accepts plugin_specs and passes them to the run."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugin_specs": ["dummy_tool"]})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert plugins is not None
+    assert [p.name for p in plugins] == ["dummy_tool"]
+
+
+def test_websocket_rejects_invalid_plugins_without_starting_a_run(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unloadable plugin spec is rejected with an error frame and no run."""
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugin_specs": ["nonexistent_module_xyz"]})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "Invalid plugin" in messages[0]["message"]
     assert fake_orchestrator.instances == [], "no run may be started"
     assert server._CURRENT.get("running") is False
 

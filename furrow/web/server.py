@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import uvicorn
@@ -28,6 +29,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,11 @@ DEFAULT_CURRENT: dict[str, Any] = {
 
 # Registry of the run that is currently active (or of the last one that ran).
 _CURRENT: dict[str, Any] = dict(DEFAULT_CURRENT)
+
+#: Plugins loaded once at server startup (e.g. ``furrow web --plugin ...``).
+#: They are appended to the per-request plugins for every run started from the
+#: web API, so a server started with plugins gives all of its runs those tools.
+_SERVER_PLUGINS: list[ToolPlugin] = []
 
 # Strong references to background tasks so they are never garbage collected
 # while they are still pending.
@@ -123,6 +130,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .panel-error {
     margin: 0; font-size: .9rem; color: #e0685f; white-space: pre-wrap;
   }
+  .panel-files {
+    margin: 0; font-size: .85rem; color: #8a93a5; white-space: pre-wrap;
+    word-break: break-word;
+  }
   .panel-empty {
     color: #8a93a5; font-size: .95rem; margin-top: 1rem; text-align: center;
   }
@@ -154,6 +165,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
+  <input id="plugins" placeholder="Plugins (comma-separated specs)" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -176,6 +188,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </section><script>
   const logEl = document.getElementById('log');
   const goalEl = document.getElementById('goal');
+  const pluginsEl = document.getElementById('plugins');
   const tasksEl = document.getElementById('tasks');
   const goalDisplayEl = document.getElementById('goal-display');
   const cycleEl = document.getElementById('cycle');
@@ -197,6 +210,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function text(value) {
     return value === undefined || value === null ? '' : String(value);
+  }
+
+  // Split a comma/newline separated list of plugin specs into an array,
+  // dropping empty entries. Each spec is a "module:attribute" dotted path or a
+  // path to a .py file, exactly like the CLI --plugin option.
+  function parseSpecs(value) {
+    const raw = text(value);
+    if (!raw.trim()) {
+      return [];
+    }
+    return raw.split(/[\n,]/).map(function (s) { return s.trim(); }).filter(function (s) {
+      return s.length > 0;
+    });
   }
 
   function truncate(value, max) {
@@ -299,6 +325,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
         errorEl.className = 'panel-error';
         errorEl.textContent = error;
         panel.appendChild(errorEl);
+      }
+
+      // Files changed by this task (from the run state), if any.
+      const filesChanged = Array.isArray(task.files_changed)
+        ? task.files_changed
+        : (typeof task.files_changed === 'string' ? task.files_changed.split(',') : []);
+      if (filesChanged.length > 0) {
+        const filesEl = document.createElement('div');
+        filesEl.className = 'panel-files';
+        filesEl.textContent = 'files: ' + filesChanged.join(', ');
+        panel.appendChild(filesEl);
       }
 
       tasksEl.appendChild(panel);
@@ -524,11 +561,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    connect({ goal: goalEl.value, resume: false, plugin_specs: parseSpecs(pluginsEl.value) });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
-    connect({ goal: '', resume: true });
+    connect({ goal: '', resume: true, plugin_specs: parseSpecs(pluginsEl.value) });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;
@@ -550,7 +587,10 @@ class StartRequest(BaseModel):
 
     Accepts the same tuning overrides the CLI exposes (``furrow start``). A
     ``None`` value means "use the default from ``Settings``" and leaves the
-    corresponding field untouched.
+    corresponding field untouched. ``plugin_specs`` are repeatable ``--plugin``
+    specs (a ``module:attribute`` dotted path or a path to a ``.py`` file) loaded
+    as extra worker tools for this run; they are appended to any plugins the
+    server was started with.
     """
 
     goal: str = ""
@@ -568,6 +608,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugin_specs: list[str] = Field(default_factory=list)
     resume: bool = False
 
 
@@ -575,7 +616,8 @@ class SocketRequest(BaseModel):
     """First (and only) message a websocket client sends.
 
     Mirrors :class:`StartRequest`: the same tuning overrides the CLI exposes,
-    with ``None`` meaning "use the default".
+    with ``None`` meaning "use the default". ``plugin_specs`` are repeatable
+    ``--plugin`` specs loaded as extra worker tools for this run.
     """
 
     goal: str = ""
@@ -593,6 +635,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugin_specs: list[str] = Field(default_factory=list)
     resume: bool = False
 
 
@@ -600,6 +643,23 @@ def _reset_registry() -> None:
     """Forget the active run (used by the tests)."""
     _CURRENT.clear()
     _CURRENT.update(DEFAULT_CURRENT)
+
+
+def _reset_server_plugins() -> None:
+    """Forget the plugins loaded at startup (used by the tests)."""
+    _SERVER_PLUGINS.clear()
+
+
+def _load_request_plugins(specs: list[str]) -> list[ToolPlugin]:
+    """Load plugin specs for a request.
+
+    Raises :class:`ValueError` with a descriptive message when a spec cannot be
+    loaded (a malformed spec, an import error, a missing attribute, a duplicate
+    tool name or a name that collides with a built-in tool or another plugin),
+    so the caller can reject the request instead of starting a run with a broken
+    plugin set.
+    """
+    return load_plugins(specs)
 
 
 def _state_store() -> StateStore:
@@ -829,6 +889,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -858,6 +919,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -930,6 +992,15 @@ async def api_start(request: StartRequest) -> JSONResponse:
     # A None goal only ever comes together with an error; this keeps the
     # narrowed type for the orchestrator call below.
     assert goal is not None
+    # Load the per-request plugins first: an invalid spec must reject the
+    # request with 400 instead of starting a run with a broken plugin set.
+    try:
+        request_plugins = _load_request_plugins(request.plugin_specs)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": f"Invalid plugin: {exc}"},
+        )
     bus = EventBus()
     try:
         orchestrator = _build_orchestrator(
@@ -950,6 +1021,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugins=(*_SERVER_PLUGINS, *request_plugins),
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1023,6 +1095,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # A None goal only ever comes together with an error; this keeps the
         # narrowed type for the orchestrator call below.
         assert goal is not None
+        # Load the per-request plugins first: an invalid spec must reject the
+        # request with an error frame instead of starting a run with a broken
+        # plugin set.
+        try:
+            request_plugins = _load_request_plugins(request.plugin_specs)
+        except ValueError as exc:
+            await _send_error(websocket, f"Invalid plugin: {exc}")
+            return
         try:
             orchestrator = _build_orchestrator(
                 goal,
@@ -1042,6 +1122,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugins=(*_SERVER_PLUGINS, *request_plugins),
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
@@ -1101,6 +1182,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         bus.unsubscribe(queue)
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the Furrow web server."""
+def run(host: str = "127.0.0.1", port: int = 8000, plugins: Sequence[ToolPlugin] = ()) -> None:
+    """Start the Furrow web server.
+
+    *plugins* are loaded once at startup and appended to the per-request
+    plugins for every run started from the web API, so a server started with
+    plugins gives all of its runs those worker tools.
+    """
+    global _SERVER_PLUGINS
+    _SERVER_PLUGINS = list(plugins)
     uvicorn.run(app, host=host, port=port)

@@ -422,7 +422,7 @@ def test_web_passes_host_and_port_to_the_server(
 ) -> None:
     calls: list[tuple[str, int]] = []
 
-    def fake_run(host: str, port: int) -> None:
+    def fake_run(host: str, port: int, plugins: Any = ()) -> None:
         calls.append((host, port))
 
     monkeypatch.setattr("furrow.web.server.run", fake_run)
@@ -438,7 +438,7 @@ def test_web_defaults_host_and_port(
 ) -> None:
     calls: list[tuple[str, int]] = []
 
-    def fake_run(host: str, port: int) -> None:
+    def fake_run(host: str, port: int, plugins: Any = ()) -> None:
         calls.append((host, port))
 
     monkeypatch.setattr("furrow.web.server.run", fake_run)
@@ -447,6 +447,70 @@ def test_web_defaults_host_and_port(
 
     assert result.exit_code == 0
     assert calls == [("127.0.0.1", 8000)]
+
+
+def test_web_passes_plugins_to_the_server(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``furrow web --plugin X`` loads X and passes the plugins to the server."""
+    from furrow.plugins import ToolPlugin
+
+    def handler(arguments: dict[str, Any], workspace: Path) -> str:
+        return "dummy"
+
+    plugin = ToolPlugin(
+        name="dummy_tool",
+        description="Dummy tool for testing.",
+        parameters={"type": "object", "properties": {}, "required": []},
+        handler=handler,
+    )
+
+    # Stub load_plugins so the spec resolves without importing anything.
+    monkeypatch.setattr("furrow.cli.main.load_plugins", lambda specs: [plugin])
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_run(
+        host: str = "127.0.0.1",
+        port: int = 8000,
+        plugins: Any = (),
+    ) -> None:
+        calls.append({"host": host, "port": port, "plugins": plugins})
+
+    monkeypatch.setattr("furrow.web.server.run", fake_run)
+
+    result = runner.invoke(
+        main, ["web", "--plugin", "dummy_tool", "--host", "0.0.0.0", "--port", "9090"]
+    )
+
+    assert result.exit_code == 0
+    assert len(calls) == 1
+    assert calls[0]["host"] == "0.0.0.0"
+    assert calls[0]["port"] == 9090
+    assert [p.name for p in calls[0]["plugins"]] == ["dummy_tool"]
+
+
+def test_web_rejects_invalid_plugins(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plugin that cannot be loaded is reported and the server is not started."""
+    monkeypatch.setattr(
+        "furrow.cli.main.load_plugins",
+        lambda specs: (_ for _ in ()).throw(ValueError("boom")),
+    )
+
+    started: list[dict[str, Any]] = []
+
+    def fake_run(*args: Any, **kwargs: Any) -> None:
+        started.append(kwargs)
+
+    monkeypatch.setattr("furrow.web.server.run", fake_run)
+
+    result = runner.invoke(main, ["web", "--plugin", "nonexistent_module_xyz"])
+
+    assert result.exit_code == 1
+    assert "Invalid plugin" in result.output
+    assert started == [], "the server must not start with an invalid plugin"
 
 
 def test_web_reports_friendly_error_on_bind_failure(
