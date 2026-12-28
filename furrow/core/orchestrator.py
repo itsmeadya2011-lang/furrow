@@ -12,7 +12,7 @@ from furrow.config import Plan, RunResult, Settings, TaskModel, Usage
 from furrow.config import settings as global_settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
-from furrow.llm import LLMClient
+from furrow.llm import LLMClient, build_client
 from furrow.plugins import ToolPlugin
 
 _UNSET = object()
@@ -26,7 +26,12 @@ class Orchestrator:
                  event_bus: EventBus | None = None, resume: bool = False, *,
                  quiet: bool = False, plugins: Sequence[ToolPlugin] = ()) -> None:
         self.settings = settings if settings is not None else global_settings
-        self.client = client if client is not None else LLMClient(settings=self.settings)
+        if client is not None:
+            self.client = client
+        elif self.settings.fallback_provider is not None:
+            self.client = build_client(self.settings)
+        else:
+            self.client = LLMClient(settings=self.settings)
         self.goal = goal
         self.original_goal = goal
         self.plugins = tuple(plugins)

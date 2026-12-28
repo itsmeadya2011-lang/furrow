@@ -165,6 +165,8 @@ class Settings(BaseSettings):
     planner_model: str = "claude-3-5-haiku-20241022"
     worker_model: str = "claude-3-5-sonnet-20241022"
     tester_model: str = "claude-3-5-sonnet-20241022"
+    fallback_provider: Provider | None = None
+    fallback_model: str | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
@@ -199,6 +201,25 @@ class Settings(BaseSettings):
     def pricing_overrides(self) -> dict[str, ModelPricing]:
         """User-supplied price overrides that take precedence over the built-in table."""
         return dict(self.model_pricing)
+
+    def with_fallback(self) -> Settings | None:
+        """Return a copy of self configured for the fallback provider, or None.
+
+        Returns ``None`` when no ``fallback_provider`` is configured. Otherwise
+        returns a copy with ``provider`` set to ``fallback_provider``; when
+        ``fallback_model`` is set, the role models (``model``, ``planner_model``,
+        ``worker_model``, ``tester_model``) are all set to it, otherwise the
+        existing role models are preserved.
+        """
+        if self.fallback_provider is None:
+            return None
+        update: dict[str, Any] = {"provider": self.fallback_provider}
+        if self.fallback_model is not None:
+            update["model"] = self.fallback_model
+            update["planner_model"] = self.fallback_model
+            update["worker_model"] = self.fallback_model
+            update["tester_model"] = self.fallback_model
+        return self.model_copy(update=update)
 
 
 settings = Settings()

@@ -22,7 +22,7 @@ import click
 from pydantic import ValidationError
 
 from furrow import __version__
-from furrow.config import RunResult, Settings, settings
+from furrow.config import Provider, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -58,6 +58,8 @@ def _run_settings(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    fallback_provider: str | None = None,
+    fallback_model: str | None = None,
     test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -102,6 +104,10 @@ def _run_settings(
         updates["worker_model"] = worker_model
     if tester_model is not None:
         updates["tester_model"] = tester_model
+    if fallback_provider is not None:
+        updates["fallback_provider"] = fallback_provider
+    if fallback_model is not None:
+        updates["fallback_model"] = fallback_model
     if test_command is not None:
         updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
@@ -381,6 +387,18 @@ def main() -> None:
     ),
 )
 @click.option(
+    "--fallback-provider",
+    type=click.Choice([p.value for p in Provider]),
+    default=None,
+    help="Fallback LLM provider used when the primary fails.",
+)
+@click.option(
+    "--fallback-model",
+    type=str,
+    default=None,
+    help="Fallback LLM model (all roles) used when the primary fails.",
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -411,6 +429,8 @@ def start(
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
+    fallback_provider: str | None,
+    fallback_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:
@@ -690,6 +710,18 @@ def reset(workspace: Path | None) -> None:
     ),
 )
 @click.option(
+    "--fallback-provider",
+    type=click.Choice([p.value for p in Provider]),
+    default=None,
+    help="Fallback LLM provider used when the primary fails.",
+)
+@click.option(
+    "--fallback-model",
+    type=str,
+    default=None,
+    help="Fallback LLM model (all roles) used when the primary fails.",
+)
+@click.option(
     "--plugin",
     "plugin_specs",
     multiple=True,
@@ -718,6 +750,8 @@ def resume(
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
+    fallback_provider: str | None,
+    fallback_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:

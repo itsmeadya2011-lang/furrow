@@ -630,6 +630,91 @@ class LLMClient:
         return results
 
 
+class FallbackLLMClient(LLMClient):
+    """LLMClient that retries on a fallback provider when the primary fails."""
+
+    def __init__(self, primary: LLMClient, fallback: LLMClient) -> None:
+        super().__init__(settings=primary.settings)
+        self._primary = primary
+        self._fallback = fallback
+        self.total_usage = Usage()
+
+    @property
+    def primary(self) -> LLMClient:
+        return self._primary
+
+    @property
+    def fallback(self) -> LLMClient:
+        return self._fallback
+
+    def _refresh_usage(self) -> None:
+        new = Usage()
+        new.add(self._primary.total_usage)
+        new.add(self._fallback.total_usage)
+        self.total_usage = new
+
+    async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
+        primary_exc = None
+        result: str = ""
+        try:
+            result = await self._primary.complete(prompt, system=system, model=model)
+        except Exception as exc:
+            primary_exc = exc
+        if primary_exc is not None:
+            logger.warning("Primary LLM failed; falling back: %s", primary_exc)
+            try:
+                result = await self._fallback.complete(prompt, system=system, model=model)
+            except Exception as fallback_exc:
+                self._refresh_usage()
+                raise fallback_exc from primary_exc
+            self._refresh_usage()
+            return result
+        self._refresh_usage()
+        return result
+
+    async def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        system: str = "",
+        model: str | None = None,
+    ) -> LLMResponse:
+        primary_exc = None
+        result: LLMResponse = LLMResponse()
+        try:
+            result = await self._primary.chat(messages, tools=tools, system=system, model=model)
+        except Exception as exc:
+            primary_exc = exc
+        if primary_exc is not None:
+            logger.warning("Primary LLM failed; falling back: %s", primary_exc)
+            try:
+                result = await self._fallback.chat(
+                    messages, tools=tools, system=system, model=model
+                )
+            except Exception as fallback_exc:
+                self._refresh_usage()
+                raise fallback_exc from primary_exc
+            self._refresh_usage()
+            return result
+        self._refresh_usage()
+        return result
+
+    async def aclose(self) -> None:
+        for client in (self._primary, self._fallback):
+            try:
+                await client.aclose()
+            except Exception as exc:
+                logger.warning("Failed to close client: %s", exc)
+
+
+def build_client(settings: Settings) -> LLMClient:
+    primary = LLMClient(settings=settings)
+    fallback_settings = settings.with_fallback()
+    if fallback_settings is None:
+        return primary
+    return FallbackLLMClient(primary, LLMClient(settings=fallback_settings))
+
+
 async def release_client(client: Any) -> None:
     """Release the HTTP resources of an LLM client, when it supports closing.
 
