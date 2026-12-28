@@ -24,9 +24,12 @@ class ScriptedClient(LLMClient):
         self.chat_usage = chat_usage
         self.complete_calls = 0
         self.chat_calls = 0
+        self.complete_models = []
+        self.chat_models = []
 
     async def complete(self, prompt, system="", model=None):
         self.complete_calls += 1
+        self.complete_models.append(model)
         if self.complete_usage is not None:
             self.total_usage.add(self.complete_usage)
         if self.complete_exc is not None:
@@ -36,6 +39,7 @@ class ScriptedClient(LLMClient):
 
     async def chat(self, messages, tools=None, system="", model=None):
         self.chat_calls += 1
+        self.chat_models.append(model)
         if self.chat_usage is not None:
             self.total_usage.add(self.chat_usage)
         if self.chat_exc is not None:
@@ -264,3 +268,61 @@ async def test_fallback_client_merges_usage_for_chat():
     assert fc.total_usage.output_tokens == 7
     assert fc.total_usage.calls == 3
     assert fc.total_usage.cost_usd == pytest.approx(0.105)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role_model", ["planner-model", "worker-model", "tester-model"])
+async def test_fallback_remmaps_role_model_to_fallback_model(role_model):
+    primary_settings = Settings(
+        model="primary-default",
+        planner_model="planner-model",
+        worker_model="worker-model",
+        tester_model="tester-model",
+        fallback_provider="openai",
+        fallback_model="gpt-4",
+    )
+    fallback_settings = primary_settings.with_fallback()
+    primary = ScriptedClient(primary_settings, complete_exc=RuntimeError("boom"))
+    fallback = ScriptedClient(fallback_settings, complete_result="fallback")
+    fc = FallbackLLMClient(primary, fallback)
+
+    assert await fc.complete("p", model=role_model) == "fallback"
+    assert fallback.complete_models == ["gpt-4"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role_model", ["planner-model", "worker-model", "tester-model"])
+async def test_fallback_no_fallback_model_keeps_role_model(role_model):
+    primary_settings = Settings(
+        model="primary-default",
+        planner_model="planner-model",
+        worker_model="worker-model",
+        tester_model="tester-model",
+        fallback_provider="openai",
+    )
+    fallback_settings = primary_settings.with_fallback()
+    primary = ScriptedClient(primary_settings, complete_exc=RuntimeError("boom"))
+    fallback = ScriptedClient(fallback_settings, complete_result="fallback")
+    fc = FallbackLLMClient(primary, fallback)
+
+    assert await fc.complete("p", model=role_model) == "fallback"
+    assert fallback.complete_models == [role_model]
+
+
+@pytest.mark.asyncio
+async def test_fallback_custom_model_forwarded_unchanged():
+    primary_settings = Settings(
+        model="primary-default",
+        planner_model="planner-model",
+        worker_model="worker-model",
+        tester_model="tester-model",
+        fallback_provider="openai",
+        fallback_model="gpt-4",
+    )
+    fallback_settings = primary_settings.with_fallback()
+    primary = ScriptedClient(primary_settings, complete_exc=RuntimeError("boom"))
+    fallback = ScriptedClient(fallback_settings, complete_result="fallback")
+    fc = FallbackLLMClient(primary, fallback)
+
+    assert await fc.complete("p", model="custom-model") == "fallback"
+    assert fallback.complete_models == ["custom-model"]

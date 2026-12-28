@@ -653,6 +653,22 @@ class FallbackLLMClient(LLMClient):
         new.add(self._fallback.total_usage)
         self.total_usage = new
 
+    def _resolve_fallback_model(self, model: str | None) -> str | None:
+        if model is None:
+            return None
+        primary_settings = self._primary.settings
+        fallback_settings = self._fallback.settings
+        pairs = (
+            (primary_settings.planner_model, fallback_settings.planner_model),
+            (primary_settings.worker_model, fallback_settings.worker_model),
+            (primary_settings.tester_model, fallback_settings.tester_model),
+            (primary_settings.model, fallback_settings.model),
+        )
+        for primary_model, fallback_model in pairs:
+            if model == primary_model:
+                return fallback_model
+        return model
+
     async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
         primary_exc = None
         result: str = ""
@@ -663,7 +679,9 @@ class FallbackLLMClient(LLMClient):
         if primary_exc is not None:
             logger.warning("Primary LLM failed; falling back: %s", primary_exc)
             try:
-                result = await self._fallback.complete(prompt, system=system, model=model)
+                result = await self._fallback.complete(
+                    prompt, system=system, model=self._resolve_fallback_model(model)
+                )
             except Exception as fallback_exc:
                 self._refresh_usage()
                 raise fallback_exc from primary_exc
@@ -689,7 +707,7 @@ class FallbackLLMClient(LLMClient):
             logger.warning("Primary LLM failed; falling back: %s", primary_exc)
             try:
                 result = await self._fallback.chat(
-                    messages, tools=tools, system=system, model=model
+                    messages, tools=tools, system=system, model=self._resolve_fallback_model(model)
                 )
             except Exception as fallback_exc:
                 self._refresh_usage()
