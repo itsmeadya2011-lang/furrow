@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -24,7 +25,8 @@ class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False, *,
-                 quiet: bool = False, plugins: Sequence[ToolPlugin] = ()) -> None:
+                 quiet: bool = False, plugins: Sequence[ToolPlugin] = (),
+                 dry_run: bool = False) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -48,6 +50,7 @@ class Orchestrator:
         self._run_error = ""
         self._resume = resume
         self._quiet = quiet
+        self._dry_run = dry_run
         self._last_test_passed: bool | None = None
         self._tests_skipped: bool = False
         self._console_obj: Any = _UNSET
@@ -57,6 +60,7 @@ class Orchestrator:
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
         self._cycle_complete = False
+        self._cycle_started_at = 0.0
         self._last_summary = ""
         # Metadata of the last cycle that was actually persisted, used when a
         # cancellation arrives before the current cycle finished.
@@ -246,6 +250,7 @@ class Orchestrator:
                 self._stopped_reason = "max_cycles reached"
                 break
             self.cycles += 1
+            self._cycle_started_at = time.monotonic()
             self._say(f"[bold]═══ Cycle {self.cycles} ═══[/bold]")
             self.event_bus.emit(Event(type=EventType.CYCLE_STARTED, data={"cycle": self.cycles}))
             try:
@@ -277,6 +282,10 @@ class Orchestrator:
                 plan_error = "dependency cycle"
             if plan_error is not None:
                 self._reject_plan(plan_error)
+                break
+            if self._dry_run:
+                # Dry run: plan and validate but do not execute any tasks.
+                self._stopped_reason = "dry run complete"
                 break
             try:
                 await self._execute(plan, waves)
@@ -346,6 +355,7 @@ class Orchestrator:
                 tests_passed=test_result.passed, test_summary=test_result.summary,
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
+                duration_seconds=time.monotonic() - self._cycle_started_at,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)

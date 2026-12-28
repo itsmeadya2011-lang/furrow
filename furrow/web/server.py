@@ -378,10 +378,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const calls = Number(usage.calls) || 0;
       const total = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
       const cost = Number(usage.cost_usd) || 0;
+      const duration = Number(entry.duration_seconds) || 0;
       const meta = document.createElement('div');
       meta.className = 'cycle-meta';
       meta.textContent = calls + ' calls, ' + total + ' tokens'
-        + (cost > 0 ? ', $' + cost.toFixed(6) : '');
+        + (cost > 0 ? ', $' + cost.toFixed(6) : '')
+        + (duration > 0 ? ', ' + duration.toFixed(2) + 's' : '');
       row.appendChild(meta);
       const tasks = entry.task_summaries || [];
       if (tasks.length) {

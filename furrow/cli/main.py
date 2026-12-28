@@ -189,6 +189,11 @@ def _print_state(state: RunState) -> None:
     click.echo(f"  Current goal:  {state.goal}")
     click.echo(f"  Cycles:        {state.cycles}")
     click.echo(f"  Updated:       {state.updated_at}")
+    if state.history:
+        last = state.history[-1]
+        dur = float(getattr(last, "duration_seconds", 0.0) or 0.0)
+        if dur > 0:
+            click.echo(f"  Last cycle:    {dur:.2f}s")
     tests_run = getattr(state, "tests_run", 0) or 0
     skipped = bool(getattr(state, "last_skipped", False))
     passed = getattr(state, "last_passed", None)
@@ -246,6 +251,7 @@ def _execute(
     resume: bool,
     as_json: bool = False,
     plugins: Sequence[ToolPlugin] = (),
+    dry_run: bool = False,
 ) -> None:
     """Run the orchestrator and print the summary of the result."""
     store = StateStore(run_settings.state_path())
@@ -256,6 +262,7 @@ def _execute(
         resume=resume,
         quiet=as_json,
         plugins=plugins,
+        dry_run=dry_run,
     )
     try:
         result = asyncio.run(_run_and_release(orchestrator))
@@ -388,6 +395,13 @@ def main() -> None:
     help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
 )
 @click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="Plan the work and validate the plan without executing any tasks or running tests.",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -412,6 +426,7 @@ def start(
     worker_model: str | None,
     tester_model: str | None,
     plugin_specs: tuple[str, ...],
+    dry_run: bool,
     as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
@@ -465,6 +480,7 @@ def start(
         resume=resume,
         as_json=as_json,
         plugins=plugins,
+        dry_run=dry_run,
     )
 
 
@@ -576,6 +592,9 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
             f"    LLM usage: {usage.calls} calls, {usage.total_tokens} tokens "
             f"(in {usage.input_tokens} / out {usage.output_tokens})"
         )
+        dur = float(getattr(entry, "duration_seconds", 0.0) or 0.0)
+        if dur > 0:
+            click.echo(f"    Duration:    {dur:.2f}s")
         cost = float(getattr(usage, "cost_usd", 0.0) or 0.0)
         if cost > 0:
             click.echo(f"    ${cost:.6f}")

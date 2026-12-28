@@ -100,6 +100,7 @@ class HistoryEntry(BaseModel):
     test_summary: str = ""
     timestamp: str = Field(default_factory=utcnow)
     usage: Usage = Field(default_factory=Usage)
+    duration_seconds: float = 0.0
 
 
 class RunState(BaseModel):
