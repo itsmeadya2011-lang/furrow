@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 import uvicorn
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
@@ -28,10 +28,15 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Furrow")
+
+# Plugins loaded at server startup (via ``furrow web --plugin``). Shared by
+# every orchestrator the server creates.
+_PLUGINS: tuple[ToolPlugin, ...] = ()
 
 POLL_INTERVAL = 0.05
 
@@ -829,12 +834,14 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
     The tuning overrides mirror the CLI flags and are applied to the run
     settings through :func:`_run_settings` (validated, never mutating the
-    shared ``settings`` object).
+    shared ``settings`` object). *plugins* are worker tool plugins shared
+    with every orchestrator the server creates.
     """
     run_settings = _run_settings(
         max_cycles=max_cycles,
@@ -858,6 +865,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -950,6 +958,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugins=_PLUGINS,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1042,6 +1051,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugins=_PLUGINS,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
@@ -1101,6 +1111,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         bus.unsubscribe(queue)
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the Furrow web server."""
+def run(host: str = "127.0.0.1", port: int = 8000, plugins: Sequence[ToolPlugin] = ()) -> None:
+    """Start the Furrow web server.
+
+    *plugins* are worker tool plugins loaded at startup and shared by every
+    orchestrator the server creates (mirrors ``furrow start --plugin``).
+    """
+    global _PLUGINS
+    _PLUGINS = tuple(plugins)
     uvicorn.run(app, host=host, port=port)

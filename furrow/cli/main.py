@@ -766,12 +766,24 @@ def resume(
 @main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
-def web(host: str, port: int) -> None:
+@click.option(
+    "--plugin",
+    "plugin_specs",
+    multiple=True,
+    default=(),
+    help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
+)
+def web(host: str, port: int, plugin_specs: tuple[str, ...]) -> None:
     """Run the Furrow web server."""
     from furrow.web.server import run
 
     try:
-        run(host=host, port=port)
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        click.secho(f"Invalid plugin: {exc}", fg="red")
+        sys.exit(1)
+    try:
+        run(host=host, port=port, plugins=plugins)
     except KeyboardInterrupt:
         raise
     except SystemExit as exc:
