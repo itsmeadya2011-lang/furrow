@@ -764,6 +764,39 @@ def resume(
 
 
 @main.command()
+@click.option("--host", default="127.0.0.1", help="Host of the running Furrow web server.")
+@click.option("--port", type=int, default=8000, help="Port of the running Furrow web server.")
+def stop(host: str, port: int) -> None:
+    """Stop the run currently in progress on a running Furrow web server.
+
+    Contacts ``POST /api/stop`` on the web server started by ``furrow web``.
+    Exits 0 when a run was stopped, 1 when no run was in progress or the
+    server could not be reached.
+    """
+    import httpx
+
+    url = f"http://{host}:{port}/api/stop"
+    try:
+        response = httpx.post(url, timeout=5.0)
+    except (httpx.ConnectError, httpx.ConnectTimeout, OSError) as exc:
+        click.secho(f"Could not reach Furrow web server at {url}: {exc}", fg="red")
+        sys.exit(1)
+    except httpx.HTTPError as exc:
+        click.secho(f"Request to Furrow web server failed: {exc}", fg="red")
+        sys.exit(1)
+
+    if response.status_code == 200:
+        body = response.json()
+        if body.get("stopped"):
+            click.echo("Furrow run stopped.")
+            sys.exit(0)
+        click.echo("No Furrow run in progress.")
+        sys.exit(1)
+    click.secho(f"Unexpected response from web server (HTTP {response.status_code})", fg="red")
+    sys.exit(1)
+
+
+@main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
 def web(host: str, port: int) -> None:
