@@ -154,6 +154,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <h1>Furrow</h1>
 <div class="bar">
   <input id="goal" placeholder="What should Furrow build?" autofocus />
+  <input id="max-cycles" type="number" min="0" placeholder="Max cycles (0 = unlimited)" />
+  <input id="max-parallel-tasks" type="number" min="1" placeholder="Max parallel tasks" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -202,6 +204,34 @@ INDEX_HTML = r"""<!DOCTYPE html>
   function truncate(value, max) {
     const s = text(value);
     return s.length > max ? s.slice(0, max) + '\u2026' : s;
+  }
+
+  // Both tuning inputs are optional: an empty box means "use the default".
+  // Invalid input returns null so the handler can refuse to start instead of
+  // sending a value the server would reject (or silently ignore).
+  function readTuning() {
+    const maxCyclesEl = document.getElementById('max-cycles');
+    const maxParallelEl = document.getElementById('max-parallel-tasks');
+    let maxCycles = null;
+    let maxParallelTasks = null;
+    const cyclesText = maxCyclesEl ? maxCyclesEl.value.trim() : '';
+    const parallelText = maxParallelEl ? maxParallelEl.value.trim() : '';
+    let parsed = 0;
+    if (cyclesText === '') {
+      maxCycles = null;
+    } else {
+      parsed = Number(cyclesText);
+      if (!Number.isInteger(parsed) || parsed < 0) { return null; }
+      maxCycles = parsed;
+    }
+    if (parallelText === '') {
+      maxParallelTasks = null;
+    } else {
+      parsed = Number(parallelText);
+      if (!Number.isInteger(parsed) || parsed < 1) { return null; }
+      maxParallelTasks = parsed;
+    }
+    return { max_cycles: maxCycles, max_parallel_tasks: maxParallelTasks };
   }
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
@@ -524,11 +554,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById('start').onclick = function () {
-    connect({ goal: goalEl.value, resume: false });
+    const tuning = readTuning();
+    if (tuning === null) {
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      return;
+    }
+    connect({
+      goal: goalEl.value,
+      resume: false,
+      max_cycles: tuning.max_cycles,
+      max_parallel_tasks: tuning.max_parallel_tasks
+    });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
-    connect({ goal: '', resume: true });
+    const tuning = readTuning();
+    if (tuning === null) {
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      return;
+    }
+    connect({
+      goal: '',
+      resume: true,
+      max_cycles: tuning.max_cycles,
+      max_parallel_tasks: tuning.max_parallel_tasks
+    });
   };
   document.getElementById('stop').onclick = function () {
     clientStarted = false;

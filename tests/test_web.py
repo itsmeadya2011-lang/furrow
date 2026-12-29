@@ -773,6 +773,13 @@ def _inline_script(client: TestClient) -> str:
     return html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
 
 
+def _handler_for(script: str, button_id: str) -> str:
+    """The ``onclick`` handler bound to ``#<button_id>`` (inclusive of its end)."""
+    marker = f"document.getElementById('{button_id}').onclick"
+    start = script.index(marker)
+    return script[start : script.index("};", start) + 2]
+
+
 def test_index_script_does_not_poll_status(client: TestClient) -> None:
     """The inline script must not poll GET /api/status on a timer.
 
@@ -1035,6 +1042,18 @@ def test_api_start_applies_model_and_max_parallel_tasks_overrides(
     assert run_settings.max_parallel_tasks == 7
 
 
+def test_api_start_applies_a_valid_max_cycles_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A valid ``max_cycles`` override reaches the orchestrator's settings."""
+    response = client.post("/api/start", json={"goal": "build it", "max_cycles": 3})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["started"] is True
+    assert fake_orchestrator.init_kwargs["settings"].max_cycles == 3
+
+
 def test_api_start_applies_per_role_model_overrides(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -1273,3 +1292,48 @@ def test_index_script_resume_sends_an_empty_goal(client: TestClient) -> None:
     assert "resume: true" in handler
     assert "goal: ''" in handler
     assert "goalEl.value" not in handler
+
+
+def test_index_contains_tuning_inputs(client: TestClient) -> None:
+    """The page exposes max cycles and max parallel tasks as number inputs."""
+    html = client.get("/").text
+
+    assert 'id="max-cycles"' in html
+    assert 'id="max-parallel-tasks"' in html
+    assert 'type="number"' in html
+
+
+def test_index_script_start_sends_tuning_overrides(client: TestClient) -> None:
+    """Start reads both tuning inputs and sends them with the goal."""
+    handler = _handler_for(_inline_script(client), "start")
+
+    assert "readTuning()" in handler
+    assert "max_cycles" in handler
+    assert "max_parallel_tasks" in handler
+    assert "goal: goalEl.value" in handler
+    assert "resume: false" in handler
+
+
+def test_index_script_resume_sends_tuning_overrides_but_not_the_goal(
+    client: TestClient,
+) -> None:
+    """Resume sends the tuning overrides but still resolves the goal server-side."""
+    handler = _handler_for(_inline_script(client), "resume")
+
+    assert "readTuning()" in handler
+    assert "max_cycles" in handler
+    assert "max_parallel_tasks" in handler
+    assert "resume: true" in handler
+    assert "goal: ''" in handler
+    assert "goalEl.value" not in handler
+
+
+def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> None:
+    """Empty tuning inputs send nulls; invalid input is rejected with a null."""
+    script = _inline_script(client)
+
+    assert "function readTuning()" in script
+    assert "let maxCycles = null;" in script
+    assert "let maxParallelTasks = null;" in script
+    assert "parsed < 0" in script, "max cycles has no lower bound"
+    assert "parsed < 1" in script, "max parallel tasks has no lower bound"
