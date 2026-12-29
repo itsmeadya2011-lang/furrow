@@ -216,8 +216,12 @@ def _print_state(state: RunState) -> None:
             files_changed = getattr(task, "files_changed", None) or []
             line = f"  {task.id}  {task.status}  {task.description}"
             attempts = getattr(task, "attempts", 0) or 0
+            retry_attempts = getattr(task, "retry_attempts", 0) or 0
             if attempts > 0:
-                line += f"  [attempts: {attempts}]"
+                line += f"  [attempts: {attempts}"
+                if retry_attempts:
+                    line += f" / retries: {retry_attempts}"
+                line += "]"
             error = getattr(task, "error", None)
             if error:
                 line += f"  error: {' '.join(str(error).split())}"
