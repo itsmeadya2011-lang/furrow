@@ -335,6 +335,12 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            else:
+                # Tests passed: restore the original (clean) goal so a later
+                # cycle plans from the real goal rather than a stale
+                # failure-amended one.
+                self.goal = self.original_goal
+                self._feedback = ""
             self._cycle_complete = True
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(

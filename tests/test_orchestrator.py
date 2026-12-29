@@ -707,6 +707,41 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
     assert result.passed is True
 
 
+class FlakyTester:
+    """Fails on the first cycle and passes on the second."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def run(self, goal, tasks):
+        self.calls += 1
+        if self.calls == 1:
+            return TestResult(passed=False, summary="boom", failures=["boom"], skipped=False)
+        return TestResult(passed=True, summary="ok", failures=[], skipped=False)
+
+
+@pytest.mark.asyncio
+async def test_goal_reset_when_tests_pass_after_failure_amendment(tmp_path, monkeypatch):
+    """When a later cycle's tests pass, the goal must be restored to the
+    original goal so the next cycle plans from the real goal rather than a
+    stale failure-amended one."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    tester = FlakyTester()
+    orch.tester = tester
+    # Cycle 1: fail (goal gets amended). Cycle 2: pass (goal must reset).
+    result = await orch.run()
+    assert result.cycles == 2
+    assert orch.original_goal == "ORIG"
+    # After the passing cycle the goal is clean again.
+    assert orch.goal == orch.original_goal
+    assert orch._feedback == ""
+    assert result.passed is True
+
+
 @pytest.mark.asyncio
 async def test_worker_files_changed_recorded_on_task_and_result(tmp_path, monkeypatch):
     class FW(FakeWorker):
