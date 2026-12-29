@@ -122,7 +122,7 @@ def _load_file_module(path: Path) -> Any:
     sys.path.insert(0, str(resolved.parent))
     try:
         spec.loader.exec_module(module)
-    except BaseException:
+    except Exception:
         sys.modules.pop(module_name, None)
         raise
     finally:

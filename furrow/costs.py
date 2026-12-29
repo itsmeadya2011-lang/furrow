@@ -175,7 +175,7 @@ def _merged_pricing(pricing: Mapping[str, ModelPricing] | None) -> dict[str, Mod
         if not isinstance(value, ModelPricing):
             try:
                 value = ModelPricing.model_validate(value)
-            except Exception:
+            except (TypeError, ValueError, KeyError):
                 continue
         if not _pricing_is_finite(value):
             continue
@@ -222,7 +222,7 @@ def price_for_model(
             if best_key is not None:
                 return normalized[best_key]
         return None
-    except Exception:
+    except (TypeError, ValueError, AttributeError, KeyError):
         return None
 
 
@@ -260,5 +260,5 @@ def estimate_cost(
         if not math.isfinite(cost) or cost <= 0:
             return 0.0
         return round(cost, 6)
-    except Exception:
+    except (TypeError, ValueError, AttributeError, ArithmeticError):
         return 0.0

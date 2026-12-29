@@ -86,15 +86,15 @@ class Orchestrator:
                 # Restore no-progress guard state from persisted run state
                 try:
                     self._no_progress = int(getattr(st, "no_progress", 0) or 0)
-                except Exception:
+                except (TypeError, ValueError, AttributeError):
                     self._no_progress = 0
                 try:
                     self._prev_sig = str(getattr(st, "prev_sig", "") or "")
-                except Exception:
+                except (TypeError, ValueError, AttributeError):
                     self._prev_sig = ""
                 try:
                     self._tests_run = int(getattr(st, "tests_run", 0) or 0)
-                except Exception:
+                except (TypeError, ValueError, AttributeError):
                     self._tests_run = 0
                 self._last_test_passed = getattr(st, "last_passed", None)
                 self._tests_skipped = bool(getattr(st, "last_skipped", False))
