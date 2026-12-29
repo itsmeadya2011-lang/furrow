@@ -404,6 +404,15 @@ class TesterAgent:
                 passed = llm_result.passed
             if not failures:
                 failures = _extract_failures(analysis_output)
+            if passed and failures:
+                # The LLM reported a pass but the raw output reports failures;
+                # the exit-status-is-ground-truth rule means a pass with listed
+                # failures is inconsistent, so treat it as a failure.
+                passed = False
+                notes.append(
+                    "The LLM reported a pass but the output reports failures; "
+                    "the run is treated as failed."
+                )
             if llm_result.summary:
                 notes.append(llm_result.summary)
 
