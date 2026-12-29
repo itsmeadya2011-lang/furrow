@@ -227,9 +227,14 @@ class TesterAgent:
         # 1. Explicit override via settings
         override = getattr(self.settings, "test_command", None)
         if override:
-            parts = shlex.split(override)
-            if parts:
-                return parts
+            try:
+                parts = shlex.split(override)
+            except ValueError:
+                logger.warning("Invalid test command %r: could not parse", override)
+                override = None
+            else:
+                if parts:
+                    return parts
 
         has_package = (self.workspace / "package.json").is_file()
         has_pyproject = (self.workspace / "pyproject.toml").is_file()
