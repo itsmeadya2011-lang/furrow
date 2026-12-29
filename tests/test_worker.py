@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from furrow.agents.prompts import WORKER_TOOLS
-from furrow.agents.worker import WorkerAgent, is_command_denied, resolve_in_workspace
+from furrow.agents.worker import (
+    MAX_COMMAND_OUTPUT_CHARS,
+    WorkerAgent,
+    is_command_denied,
+    resolve_in_workspace,
+)
 from furrow.config import Settings
 from furrow.llm import LLMResponse, ToolCall
 
@@ -1546,7 +1551,7 @@ async def test_run_command_truncation_keeps_tail_and_exit_status(tmp_path):
 
     command = (
         "echo DROP_ME_HEAD_AB; "
-        "yes z | head -c 21000; "
+        f"yes z | head -c {MAX_COMMAND_OUTPUT_CHARS + 10000}; "
         "echo KEEP_ME_TAIL_STDOUT; "
         "echo KEEP_ME_TAIL_STDERR >&2; "
         "exit 3"
@@ -1569,7 +1574,7 @@ async def test_run_command_truncation_keeps_tail_zero_exit_no_status(tmp_path):
 
     command = (
         "echo DROP_ME_HEAD_GH; "
-        "yes z | head -c 21000; "
+        f"yes z | head -c {MAX_COMMAND_OUTPUT_CHARS + 10000}; "
         "echo KEEP_ME_TAIL_OK_IJ; "
         "echo KEEP_ME_TAIL_STDERR >&2"
     )

@@ -66,6 +66,10 @@ MAX_LIST_ENTRIES = 500
 # Maximum number of characters returned by the ``read_file`` tool.
 MAX_READ_CHARS = 20000
 
+# Maximum number of characters returned by the ``run_command`` tool's output
+# formatter (applies to the combined stdout/stderr on the success path).
+MAX_COMMAND_OUTPUT_CHARS = 20000
+
 # Maximum number of matches returned by the ``search`` tool.
 MAX_SEARCH_RESULTS = 200
 
@@ -1413,9 +1417,8 @@ class WorkerAgent:
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         combined = out + "\n[stderr]\n" + err if err.strip() else out
-        cap = 20000
-        if len(combined) > cap:
-            combined = "[... output truncated ...]\n" + combined[-cap:]
+        if len(combined) > MAX_COMMAND_OUTPUT_CHARS:
+            combined = "[... output truncated ...]\n" + combined[-MAX_COMMAND_OUTPUT_CHARS:]
         return combined
 
     @staticmethod
