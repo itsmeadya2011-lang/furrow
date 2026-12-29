@@ -210,7 +210,10 @@ class Orchestrator:
         """
         try:
             return await self._run()
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # A Ctrl+C (KeyboardInterrupt) is an external cancellation just like
+            # asyncio.CancelledError: persist progress so ``furrow resume`` can
+            # skip tasks that already finished instead of redoing them.
             self._persist_on_cancel()
             raise
 
