@@ -363,6 +363,7 @@ class TesterAgent:
                 passed=False,
                 summary=summary,
                 failures=[f"test runner could not be started: {spawn_error}"],
+                infrastructure_error=True,
             )
 
         if timed_out:

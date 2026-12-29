@@ -65,6 +65,10 @@ class TestResult(BaseModel):
     summary: str
     failures: list[str] = Field(default_factory=list)
     skipped: bool = False
+    # True when the result reports an infrastructure problem (e.g. the test
+    # runner could not be started) rather than a real test failure.  A timeout
+    # or a non-zero exit status is a test failure, not an infrastructure error.
+    infrastructure_error: bool = False
 
 
 class WorkerResult(BaseModel):

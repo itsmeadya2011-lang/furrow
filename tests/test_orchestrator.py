@@ -708,6 +708,57 @@ async def test_skipped_tests_do_not_amend_goal(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_infrastructure_error_stops_the_loop(tmp_path, monkeypatch):
+    """A tester result flagged as an infrastructure error stops the loop
+    instead of retrying or amending the goal.
+
+    The run stops after one cycle with ``tests_run == 0``, a stopped reason /
+    error that names the runner, the working goal untouched, no history entry
+    for the cycle whose tests never ran, and the stopped reason persisted.
+    """
+
+    class InfraTester:
+        async def run(self, goal, tasks):
+            return TestResult(
+                passed=False,
+                summary="The test runner could not be started: pytest. "
+                "The tests did not run.",
+                failures=["test runner could not be started: pytest"],
+                infrastructure_error=True,
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = InfraTester()
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert result.cycles == 1
+    assert result.tests_run == 0
+    assert result.stopped_reason == result.error
+    assert result.stopped_reason.startswith(
+        "tester failed: test runner could not be started"
+    )
+    assert "pytest" in result.stopped_reason
+    assert orch.goal == orch.original_goal == "ORIG"
+    assert orch._feedback == ""
+    events = drain(q)
+    assert any(e.type == EventType.ERROR for e in events)
+    assert any(e.type == EventType.LOG for e in events)
+    # No history entry for a cycle whose tests never ran.
+    assert len(orch.history) == 0
+    # The stopped reason is persisted so status / history show it.
+    assert store.exists()
+    st = store.load()
+    assert st is not None
+    assert st.stopped_reason == result.stopped_reason
+    assert st.tests_run == 0
+    assert st.goal == st.original_goal == "ORIG"
+
+
+@pytest.mark.asyncio
 async def test_worker_files_changed_recorded_on_task_and_result(tmp_path, monkeypatch):
     class FW(FakeWorker):
         async def run(self):

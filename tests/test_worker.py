@@ -1540,6 +1540,51 @@ async def test_run_command_exit_status_zero_no_marker(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_truncation_keeps_tail_and_exit_status(tmp_path):
+    """Long combined stdout/stderr keeps the tail, the truncation marker, and the exit status."""
+    from furrow.config import TaskModel
+
+    command = (
+        "echo DROP_ME_HEAD_AB; "
+        "yes z | head -c 21000; "
+        "echo KEEP_ME_TAIL_STDOUT; "
+        "echo KEEP_ME_TAIL_STDERR >&2; "
+        "exit 3"
+    )
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command(command)
+    assert "[... output truncated ...]" in out
+    assert "KEEP_ME_TAIL_STDOUT" in out
+    assert "KEEP_ME_TAIL_STDERR" in out
+    assert "DROP_ME_HEAD_AB" not in out
+    assert "[exit status 3]" in out
+
+
+@pytest.mark.asyncio
+async def test_run_command_truncation_keeps_tail_zero_exit_no_status(tmp_path):
+    """Long successful output keeps the tail and the marker, but no exit status suffix."""
+    from furrow.config import TaskModel
+
+    command = (
+        "echo DROP_ME_HEAD_GH; "
+        "yes z | head -c 21000; "
+        "echo KEEP_ME_TAIL_OK_IJ; "
+        "echo KEEP_ME_TAIL_STDERR >&2"
+    )
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="cmd")
+    agent = WorkerAgent(task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path)
+    out = await agent._run_command(command)
+    assert "[... output truncated ...]" in out
+    assert "KEEP_ME_TAIL_OK_IJ" in out
+    assert "KEEP_ME_TAIL_STDERR" in out
+    assert "DROP_ME_HEAD_GH" not in out
+    assert "[exit status" not in out
+
+
+@pytest.mark.asyncio
 async def test_truncated_response_is_failure(tmp_path):
     from furrow.config import TaskModel
 

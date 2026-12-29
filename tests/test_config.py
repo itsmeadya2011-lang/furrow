@@ -95,7 +95,13 @@ def test_settings_state_path_no_argument_uses_workspace():
 
 def test_test_result_not_collected_by_pytest():
     assert TestResult.__test__ is False
-    assert set(TestResult.model_fields) == {"passed", "summary", "failures", "skipped"}
+    assert set(TestResult.model_fields) == {
+        "passed",
+        "summary",
+        "failures",
+        "skipped",
+        "infrastructure_error",
+    }
 
 
 def test_skipped_defaults():

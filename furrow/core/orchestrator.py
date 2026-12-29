@@ -301,6 +301,48 @@ class Orchestrator:
                 self.cycles -= 1
                 self._accumulate_usage()
                 break
+            # The runner could not be started: an infrastructure error, not a
+            # real test failure. Stop the loop instead of amending the goal or
+            # retrying. Do not count this as a test run, do not amend the
+            # goal/feedback, and do not write a history entry for a cycle
+            # whose tests never ran. Persist the stopped reason so status /
+            # history show it, then break.
+            if getattr(test_result, "infrastructure_error", False):
+                detail = ""
+                failures = [f for f in test_result.failures if f and f.strip()]
+                if failures:
+                    detail = failures[0]
+                elif test_result.summary:
+                    detail = test_result.summary
+                self._stopped_reason = f"tester failed: {detail}"
+                self._run_error = self._stopped_reason
+                self.event_bus.emit(Event(type=EventType.ERROR, message=self._stopped_reason))
+                self.event_bus.emit(Event(
+                    type=EventType.LOG,
+                    message=(
+                        "run stopped: the test runner could not be started "
+                        f"({detail}). No tests were executed."
+                    ),
+                ))
+                state = RunState(goal=self.goal, original_goal=self.original_goal,
+                                 cycles=self.cycles, tasks=self.tasks, history=self.history,
+                                 usage=self._usage, no_progress=self._no_progress,
+                                 prev_sig=self._prev_sig, tests_run=self._tests_run,
+                                 last_passed=False, last_skipped=False, last_summary="",
+                                 stopped_reason=self._stopped_reason)
+                try:
+                    self.state_store.save(state)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.event_bus.emit(
+                        Event(type=EventType.ERROR,
+                             message=f"could not save state to {self.state_store.path}: {e}")
+                    )
+                else:
+                    self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                              data={"path": str(self.state_store.path)}))
+                break
             skipped = bool(getattr(test_result, "skipped", False))
             if not skipped:
                 self._tests_run += 1

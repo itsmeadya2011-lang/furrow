@@ -675,10 +675,44 @@ def test_spawn_failure_is_reported_as_an_infrastructure_error(tmp_path, monkeypa
 
     assert res.passed is False
     assert res.skipped is False
+    assert res.infrastructure_error is True
     assert "could not be started" in res.summary.lower()
     assert "did not run" in res.summary.lower()
     assert res.failures
     assert any("could not be started" in failure for failure in res.failures)
+
+
+def test_infrastructure_error_false_on_normal_results(tmp_path, monkeypatch):
+    """A normal pass or failure is not flagged as an infrastructure error."""
+    (tmp_path / "pyproject.toml").write_text("[project]")
+
+    async def fake_proc_pass(*args, **kwargs):
+        return fake_proc(returncode=0, stdout=b"5 passed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_proc_pass)
+    client = FakeLLMClient(response='{"passed": true, "summary": "all green"}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+    res = run(agent.run("goal", []))
+    assert res.passed is True
+    assert res.infrastructure_error is False
+
+    async def fake_proc_fail(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=b"1 failed in 0.12s\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_proc_fail)
+    client = FakeLLMClient(response='{"passed": false, "summary": "boom", "failures": ["x"]}')
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+    res = run(agent.run("goal", []))
+    assert res.passed is False
+    assert res.infrastructure_error is False
 
 
 def test_test_command_timeout_comes_from_test_timeout(tmp_path, monkeypatch):
