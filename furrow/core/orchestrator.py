@@ -270,9 +270,14 @@ class Orchestrator:
                 )
                 self._stopped_reason = "goal complete"
                 break
+            # Validate BEFORE mutating state: an invalid plan must not
+            # touch self.tasks (honors "rejected before any task runs").
+            plan_error = self._plan_problem(plan.tasks)
+            if plan_error is not None:
+                self._reject_plan(plan_error)
+                break
             self._merge_plan(plan)
             waves = self._plan_waves(plan.tasks)
-            plan_error = self._plan_problem(plan.tasks)
             if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
                 plan_error = "dependency cycle"
             if plan_error is not None:
@@ -624,8 +629,8 @@ class Orchestrator:
 
         Emits an ERROR event, records the stopped reason and the run error, and
         bumps the cycle count back so a resume replans from the last persisted
-        cycle. The rejected plan stays on the task list (cycle members are
-        already marked blocked by `_plan_waves`), nothing is executed.
+        cycle. The rejected plan is never merged, so `self.tasks` is left
+        untouched and nothing is executed.
 
         Unlike a normal cycle, no task ran and no history entry was written, but
         the rejection IS persisted: a RunState carrying the stopped reason is

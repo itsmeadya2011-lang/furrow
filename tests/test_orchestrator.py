@@ -1412,8 +1412,12 @@ async def test_dependency_cycle_blocks_tasks_instead_of_hanging(tmp_path, monkey
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     assert calls == []
-    assert {t.id: t.status for t in orch.tasks} == {"t1": "blocked", "t2": "blocked"}
-    assert result.tasks_blocked == 2
+    # A cycle is rejected before it is merged, so no tasks are added or blocked.
+    assert orch.tasks == []
+    assert result.tasks_blocked == 0
+    assert result.passed is False
+    assert result.stopped_reason.startswith("plan rejected")
+    assert "cycle" in result.stopped_reason
 
 
 @pytest.mark.asyncio
@@ -1439,7 +1443,9 @@ async def test_dependency_cycle_is_rejected_before_execution(tmp_path, monkeypat
     assert "cycle" in result.stopped_reason
     assert result.error == result.stopped_reason
     assert result.passed is False
-    assert {t.id: t.status for t in orch.tasks} == {"t1": "blocked", "t2": "blocked"}
+    # The cycle is rejected before merging, so no tasks were added or blocked.
+    assert orch.tasks == []
+    assert result.tasks_blocked == 0
     # The rejection is persisted: the state file now exists and loads with the
     # same stopped reason so a resume does not replan/reject forever.
     assert store.exists()
@@ -1472,6 +1478,87 @@ async def test_duplicate_task_ids_are_rejected_before_execution(tmp_path, monkey
     assert "duplicate task ids" in result.stopped_reason
     assert result.passed is False
     assert result.error is not None
+
+
+@pytest.mark.asyncio
+async def test_rejected_plan_duplicate_ids_does_not_mutate_state(tmp_path, monkeypatch):
+    """An invalid plan must not merge into self.tasks or alter persisted tasks."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    original = [
+        TaskModel(id="t1", description="original one"),
+        TaskModel(id="t2", description="original two"),
+    ]
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = list(original)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert calls == []
+    errors = [e for e in drain(q) if e.type == EventType.ERROR]
+    assert any("duplicate task ids" in e.message for e in errors)
+    assert result.passed is False
+    # The rejected duplicate plan was never merged: no dup tasks were appended
+    # and the pre-existing tasks are untouched.
+    assert [t.id for t in orch.tasks] == ["t1", "t2"]
+    assert [t.description for t in orch.tasks] == ["original one", "original two"]
+    assert all(t.status == "pending" for t in orch.tasks)
+    assert result.tasks_blocked == 0
+    saved = store.load()
+    assert saved is not None
+    assert [t.description for t in saved.tasks] == ["original one", "original two"]
+
+
+@pytest.mark.asyncio
+async def test_rejected_plan_dependency_cycle_does_not_mutate_state(tmp_path, monkeypatch):
+    """A dependency cycle is rejected before self.tasks is mutated."""
+    calls = []
+
+    class FW(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    original = [
+        TaskModel(id="t1", description="original one"),
+        TaskModel(id="t2", description="original two"),
+    ]
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = list(original)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one", dependencies=["t2"]),
+        TaskModel(id="t2", description="two", dependencies=["t1"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert calls == []
+    errors = [e for e in drain(q) if e.type == EventType.ERROR]
+    assert any("dependency cycle" in e.message for e in errors)
+    assert result.passed is False
+    # Nothing was merged and no cycle members were marked blocked.
+    assert [t.id for t in orch.tasks] == ["t1", "t2"]
+    assert [t.description for t in orch.tasks] == ["original one", "original two"]
+    assert all(t.status == "pending" for t in orch.tasks)
+    assert result.tasks_blocked == 0
+    saved = store.load()
+    assert saved is not None
+    assert [t.description for t in saved.tasks] == ["original one", "original two"]
 
 
 @pytest.mark.asyncio
