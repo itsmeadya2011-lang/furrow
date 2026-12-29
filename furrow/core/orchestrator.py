@@ -324,11 +324,18 @@ class Orchestrator:
                         f"({detail}). No tests were executed."
                     ),
                 ))
+                # Count any LLM usage from the aborted cycle (mirror the
+                # planner/execute/tester exception paths) and roll the cycle
+                # count back so an aborted cycle does not count as completed.
+                self._accumulate_usage()
+                self.cycles -= 1
                 state = RunState(goal=self.goal, original_goal=self.original_goal,
                                  cycles=self.cycles, tasks=self.tasks, history=self.history,
                                  usage=self._usage, no_progress=self._no_progress,
                                  prev_sig=self._prev_sig, tests_run=self._tests_run,
-                                 last_passed=False, last_skipped=False, last_summary="",
+                                 last_passed=self._last_test_passed,
+                                 last_skipped=self._tests_skipped,
+                                 last_summary=self._last_summary,
                                  stopped_reason=self._stopped_reason)
                 try:
                     self.state_store.save(state)

@@ -735,7 +735,7 @@ async def test_infrastructure_error_stops_the_loop(tmp_path, monkeypatch):
     orch.tester = InfraTester()
     q = orch.event_bus.subscribe()
     result = await orch.run()
-    assert result.cycles == 1
+    assert result.cycles == 0
     assert result.tests_run == 0
     assert result.stopped_reason == result.error
     assert result.stopped_reason.startswith(
@@ -755,7 +755,81 @@ async def test_infrastructure_error_stops_the_loop(tmp_path, monkeypatch):
     assert st is not None
     assert st.stopped_reason == result.stopped_reason
     assert st.tests_run == 0
+    assert st.cycles == 0
     assert st.goal == st.original_goal == "ORIG"
+
+
+@pytest.mark.asyncio
+async def test_infrastructure_error_accumulates_usage_and_keeps_last_result(
+    tmp_path, monkeypatch
+):
+    """An aborted cycle's LLM usage is kept (not dropped), its cycle doesn't
+    count toward cycles/tests_run/history, and the last real test result
+    carries into the saved state / RunResult.
+
+    Cycle 1: the tester passes ("first green"). Cycle 2: the tester flags an
+    infrastructure error after simulating an LLM call (usage goes 1 -> 2).
+    The aborted cycle is rolled back: cycles == 1, tests_run == 1, usage.calls
+    == 2, and the persisted state keeps last_passed/last_summary from cycle 1.
+    """
+    from furrow.config import Usage
+
+    class UsageTrackingClient:
+        def __init__(self):
+            self.total_usage = Usage(input_tokens=0, output_tokens=0, calls=1, cost_usd=0.0)
+
+    client = UsageTrackingClient()
+
+    class SequenceTester:
+        def __init__(self, client):
+            self.client = client
+            self.calls = 0
+
+        async def run(self, goal, tasks):
+            self.calls += 1
+            if self.calls == 1:
+                return TestResult(passed=True, summary="first green", failures=[], skipped=False)
+            # Cycle 2: simulate an LLM call before the tester, then an infra error.
+            self.client.total_usage = Usage(input_tokens=0, output_tokens=0, calls=2, cost_usd=0.0)
+            return TestResult(
+                passed=False,
+                summary="runner down",
+                failures=["test runner could not be started: pytest"],
+                infrastructure_error=True,
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="ORIG", client=client, settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = SequenceTester(client)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+
+    assert result.cycles == 1
+    assert result.tests_run == 1
+    assert result.usage.calls == 2
+    assert result.stopped_reason.startswith("tester failed:")
+    assert result.error == result.stopped_reason
+    assert orch.goal == orch.original_goal == "ORIG"
+    assert orch._feedback == ""
+    # One history entry (cycle 1); none for the aborted cycle.
+    assert len(orch.history) == 1
+    assert orch.history[0].test_summary == "first green"
+    events = drain(q)
+    assert any(e.type == EventType.ERROR for e in events)
+    # The stopped reason and the aborted-cycle usage are persisted; the last
+    # real result carries into the saved state.
+    assert store.exists()
+    st = store.load()
+    assert st is not None
+    assert st.cycles == 1
+    assert st.tests_run == 1
+    assert st.last_passed is True
+    assert st.last_summary == "first green"
+    assert st.usage.calls == 2
+    assert st.stopped_reason == result.stopped_reason
 
 
 @pytest.mark.asyncio

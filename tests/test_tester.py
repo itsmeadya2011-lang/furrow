@@ -559,6 +559,7 @@ def test_run_real_subprocess_timeout_kills_child(tmp_path):
     assert isinstance(res, TestResult)
     assert res.passed is False
     assert "timed out" in res.summary.lower()
+    assert res.infrastructure_error is False
 
     # The child must be gone, not left running as an orphan.
     pid = int(pid_file.read_text().strip())
