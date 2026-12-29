@@ -16,7 +16,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any  # noqa: F401
 
 import click
 from pydantic import ValidationError
@@ -70,42 +70,25 @@ def _run_settings(
     ``tester_model``) then wins over ``model`` for that role alone.
     Unspecified roles keep ``model``/default behavior.
     """
-    updates: dict[str, Any] = {}
-    if model is not None:
-        updates["model"] = model
-        updates["planner_model"] = model
-        updates["worker_model"] = model
-        updates["tester_model"] = model
-    if max_cycles is not None:
-        updates["max_cycles"] = max_cycles
-    if workspace is not None:
-        updates["workspace"] = Path(workspace)
-    if max_parallel_tasks is not None:
-        updates["max_parallel_tasks"] = max_parallel_tasks
-    if max_worker_iterations is not None:
-        updates["max_worker_iterations"] = max_worker_iterations
-    if max_retries is not None:
-        updates["max_retries"] = max_retries
-    if max_task_retries is not None:
-        updates["max_task_retries"] = max_task_retries
-    if request_timeout is not None:
-        updates["request_timeout"] = request_timeout
-    if command_timeout is not None:
-        updates["command_timeout"] = command_timeout
-    if test_timeout is not None:
-        updates["test_timeout"] = test_timeout
-    if max_tokens is not None:
-        updates["max_tokens"] = max_tokens
-    if planner_model is not None:
-        updates["planner_model"] = planner_model
-    if worker_model is not None:
-        updates["worker_model"] = worker_model
-    if tester_model is not None:
-        updates["tester_model"] = tester_model
-    if test_command is not None:
-        updates["test_command"] = test_command
-    merged = {**settings.model_dump(), **updates}
-    return Settings.model_validate(merged)
+    from furrow.run_settings import build_run_settings
+
+    return build_run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        workspace=str(workspace) if workspace is not None else None,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        request_timeout=request_timeout,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+        max_tokens=max_tokens,
+        planner_model=planner_model,
+        worker_model=worker_model,
+        tester_model=tester_model,
+        test_command=test_command,
+    )
 
 
 def _result_line(
