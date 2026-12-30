@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import uvicorn
@@ -28,6 +29,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +158,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <input id="max-cycles" type="number" min="0" placeholder="Max cycles (0 = unlimited)" />
   <input id="max-parallel-tasks" type="number" min="1" placeholder="Max parallel tasks" />
+  <input id="max-cost-usd" type="number" min="0" step="0.01" placeholder="Max cost (USD)" />
+  <input id="test-command" placeholder="Test command (override auto-detect)" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -212,10 +216,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   function readTuning() {
     const maxCyclesEl = document.getElementById('max-cycles');
     const maxParallelEl = document.getElementById('max-parallel-tasks');
+    const maxCostEl = document.getElementById('max-cost-usd');
+    const testCmdEl = document.getElementById('test-command');
     let maxCycles = null;
     let maxParallelTasks = null;
+    let maxCostUsd = null;
+    let testCommand = null;
     const cyclesText = maxCyclesEl ? maxCyclesEl.value.trim() : '';
     const parallelText = maxParallelEl ? maxParallelEl.value.trim() : '';
+    const costText = maxCostEl ? maxCostEl.value.trim() : '';
+    const cmdText = testCmdEl ? testCmdEl.value.trim() : '';
     let parsed = 0;
     if (cyclesText === '') {
       maxCycles = null;
@@ -231,7 +241,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!Number.isInteger(parsed) || parsed < 1) { return null; }
       maxParallelTasks = parsed;
     }
-    return { max_cycles: maxCycles, max_parallel_tasks: maxParallelTasks };
+    if (costText !== '') {
+      parsed = Number(costText);
+      if (!Number.isFinite(parsed) || parsed <= 0) { return null; }
+      maxCostUsd = parsed;
+    }
+    if (cmdText !== '') {
+      testCommand = cmdText;
+    }
+    return {
+      max_cycles: maxCycles,
+      max_parallel_tasks: maxParallelTasks,
+      max_cost_usd: maxCostUsd,
+      test_command: testCommand,
+    };
   }
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
@@ -556,28 +579,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById('start').onclick = function () {
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, cost > 0');
       return;
     }
     connect({
       goal: goalEl.value,
       resume: false,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd,
+      test_command: tuning.test_command,
     });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, cost > 0');
       return;
     }
     connect({
       goal: '',
       resume: true,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd,
+      test_command: tuning.test_command,
     });
   };
   document.getElementById('stop').onclick = function () {
@@ -619,6 +646,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugin_specs: tuple[str, ...] = ()
     resume: bool = False
 
 
@@ -645,6 +673,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugin_specs: tuple[str, ...] = ()
     resume: bool = False
 
 
@@ -795,6 +824,10 @@ def _describe_validation_error(exc: ValidationError) -> str:
             return "max_cost_usd must be a finite number greater than 0"
         if location == "goal":
             return "goal must be a string"
+        if location == "plugin":
+            errors = exc.errors()
+            msg = errors[0].get("msg", "invalid plugin") if errors else "invalid plugin"
+            return str(msg)
     return "invalid request payload"
 
 
@@ -888,12 +921,15 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugin_specs: Sequence[str] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
     The tuning overrides mirror the CLI flags and are applied to the run
     settings through :func:`_run_settings` (validated, never mutating the
-    shared ``settings`` object).
+    shared ``settings`` object). Plugin specs are loaded and passed to the
+    worker so custom tools are available in web-driven runs just as they are
+    in CLI runs.
     """
     run_settings = _run_settings(
         max_cycles=max_cycles,
@@ -912,12 +948,17 @@ def _build_orchestrator(
         tester_model=tester_model,
         test_command=test_command,
     )
+    try:
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        raise ValueError(f"invalid plugin: {exc}") from exc
     return Orchestrator(
         goal=goal,
         settings=run_settings,
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -1011,13 +1052,19 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugin_specs=request.plugin_specs,
         )
-    except ValidationError as validation_error:
+    except (ValidationError, ValueError) as validation_error:
         # Defence in depth: the request model already bounds the overrides,
         # but an invalid run must never start.
         return JSONResponse(
             status_code=400,
-            content={"started": False, "error": _describe_validation_error(validation_error)},
+            content={
+                "started": False,
+                "error": _describe_validation_error(validation_error)
+                if isinstance(validation_error, ValidationError)
+                else str(validation_error),
+            },
         )
     run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
@@ -1104,11 +1151,17 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugin_specs=request.plugin_specs,
             )
-        except ValidationError as validation_error:
+        except (ValidationError, ValueError) as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
-            await _send_error(websocket, _describe_validation_error(validation_error))
+            message = (
+                _describe_validation_error(validation_error)
+                if isinstance(validation_error, ValidationError)
+                else str(validation_error)
+            )
+            await _send_error(websocket, message)
             return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)

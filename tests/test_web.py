@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -40,6 +40,7 @@ class FakeOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        plugins: Sequence[Any] = (),
     ) -> None:
         FakeOrchestrator.instances.append(self)
         FakeOrchestrator.init_kwargs = {
@@ -49,6 +50,7 @@ class FakeOrchestrator:
             "state_store": state_store,
             "event_bus": event_bus,
             "resume": resume,
+            "plugins": plugins,
         }
         self.goal = goal
         self.event_bus = event_bus
@@ -1213,6 +1215,102 @@ def test_api_start_rejects_a_non_positive_max_cost(
 
     assert response.status_code == 422
     assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_applies_plugin_specs(
+    client: TestClient,
+    fake_orchestrator: type[FakeOrchestrator],
+    isolated_server: Path,
+) -> None:
+    """POST /api/start accepts ``plugin_specs`` and loads them into the worker."""
+    plugin_file = isolated_server / "my_plugin.py"
+    plugin_file.write_text(
+        "from furrow.plugins import ToolPlugin\n\n"
+        "def count_lines(arguments, workspace):\n"
+        '    return "ok"\n\n'
+        "PLUGINS = [ToolPlugin(name=\"count_lines\", description=\"x\", "
+        "parameters={}, handler=count_lines)]\n",
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/api/start",
+        json={"goal": "build it", "plugin_specs": (str(plugin_file),)},
+    )
+
+    assert response.status_code == 200
+    assert fake_orchestrator.instances, "the run must have started"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert len(plugins) == 1
+    assert plugins[0].name == "count_lines"
+
+
+def test_api_start_rejects_invalid_plugin_spec(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unresolvable plugin spec is rejected with 400 and no run is started."""
+    response = client.post(
+        "/api/start", json={"goal": "build it", "plugin_specs": ("nonexistent.module",)}
+    )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_websocket_applies_plugin_specs(
+    client: TestClient,
+    fake_orchestrator: type[FakeOrchestrator],
+    isolated_server: Path,
+) -> None:
+    """The websocket payload accepts ``plugin_specs`` and applies them."""
+    plugin_file = isolated_server / "my_plugin.py"
+    plugin_file.write_text(
+        "from furrow.plugins import ToolPlugin\n\n"
+        "def count_lines(arguments, workspace):\n"
+        '    return "ok"\n\n'
+        "PLUGINS = [ToolPlugin(name=\"count_lines\", description=\"x\", "
+        "parameters={}, handler=count_lines)]\n",
+        encoding="utf-8",
+    )
+
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugin_specs": (str(plugin_file),)})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            messages.append(message)
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert len(plugins) == 1
+    assert plugins[0].name == "count_lines"
+
+
+def test_websocket_rejects_invalid_plugin_spec(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An unresolvable plugin spec on the websocket is rejected with an error frame."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "plugin_specs": ("nonexistent.module",)})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
 
 
 def test_api_start_resume_without_state_returns_400(
