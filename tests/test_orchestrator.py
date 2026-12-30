@@ -2164,3 +2164,101 @@ async def test_resume_stops_immediately_when_persisted_cost_exceeds_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.7)
+
+
+@pytest.mark.asyncio
+async def test_fail_task_marks_pending_when_retries_remain(tmp_path, monkeypatch):
+    """_fail_task consumes one attempt and sets status=pending when retries remain."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=2)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+
+    task = TaskModel(id="t1", description="do t1")
+    exc = RuntimeError("boom")
+    orch._fail_task(task, exc, max_retries=2)
+
+    assert task.attempts == 1
+    assert task.retry_attempts == 1
+    assert task.error == "RuntimeError: boom"
+    assert task.finished_at
+    assert task.status == "pending"
+    events = drain(q)
+    assert any(e.type == EventType.ERROR for e in events)
+    assert any("RuntimeError: boom" in e.message for e in events if e.type == EventType.ERROR)
+    assert any(
+        e.type == EventType.TASK_FINISHED and not e.data.get("success", True)
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_fail_task_marks_failed_when_budget_exhausted(tmp_path, monkeypatch):
+    """_fail_task sets status=failed when the retry budget is exhausted."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+
+    task = TaskModel(id="t1", description="do t1")
+    exc = ValueError("bad")
+    orch._fail_task(task, exc, max_retries=0)
+
+    assert task.attempts == 1
+    assert task.retry_attempts == 1
+    assert task.error == "ValueError: bad"
+    assert task.status == "failed"
+    events = drain(q)
+    assert any(e.type == EventType.ERROR for e in events)
+    assert any(
+        e.type == EventType.TASK_FINISHED and not e.data.get("success", True)
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_fail_task_logs_retry_message(tmp_path, monkeypatch):
+    """_fail_task emits a retry LOG event when the task will be retried."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+
+    task = TaskModel(id="t1", description="do t1")
+    orch._fail_task(task, RuntimeError("boom"), max_retries=3)
+
+    events = drain(q)
+    assert any(
+        e.type == EventType.LOG and "retrying" in e.message and "attempt 1 of 4" in e.message
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_fail_task_logs_failure_message_when_exhausted(tmp_path, monkeypatch):
+    """_fail_task logs a failure (not retry) message when the budget is exhausted."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    q = orch.event_bus.subscribe()
+
+    task = TaskModel(id="t1", description="do t1")
+    orch._fail_task(task, RuntimeError("boom"), max_retries=0)
+
+    events = drain(q)
+    assert not any(
+        e.type == EventType.LOG and "retrying" in e.message
+        for e in events
+    ), "no retry LOG event should be emitted when the budget is exhausted"
