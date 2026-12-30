@@ -49,6 +49,15 @@ tool calls."""
 TESTER_SYSTEM = """You are the verification agent of Furrow, an autonomous coding system.
 You determine whether tests passed or failed and return JSON."""
 
+__all__ = [
+    "PLANNER_PROMPT",
+    "TESTER_PROMPT",
+    "PLANNER_SYSTEM",
+    "WORKER_SYSTEM",
+    "TESTER_SYSTEM",
+    "WORKER_TOOLS",
+]
+
 WORKER_TOOLS: list[dict] = [
     {
         "name": "read_file",

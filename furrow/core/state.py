@@ -29,6 +29,17 @@ from furrow.logging import get_logger
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "STATE_VERSION",
+    "DEFAULT_STATE_RELATIVE_PATH",
+    "HistoryEntry",
+    "RunState",
+    "StateStore",
+    "state_path_for",
+    "utcnow",
+    "migrate_state",
+]
+
 STATE_VERSION = 1
 
 DEFAULT_STATE_RELATIVE_PATH = Path(".furrow/state.json")

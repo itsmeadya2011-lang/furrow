@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -28,8 +30,17 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
 
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "app",
+    "run",
+    "POLL_INTERVAL",
+    "StartRequest",
+    "SocketRequest",
+]
 
 app = FastAPI(title="Furrow")
 
@@ -620,6 +631,8 @@ class StartRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    workspace: str | None = None
+    plugin_specs: list[str] | None = None
 
 
 class SocketRequest(BaseModel):
@@ -646,6 +659,8 @@ class SocketRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    workspace: str | None = None
+    plugin_specs: list[str] | None = None
 
 
 def _reset_registry() -> None:
@@ -696,6 +711,8 @@ def _run_settings(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    workspace: str | None = None,
+    plugin_specs: list[str] | None = None,
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
 
@@ -728,6 +745,7 @@ def _run_settings(
             worker_model,
             tester_model,
             test_command,
+            workspace,
         )
     ):
         return settings
@@ -765,6 +783,8 @@ def _run_settings(
         updates["tester_model"] = tester_model
     if test_command is not None:
         updates["test_command"] = test_command
+    if workspace is not None:
+        updates["workspace"] = Path(workspace)
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -888,6 +908,8 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    workspace: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -911,6 +933,7 @@ def _build_orchestrator(
         worker_model=worker_model,
         tester_model=tester_model,
         test_command=test_command,
+        workspace=workspace,
     )
     return Orchestrator(
         goal=goal,
@@ -918,6 +941,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -992,6 +1016,13 @@ async def api_start(request: StartRequest) -> JSONResponse:
     assert goal is not None
     bus = EventBus()
     try:
+        plugins = load_plugins(request.plugin_specs or [])
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": f"invalid plugin: {exc}"},
+        )
+    try:
         orchestrator = _build_orchestrator(
             goal,
             request.resume,
@@ -1011,6 +1042,8 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            workspace=request.workspace,
+            plugins=plugins,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1085,6 +1118,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # narrowed type for the orchestrator call below.
         assert goal is not None
         try:
+            plugins = load_plugins(request.plugin_specs or [])
+        except ValueError as exc:
+            await _send_error(websocket, f"invalid plugin: {exc}")
+            return
+        try:
             orchestrator = _build_orchestrator(
                 goal,
                 request.resume,
@@ -1104,6 +1142,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                workspace=request.workspace,
+                plugins=plugins,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

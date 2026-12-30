@@ -45,6 +45,13 @@ from typing import Any
 
 from furrow.agents.prompts import WORKER_TOOLS
 
+__all__ = [
+    "ToolPlugin",
+    "tool_schema",
+    "build_worker_tools",
+    "load_plugins",
+]
+
 Handler = Callable[[dict[str, Any], Path], str | Awaitable[str]]
 
 

@@ -249,6 +249,7 @@ def _execute(
     run_settings: Settings,
     resume: bool,
     as_json: bool = False,
+    quiet: bool = False,
     plugins: Sequence[ToolPlugin] = (),
 ) -> None:
     """Run the orchestrator and print the summary of the result."""
@@ -258,7 +259,7 @@ def _execute(
         settings=run_settings,
         state_store=store,
         resume=resume,
-        quiet=as_json,
+        quiet=quiet or as_json,
         plugins=plugins,
     )
     try:
@@ -404,6 +405,12 @@ def main() -> None:
     is_flag=True,
     help="Print the run result as JSON instead of a human-readable summary.",
 )
+@click.option(
+    "--quiet",
+    "quiet",
+    is_flag=True,
+    help="Suppress progress printing (only errors and the final summary are shown).",
+)
 def start(
     goal: str | None,
     model: str | None,
@@ -425,6 +432,7 @@ def start(
     tester_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
+    quiet: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
     try:
@@ -477,6 +485,7 @@ def start(
         run_settings=run_settings,
         resume=resume,
         as_json=as_json,
+        quiet=quiet,
         plugins=plugins,
     )
 
@@ -722,6 +731,12 @@ def reset(workspace: Path | None) -> None:
     is_flag=True,
     help="Print the run result as JSON instead of a human-readable summary.",
 )
+@click.option(
+    "--quiet",
+    "quiet",
+    is_flag=True,
+    help="Suppress progress printing (only errors and the final summary are shown).",
+)
 def resume(
     workspace: Path | None,
     model: str | None,
@@ -741,6 +756,7 @@ def resume(
     tester_model: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
+    quiet: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
     try:
@@ -781,6 +797,7 @@ def resume(
         run_settings=run_settings,
         resume=True,
         as_json=as_json,
+        quiet=quiet,
         plugins=plugins,
     )
 
