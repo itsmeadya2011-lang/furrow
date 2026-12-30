@@ -290,109 +290,120 @@ def main() -> None:
     configure_logging(settings.log_level)
 
 
+def _apply_common_run_options(func):
+    """Apply the CLI options shared by ``furrow start`` and ``furrow resume``."""
+    f = click.option(
+        "--model",
+        default=None,
+        help="Override the LLM model (also the planner, worker and tester models).",
+    )(func)
+    f = click.option(
+        "--planner-model",
+        default=None,
+        type=str,
+        help="Override the planner model only; takes precedence over `--model`.",
+    )(f)
+    f = click.option(
+        "--worker-model",
+        default=None,
+        type=str,
+        help="Override the worker model only; takes precedence over `--model`.",
+    )(f)
+    f = click.option(
+        "--tester-model",
+        default=None,
+        type=str,
+        help="Override the tester model only; takes precedence over `--model`.",
+    )(f)
+    f = click.option(
+        "--max-cycles",
+        type=click.IntRange(min=0),
+        default=None,
+        help=MAX_CYCLES_HELP,
+    )(f)
+    f = click.option(
+        "--workspace",
+        type=click.Path(file_okay=False, path_type=Path),
+        default=None,
+        help=WORKSPACE_HELP,
+    )(f)
+    f = click.option(
+        "--max-parallel-tasks",
+        type=click.IntRange(min=1),
+        default=None,
+        help=MAX_PARALLEL_TASKS_HELP,
+    )(f)
+    f = click.option(
+        "--max-worker-iterations",
+        type=click.IntRange(min=1),
+        default=None,
+        help=MAX_WORKER_ITERATIONS_HELP,
+    )(f)
+    f = click.option(
+        "--max-retries",
+        type=click.IntRange(min=0),
+        default=None,
+        help=MAX_RETRIES_HELP,
+    )(f)
+    f = click.option(
+        "--max-task-retries",
+        type=click.IntRange(min=0),
+        default=None,
+        help=MAX_TASK_RETRIES_HELP,
+    )(f)
+    f = click.option(
+        "--request-timeout",
+        type=click.FloatRange(0, None, min_open=True),
+        default=None,
+        help=REQUEST_TIMEOUT_HELP,
+    )(f)
+    f = click.option(
+        "--command-timeout",
+        type=click.FloatRange(0, None, min_open=True),
+        default=None,
+        help=COMMAND_TIMEOUT_HELP,
+    )(f)
+    f = click.option(
+        "--test-timeout",
+        type=click.FloatRange(0, None, min_open=True),
+        default=None,
+        help=TEST_TIMEOUT_HELP,
+    )(f)
+    f = click.option(
+        "--max-tokens",
+        type=click.IntRange(min=1),
+        default=None,
+        help=MAX_TOKENS_HELP,
+    )(f)
+    f = click.option(
+        "--test-command",
+        type=str,
+        default=None,
+        help=(
+            "Explicit test command to run instead of auto-detection "
+            "(blank/empty means auto-detect); overrides FURROW_TEST_COMMAND."
+        ),
+    )(f)
+    f = click.option(
+        "--plugin",
+        "plugin_specs",
+        multiple=True,
+        default=(),
+        help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
+    )(f)
+    f = click.option(
+        "--json",
+        "as_json",
+        is_flag=True,
+        help="Print the run result as JSON instead of a human-readable summary.",
+    )(f)
+    return f
+
+
 @main.command()
 @click.argument("goal", required=False)
-@click.option(
-    "--model",
-    default=None,
-    help="Override the LLM model (also the planner, worker and tester models).",
-)
-@click.option(
-    "--planner-model",
-    default=None,
-    type=str,
-    help="Override the planner model only; takes precedence over `--model`.",
-)
-@click.option(
-    "--worker-model",
-    default=None,
-    type=str,
-    help="Override the worker model only; takes precedence over `--model`.",
-)
-@click.option(
-    "--tester-model",
-    default=None,
-    type=str,
-    help="Override the tester model only; takes precedence over `--model`.",
-)
-@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-@click.option(
-    "--workspace",
-    type=click.Path(file_okay=False, path_type=Path),
-    default=None,
-    help=WORKSPACE_HELP,
-)
+@_apply_common_run_options
 @click.option("--resume", is_flag=True, help="Resume the persisted run instead of starting fresh.")
-@click.option(
-    "--max-parallel-tasks",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_PARALLEL_TASKS_HELP,
-)
-@click.option(
-    "--max-worker-iterations",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_WORKER_ITERATIONS_HELP,
-)
-@click.option(
-    "--max-retries",
-    type=click.IntRange(min=0),
-    default=None,
-    help=MAX_RETRIES_HELP,
-)
-@click.option(
-    "--max-task-retries",
-    type=click.IntRange(min=0),
-    default=None,
-    help=MAX_TASK_RETRIES_HELP,
-)
-@click.option(
-    "--request-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=REQUEST_TIMEOUT_HELP,
-)
-@click.option(
-    "--command-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=COMMAND_TIMEOUT_HELP,
-)
-@click.option(
-    "--test-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=TEST_TIMEOUT_HELP,
-)
-@click.option(
-    "--max-tokens",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_TOKENS_HELP,
-)
-@click.option(
-    "--test-command",
-    type=str,
-    default=None,
-    help=(
-        "Explicit test command to run instead of auto-detection "
-        "(blank/empty means auto-detect); overrides FURROW_TEST_COMMAND."
-    ),
-)
-@click.option(
-    "--plugin",
-    "plugin_specs",
-    multiple=True,
-    default=(),
-    help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
-)
-@click.option(
-    "--json",
-    "as_json",
-    is_flag=True,
-    help="Print the run result as JSON instead of a human-readable summary.",
-)
 def start(
     goal: str | None,
     model: str | None,
@@ -602,106 +613,7 @@ def reset(workspace: Path | None) -> None:
 
 
 @main.command()
-@click.option(
-    "--workspace",
-    type=click.Path(file_okay=False, path_type=Path),
-    default=None,
-    help=WORKSPACE_HELP,
-)
-@click.option(
-    "--model",
-    default=None,
-    help="Override the LLM model (also the planner, worker and tester models).",
-)
-@click.option(
-    "--planner-model",
-    default=None,
-    type=str,
-    help="Override the planner model only; takes precedence over `--model`.",
-)
-@click.option(
-    "--worker-model",
-    default=None,
-    type=str,
-    help="Override the worker model only; takes precedence over `--model`.",
-)
-@click.option(
-    "--tester-model",
-    default=None,
-    type=str,
-    help="Override the tester model only; takes precedence over `--model`.",
-)
-@click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
-@click.option(
-    "--max-parallel-tasks",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_PARALLEL_TASKS_HELP,
-)
-@click.option(
-    "--max-worker-iterations",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_WORKER_ITERATIONS_HELP,
-)
-@click.option(
-    "--max-retries",
-    type=click.IntRange(min=0),
-    default=None,
-    help=MAX_RETRIES_HELP,
-)
-@click.option(
-    "--max-task-retries",
-    type=click.IntRange(min=0),
-    default=None,
-    help=MAX_TASK_RETRIES_HELP,
-)
-@click.option(
-    "--request-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=REQUEST_TIMEOUT_HELP,
-)
-@click.option(
-    "--command-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=COMMAND_TIMEOUT_HELP,
-)
-@click.option(
-    "--test-timeout",
-    type=click.FloatRange(0, None, min_open=True),
-    default=None,
-    help=TEST_TIMEOUT_HELP,
-)
-@click.option(
-    "--max-tokens",
-    type=click.IntRange(min=1),
-    default=None,
-    help=MAX_TOKENS_HELP,
-)
-@click.option(
-    "--test-command",
-    type=str,
-    default=None,
-    help=(
-        "Explicit test command to run instead of auto-detection "
-        "(blank/empty means auto-detect); overrides FURROW_TEST_COMMAND."
-    ),
-)
-@click.option(
-    "--plugin",
-    "plugin_specs",
-    multiple=True,
-    default=(),
-    help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
-)
-@click.option(
-    "--json",
-    "as_json",
-    is_flag=True,
-    help="Print the run result as JSON instead of a human-readable summary.",
-)
+@_apply_common_run_options
 def resume(
     workspace: Path | None,
     model: str | None,

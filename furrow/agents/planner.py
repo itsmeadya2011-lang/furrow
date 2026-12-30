@@ -13,6 +13,15 @@ class PlannerAgent:
         self.client = client if client is not None else LLMClient(settings=self.settings)
 
     async def plan(self, goal: str, context: str = "") -> Plan:
+        """Plan *goal* and return a validated :class:`Plan`.
+
+        The planner's reply is parsed with :func:`parse_plan`. If it cannot be
+        parsed, the request is retried once with stricter instructions asking
+        for a bare JSON object. If both attempts fail, a ``ValueError`` is
+        raised describing both parse errors and a short excerpt of the final
+        reply. *context* (e.g. previous test failures) is appended to the prompt
+        so the planner can adjust the plan.
+        """
         prompt = PLANNER_PROMPT + "\n\nGoal: " + goal
         if context:
             prompt += "\n\nContext:\n" + context

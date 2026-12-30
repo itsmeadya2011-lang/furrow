@@ -595,12 +595,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 """
 
 
-class StartRequest(BaseModel):
-    """Body of the ``POST /api/start`` endpoint.
+class RunRequest(BaseModel):
+    """Common body for starting or resuming a run.
 
-    Accepts the same tuning overrides the CLI exposes (``furrow start``). A
-    ``None`` value means "use the default from ``Settings``" and leaves the
-    corresponding field untouched.
+    Every tuning override is optional: a ``None`` value means "use the default
+    from ``Settings``" and leaves the corresponding field untouched. The
+    concrete subclasses add no fields, so their validation and serialisation
+    behaviour is identical to having written the fields twice.
     """
 
     goal: str = ""
@@ -621,29 +622,12 @@ class StartRequest(BaseModel):
     resume: bool = False
 
 
-class SocketRequest(BaseModel):
-    """First (and only) message a websocket client sends.
+class StartRequest(RunRequest):
+    """Body of the ``POST /api/start`` endpoint."""
 
-    Mirrors :class:`StartRequest`: the same tuning overrides the CLI exposes,
-    with ``None`` meaning "use the default".
-    """
 
-    goal: str = ""
-    max_cycles: int | None = Field(default=None, ge=0)
-    model: str | None = None
-    max_parallel_tasks: int | None = Field(default=None, ge=1)
-    max_worker_iterations: int | None = Field(default=None, ge=1)
-    max_retries: int | None = Field(default=None, ge=0)
-    max_task_retries: int | None = Field(default=None, ge=0)
-    request_timeout: float | None = Field(default=None, gt=0)
-    command_timeout: float | None = Field(default=None, gt=0)
-    test_timeout: float | None = Field(default=None, gt=0)
-    max_tokens: int | None = Field(default=None, ge=1)
-    planner_model: str | None = None
-    worker_model: str | None = None
-    tester_model: str | None = None
-    test_command: str | None = None
-    resume: bool = False
+class SocketRequest(RunRequest):
+    """First (and only) message a websocket client sends."""
 
 
 def _reset_registry() -> None:
