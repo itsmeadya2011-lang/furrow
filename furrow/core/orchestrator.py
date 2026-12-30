@@ -634,6 +634,15 @@ class Orchestrator:
                     # Re-scoped failed task: fresh per-version budget, cumulative
                     # ``attempts`` counter keeps counting.
                     old.retry_attempts = 0
+                elif old_status == "failed" and unchanged and pt.status == "pending":
+                    # Unchanged failed task that is still retry-eligible: the
+                    # per-version spend was already checked to be <= max_retries
+                    # when pt.status was set to "pending". Keep retry_attempts
+                    # as-is so the remaining retry budget is preserved; do not
+                    # overwrite it with the cumulative attempts counter, which can
+                    # exceed max_retries after a prior re-scope reset
+                    # retry_attempts to 0 while attempts kept counting.
+                    pass
                 else:
                     # Normal (non-re-scoped) tasks: sync the per-version budget to
                     # the cumulative attempts counter. This also repairs budgets
