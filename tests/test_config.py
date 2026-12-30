@@ -83,7 +83,7 @@ def test_settings_reads_state_file_from_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv("FURROW_STATE_FILE", "custom/state.json")
-    s = Settings(_env_file=None)
+    s = Settings(_env_file=None)  # type: ignore
     assert s.state_file == Path("custom/state.json")
     assert s.state_path(tmp_path) == tmp_path / "custom/state.json"
 
@@ -114,7 +114,7 @@ def test_skipped_can_be_set():
 
 def test_settings_env_override(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FURROW_MAX_CYCLES", "7")
-    s = Settings(_env_file=None)
+    s = Settings(_env_file=None)  # type: ignore
     assert s.max_cycles == 7
 
 
@@ -239,7 +239,7 @@ def test_settings_max_cost_rejects_infinite():
 
 def test_settings_max_cost_reads_from_the_environment(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FURROW_MAX_COST_USD", "1.25")
-    assert Settings(_env_file=None).max_cost_usd == pytest.approx(1.25)
+    assert Settings(_env_file=None).max_cost_usd == pytest.approx(1.25)  # type: ignore
 
 
 def test_settings_max_cost_env_zero_is_rejected(monkeypatch: pytest.MonkeyPatch):
@@ -247,7 +247,7 @@ def test_settings_max_cost_env_zero_is_rejected(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setenv("FURROW_MAX_COST_USD", "0")
     with pytest.raises(ValidationError):
-        Settings(_env_file=None)
+        Settings(_env_file=None)  # type: ignore
 
 
 def test_usage_cost_usd_defaults_to_zero():
@@ -274,7 +274,7 @@ def test_usage_add_accumulates_cost_usd():
 
 def test_settings_model_pricing_defaults_to_empty(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("FURROW_MODEL_PRICING", raising=False)
-    s = Settings(_env_file=None)
+    s = Settings(_env_file=None)  # type: ignore
     assert s.model_pricing == {}
     assert s.pricing_overrides() == {}
 
@@ -307,7 +307,7 @@ def test_settings_reads_model_pricing_from_the_environment(
         "FURROW_MODEL_PRICING",
         '{"my-model":{"input_per_million":1.0,"output_per_million":2.0}}',
     )
-    s = Settings(_env_file=None)
+    s = Settings(_env_file=None)  # type: ignore
     assert s.model_pricing["my-model"].input_per_million == 1.0
     assert s.model_pricing["my-model"].output_per_million == 2.0
     assert s.pricing_overrides() == {
@@ -338,7 +338,7 @@ def test_settings_test_command_explicit_value():
 
 def test_settings_test_command_env_override(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FURROW_TEST_COMMAND", "pytest --cov")
-    s = Settings(_env_file=None)
+    s = Settings(_env_file=None)  # type: ignore
     assert s.test_command == "pytest --cov"
 
 
@@ -358,10 +358,10 @@ def test_usage_coerces_non_finite_negative_and_strings_to_zero() -> None:
     from furrow.config import Usage
 
     u = Usage(
-        input_tokens=float("inf"),
-        output_tokens=float("nan"),
+        input_tokens=float("inf"),  # type: ignore
+        output_tokens=float("nan"),  # type: ignore
         calls=-5,
-        cost_usd="abc",
+        cost_usd="abc",  # type: ignore
     )
     assert u.input_tokens == 0
     assert u.output_tokens == 0
@@ -372,7 +372,7 @@ def test_usage_coerces_non_finite_negative_and_strings_to_zero() -> None:
 def test_usage_truncates_fractional_int_fields() -> None:
     from furrow.config import Usage
 
-    u = Usage(input_tokens=2.9, output_tokens=3.1, calls=1.9)
+    u = Usage(input_tokens=2.9, output_tokens=3.1, calls=1.9)  # type: ignore
     assert u.input_tokens == 2
     assert u.output_tokens == 3
     assert u.calls == 1
@@ -389,7 +389,7 @@ def test_usage_add_coerces_inf_operand() -> None:
     from furrow.config import Usage
 
     a = Usage(input_tokens=10, cost_usd=0.5)
-    b = Usage(input_tokens=float("inf"), cost_usd=float("nan"))
+    b = Usage(input_tokens=float("inf"), cost_usd=float("nan"))  # type: ignore
     result = a.add(b)
     assert result is a
     assert a.input_tokens == 10

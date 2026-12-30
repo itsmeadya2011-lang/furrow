@@ -85,7 +85,7 @@ def make_plugin(
             "properties": {"name": {"type": "string"}},
             "required": ["name"],
         },
-        handler=handler_fn,  # type: ignore[arg-type]
+        handler=handler_fn,
     )
     return plugin, calls
 
@@ -281,7 +281,7 @@ def test_worker_executes_plugin_tool(tmp_path: Path) -> None:
     settings = Settings(workspace=tmp_path, max_worker_iterations=5)
     agent = WorkerAgent(
         task=TaskModel(id="1", description="greet"),
-        client=client,
+        client=client,  # type: ignore
         settings=settings,
         workspace=tmp_path,
         plugins=[plugin],
@@ -303,7 +303,7 @@ def test_worker_stringifies_non_string_plugin_result(tmp_path: Path) -> None:
     )
     agent = WorkerAgent(
         task=TaskModel(id="1", description="greet"),
-        client=client,
+        client=client,  # type: ignore
         settings=Settings(workspace=tmp_path, max_worker_iterations=5),
         workspace=tmp_path,
         plugins=[plugin],
@@ -323,7 +323,7 @@ def test_plugin_error_is_returned_and_worker_recovers(tmp_path: Path) -> None:
     )
     agent = WorkerAgent(
         task=TaskModel(id="1", description="greet"),
-        client=client,
+        client=client,  # type: ignore
         settings=Settings(workspace=tmp_path, max_worker_iterations=5),
         workspace=tmp_path,
         plugins=[plugin],

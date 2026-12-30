@@ -1607,7 +1607,7 @@ def _make_history_state(n: int, *, tests_passed_pattern: bool = True) -> RunStat
                 test_summary=f"summary {i}",
                 tests_passed=(i % 2 == 0) if tests_passed_pattern else None,
                 task_summaries=[f"task summary {i}"],
-                usage=Usage(
+                usage=Usage(  # type: ignore
                     calls=i,
                     total_tokens=i * 10,
                     input_tokens=i * 5,
