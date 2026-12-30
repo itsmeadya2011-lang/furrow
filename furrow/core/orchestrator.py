@@ -318,6 +318,11 @@ class Orchestrator:
             summary = self._escape(self._one_line(test_result.summary))
             if test_result.passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
+                # Tests passed: restore the original goal and clear stale
+                # feedback so the next cycle plans from a clean slate instead
+                # of chasing failures that no longer exist.
+                self.goal = self.original_goal
+                self._feedback = ""
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
             self._last_test_passed = test_result.passed
@@ -523,7 +528,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
