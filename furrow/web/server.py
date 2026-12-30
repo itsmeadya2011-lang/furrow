@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 from furrow.config import RunResult, Settings, settings
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
+from furrow.core.run_settings import build_run_settings
 from furrow.core.state import StateStore
 from furrow.llm import release_client
 
@@ -699,74 +700,27 @@ def _run_settings(
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
 
-    The merged settings are *validated*: ``model_copy(update=...)`` skips the
-    pydantic validation and would happily build a ``Settings`` object with an
-    out-of-range value. The module level ``settings`` object is never modified:
-    a new one is built instead.
-
-    Precedence: a provided ``model`` sets all three roles; a non-None
-    per-role parameter then wins over ``model`` for that role alone.
-    Unspecified roles keep ``model``/default behavior. When no override is
-    provided at all (including the per-role ones) the current settings are
-    returned unchanged (identity preserved).
+    Delegates to :func:`furrow.core.run_settings.build_run_settings` for the
+    shared implementation. The module level ``settings`` object is never
+    mutated: a fresh validated instance is constructed for this run only.
     """
-    if all(
-        value is None
-        for value in (
-            max_cycles,
-            model,
-            max_parallel_tasks,
-            max_worker_iterations,
-            max_retries,
-            max_task_retries,
-            request_timeout,
-            command_timeout,
-            test_timeout,
-            max_tokens,
-            max_cost_usd,
-            planner_model,
-            worker_model,
-            tester_model,
-            test_command,
-        )
-    ):
-        return settings
-    updates: dict[str, Any] = {}
-    if model is not None:
-        updates["model"] = model
-        updates["planner_model"] = model
-        updates["worker_model"] = model
-        updates["tester_model"] = model
-    if max_cycles is not None:
-        updates["max_cycles"] = max_cycles
-    if max_parallel_tasks is not None:
-        updates["max_parallel_tasks"] = max_parallel_tasks
-    if max_worker_iterations is not None:
-        updates["max_worker_iterations"] = max_worker_iterations
-    if max_retries is not None:
-        updates["max_retries"] = max_retries
-    if max_task_retries is not None:
-        updates["max_task_retries"] = max_task_retries
-    if request_timeout is not None:
-        updates["request_timeout"] = request_timeout
-    if command_timeout is not None:
-        updates["command_timeout"] = command_timeout
-    if test_timeout is not None:
-        updates["test_timeout"] = test_timeout
-    if max_tokens is not None:
-        updates["max_tokens"] = max_tokens
-    if max_cost_usd is not None:
-        updates["max_cost_usd"] = max_cost_usd
-    if planner_model is not None:
-        updates["planner_model"] = planner_model
-    if worker_model is not None:
-        updates["worker_model"] = worker_model
-    if tester_model is not None:
-        updates["tester_model"] = tester_model
-    if test_command is not None:
-        updates["test_command"] = test_command
-    merged = {**settings.model_dump(), **updates}
-    return Settings.model_validate(merged)
+    return build_run_settings(
+        model=model,
+        max_cycles=max_cycles,
+        max_parallel_tasks=max_parallel_tasks,
+        max_worker_iterations=max_worker_iterations,
+        max_retries=max_retries,
+        max_task_retries=max_task_retries,
+        request_timeout=request_timeout,
+        command_timeout=command_timeout,
+        test_timeout=test_timeout,
+        max_tokens=max_tokens,
+        max_cost_usd=max_cost_usd,
+        planner_model=planner_model,
+        worker_model=worker_model,
+        tester_model=tester_model,
+        test_command=test_command,
+    )
 
 
 def _describe_validation_error(exc: ValidationError) -> str:

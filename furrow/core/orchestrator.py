@@ -423,6 +423,12 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            else:
+                # Tests passed: clear any stale failure feedback so the next
+                # cycle does not chase a problem that has already been fixed,
+                # and restore the goal to its original form.
+                self.goal = self.original_goal
+                self._feedback = ""
             self._cycle_complete = True
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
@@ -606,7 +612,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"

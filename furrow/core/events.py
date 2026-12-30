@@ -86,21 +86,34 @@ class EventBus:
             self._deliver(queue, event)
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
-        """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        """Put ``event`` on ``queue``, dropping the oldest event if it is full.
+
+        If the queue is still full after dropping one event (another event was
+        enqueued between the drop and the put), retry dropping and putting up
+        to ``MAX_QUEUE_SIZE`` times so the newest event is not silently lost.
+        """
+        try:
             queue.put_nowait(event)
             return
+        except Exception:
+            pass
         # The subscriber is not draining: drop the oldest queued event so that
         # the newest event is always delivered.
-        try:
-            queue.get_nowait()
-        except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
-            pass
-        except Exception:  # pragma: no cover - defensive, one bad subscriber
-            return
-        else:
+        for _ in range(MAX_QUEUE_SIZE):
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break  # queue drained itself; nothing more to drop
+            except Exception:  # pragma: no cover - defensive, one bad subscriber
+                return
             self._dropped += 1
             self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+            try:
+                queue.put_nowait(event)
+                return
+            except Exception:
+                continue  # still full; drop another and retry
+        # Last resort: best-effort put, never raise.
         with contextlib.suppress(Exception):  # pragma: no cover - defensive
             queue.put_nowait(event)
 
