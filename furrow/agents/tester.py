@@ -13,6 +13,7 @@ from typing import Any
 
 from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
+from furrow.agents.worker import MAX_READ_CHARS
 from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
 from furrow.llm import LLMClient
@@ -501,8 +502,8 @@ class TesterAgent:
             # failure analysis runs on the untruncated output so a failure printed
             # in the head of a long log is not discarded.
             combined = full_output
-            if len(combined) > 20000:
-                combined = "[... output truncated ...]\n" + combined[-20000:]
+            if len(combined) > MAX_READ_CHARS:
+                combined = "[... output truncated ...]\n" + combined[-MAX_READ_CHARS:]
 
             llm_result: TestResult | None = None
             if not spawn_failed:
