@@ -192,8 +192,6 @@ class Orchestrator:
         )
         try:
             self.state_store.save(state)
-        except asyncio.CancelledError:
-            raise
         except Exception as e:
             # The run must still stop even if the rejection could not be
             # persisted: report the failure (including the path) and do not
@@ -352,11 +350,6 @@ class Orchestrator:
                 break
             self._merge_plan(plan)
             waves = self._plan_waves(plan.tasks)
-            if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
-                plan_error = "dependency cycle"
-            if plan_error is not None:
-                self._reject_plan(plan_error)
-                break
             try:
                 await self._execute(plan, waves)
             except _BudgetExceeded:
@@ -462,8 +455,6 @@ class Orchestrator:
                              last_summary=test_result.summary)
             try:
                 self.state_store.save(state)
-            except asyncio.CancelledError:
-                raise
             except Exception as e:
                 # The state was NOT written: report the failure (including the
                 # path that could not be written) and do NOT emit STATE_SAVED,
@@ -556,8 +547,6 @@ class Orchestrator:
         )
         try:
             self.state_store.save(state)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             self.event_bus.emit(
                 Event(type=EventType.ERROR,
@@ -712,14 +701,15 @@ class Orchestrator:
 
         Emits an ERROR event, records the stopped reason and the run error, and
         bumps the cycle count back so a resume replans from the last persisted
-        cycle. The rejected plan is never merged, so `self.tasks` is left
-        untouched and nothing is executed.
+        cycle. The rejected plan is never executed, and the rejection is
+        persisted so that `furrow resume` does not replan the same bad plan and
+        loop forever. This method does not merge the plan itself, but a caller
+        may have already merged it (the former cycle-detection path ran after
+        `_merge_plan`), so `self.tasks` is not guaranteed untouched.
 
-        Unlike a normal cycle, no task ran and no history entry was written, but
-        the rejection IS persisted: a RunState carrying the stopped reason is
-        saved so that `furrow resume` does not replan the same bad plan and
-        loop forever. If the state cannot be written, an ERROR event naming the
-        path is emitted and the run stops anyway.
+        Unlike a normal cycle, no task ran and no history entry was written. If
+        the state cannot be written, an ERROR event naming the path is emitted
+        and the run stops anyway.
         """
         self.event_bus.emit(Event(type=EventType.ERROR, message=f"plan rejected: {reason}"))
         self._stopped_reason = f"plan rejected: {reason}"
@@ -736,8 +726,6 @@ class Orchestrator:
                          stopped_reason=self._stopped_reason)
         try:
             self.state_store.save(state)
-        except asyncio.CancelledError:
-            raise
         except Exception as e:
             # The run must still stop even if the rejection could not be
             # persisted: report the failure (including the path) and do not
@@ -767,6 +755,48 @@ class Orchestrator:
                 workers[task.id] = worker
             return worker
 
+        def _record_task_failure(task: TaskModel, exc: BaseException) -> None:
+            """Record a worker/task exception as a failed attempt.
+
+            Consumes one attempt, updates status (pending for retry, failed when
+            the retry budget is exhausted), and emits ERROR / TASK_FINISHED / LOG
+            events. Callers that need to skip the normal result-processing path
+            (e.g. the worker itself raised) must ``return`` after calling this.
+            """
+            task.attempts += 1
+            task.retry_attempts += 1
+            task.error = f"{type(exc).__name__}: {exc}"
+            task.finished_at = datetime.now(timezone.utc).isoformat()
+            task.status = "pending" if task.retry_attempts <= max_retries else "failed"
+            self.event_bus.emit(
+                Event(
+                    type=EventType.ERROR,
+                    message=f"task {task.id} raised: {task.error}",
+                    data={"task": task.id, "error": task.error, "attempts": task.attempts},
+                )
+            )
+            self.event_bus.emit(
+                Event(
+                    type=EventType.TASK_FINISHED,
+                    data={
+                        "task": task.id,
+                        "success": False,
+                        "summary": str(task.error or ""),
+                    },
+                )
+            )
+            task_id = self._escape(task.id)
+            detail = self._escape(self._one_line(task.error))
+            if task.status == "pending":
+                self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
+                self.event_bus.emit(
+                    Event(type=EventType.LOG,
+                         message=f"task {task.id} failed, retrying "
+                                 f"(attempt {task.retry_attempts} of {max_retries + 1})")
+                )
+            else:
+                self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+
         async def run_one(task: TaskModel) -> None:
             if task.id in self._skip_ids:
                 self.event_bus.emit(Event(type=EventType.LOG,
@@ -784,40 +814,7 @@ class Orchestrator:
                     # A raised exception is handled exactly like a worker that
                     # returned success=False: it consumes one attempt and follows
                     # the same retry / terminal-failure path.
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    _record_task_failure(task, exc)
                     return
                 try:
                     success = bool(getattr(result, "success", False))
@@ -860,40 +857,7 @@ class Orchestrator:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    task.attempts += 1
-                    task.retry_attempts += 1
-                    task.error = f"{type(exc).__name__}: {exc}"
-                    task.finished_at = datetime.now(timezone.utc).isoformat()
-                    task.status = "pending" if task.retry_attempts <= max_retries else "failed"
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.ERROR,
-                            message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error,
-                                  "attempts": task.attempts},
-                        )
-                    )
-                    self.event_bus.emit(
-                        Event(
-                            type=EventType.TASK_FINISHED,
-                            data={
-                                "task": task.id,
-                                "success": False,
-                                "summary": str(task.error or ""),
-                            },
-                        )
-                    )
-                    task_id = self._escape(task.id)
-                    detail = self._escape(self._one_line(task.error))
-                    if task.status == "pending":
-                        self._say(f"[yellow]Task {task_id} failed: {detail} - retrying[/yellow]")
-                        self.event_bus.emit(
-                            Event(type=EventType.LOG,
-                                 message=f"task {task.id} failed, retrying "
-                                         f"(attempt {task.retry_attempts} of {max_retries + 1})")
-                        )
-                    else:
-                        self._say(f"[red]Task {task_id} failed: {detail}[/red]")
+                    _record_task_failure(task, exc)
 
         async def run_tasks(tasks: list[TaskModel]) -> None:
             """Run tasks concurrently, never swallowing a cancellation.
