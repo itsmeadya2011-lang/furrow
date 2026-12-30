@@ -205,6 +205,8 @@ def _print_state(state: RunState) -> None:
     stopped_reason = str(getattr(state, "stopped_reason", "") or "")
     if stopped_reason:
         click.echo(f"  Stopped reason: {stopped_reason}")
+    if error:
+        click.secho(f"  Error: {error}", fg="red")
     last_summary = " ".join((getattr(state, "last_summary", "") or "").split())
     if last_summary:
         click.echo(f"  Last test:     {last_summary}")

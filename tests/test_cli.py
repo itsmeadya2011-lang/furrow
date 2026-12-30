@@ -1547,6 +1547,54 @@ def test_status_does_not_treat_a_benign_stop_reason_as_an_error(
 
     assert "ERROR" not in result.output
     assert "Stopped reason: max_cycles reached" in result.output
+    assert "  Error: " not in result.output
+
+
+def test_status_prints_explicit_error_line_for_hard_error(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="tester failed: boom",
+        last_passed=None,
+        last_skipped=False,
+        last_summary="",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "  Error: tester failed: boom" in result.output
+    assert "ERROR - run stopped with an error." in result.output
+    assert "Stopped reason: tester failed: boom" in result.output
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["plan rejected: ", "planner failed: ", "execute failed: ", "tester failed: "],
+    ids=["plan_rejected", "planner_failed", "execute_failed", "tester_failed"],
+)
+def test_status_prints_error_line_for_each_hard_error_prefix(
+    runner: CliRunner, tmp_path: Path, prefix: str
+) -> None:
+    reason = prefix + "boom"
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason=reason,
+        last_passed=None,
+        last_skipped=False,
+        last_summary="",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert "  Error: " + reason in result.output
 
 
 def _make_history_state(n: int, *, tests_passed_pattern: bool = True) -> RunState:

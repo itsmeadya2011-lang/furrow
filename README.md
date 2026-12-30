@@ -83,7 +83,7 @@ furrow status --json --workspace /path/to/project
 
 Add `--json` to print the persisted run state as a single JSON object (with a `state` key, `null` when there is no run) instead of the human-readable summary, for scripts and CI.
 
-The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any; it also shows each task's attempts and error when present. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests.
+The status command shows the original goal, current goal, cycle count, last update time, token usage (if any), the last test summary (when a test ran), and per-task entries including which files each task changed, if any; it also shows each task's attempts and error when present. The run summary includes completed/failed/blocked task counts, LLM usage, files changed, and a result line: `Result: PASSED - all tests passed.`, `Result: FAILED - tests did not pass.`, `Result: SKIPPED - no test runner detected.`, or `Result: NOT RUN - no tests were executed.` when a run completed without executing any tests. When a persisted run ended with a hard error, an explicit `Error: <reason>` line is also shown.
 
 ### `furrow history`
 Show the cycle history of a persisted run, newest cycles first.

@@ -1227,6 +1227,29 @@ def test_is_command_denied_new_wrapper_programs(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_wrapper_long_options(tmp_path):
+    """Long-form wrapper options (attached ``=`` or separate value) are skipped.
+
+    Locks in that ``_program_and_args`` skips long options such as
+    ``--max-procs``/``--replace`` whether their value is attached with ``=``
+    or given as the following token, so the effective wrapped program (here
+    ``rm``) is still detected behind them.
+    """
+    denied_commands = [
+        "xargs --max-procs=4 rm -rf /",
+        "xargs --max-procs 4 rm -rf /",
+        "xargs --replace={} rm -rf /",
+    ]
+    allowed_commands = [
+        "xargs --max-procs=4 pytest -q",
+        "xargs --replace={} echo hi",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_cp_mv_install_write_paths(tmp_path):
     """``cp``/``mv``/``install`` destinations must stay in the workspace.
 
