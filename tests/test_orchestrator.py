@@ -9,7 +9,7 @@ import pytest
 from furrow.agents.planner import Plan
 from furrow.agents.tester import TestResult
 from furrow.agents.worker import WorkerResult
-from furrow.config import RunResult, Settings, TaskModel
+from furrow.config import RunResult, Settings, TaskModel, Usage
 from furrow.core.events import EventType
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -153,6 +153,44 @@ def make_settings(tmp_path, max_cycles=3, max_parallel_tasks=2, max_task_retries
     return Settings(_env_file=None, workspace=tmp_path, max_cycles=max_cycles,
                     max_parallel_tasks=max_parallel_tasks,
                     max_task_retries=max_task_retries)
+
+
+class FakeClient:
+    """LLM client stub whose total usage grows as the run spends money."""
+
+    def __init__(self, cost_usd: float = 0.0) -> None:
+        self.total_usage = Usage(cost_usd=cost_usd)
+
+    def spend(self, cost_usd: float) -> None:
+        self.total_usage = Usage(
+            input_tokens=self.total_usage.input_tokens + 10,
+            output_tokens=self.total_usage.output_tokens + 10,
+            calls=self.total_usage.calls + 1,
+            cost_usd=round(self.total_usage.cost_usd + cost_usd, 6),
+        )
+
+
+class SpendingWorker:
+    """Worker stub that records that it ran and adds a fixed cost per task."""
+
+    cost_per_task: float = 0.4
+    instances: ClassVar[list[SpendingWorker]] = []
+
+    def __init__(
+        self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+    ):
+        self.task = task
+        self.client = client
+        SpendingWorker.instances.append(self)
+
+    async def run(self):
+        self.client.spend(SpendingWorker.cost_per_task)
+        return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+
+def _budget_settings(tmp_path, max_cost_usd: float, **kwargs):
+    settings = make_settings(tmp_path, **kwargs)
+    return settings.model_copy(update={"max_cost_usd": max_cost_usd})
 
 
 @pytest.mark.asyncio
@@ -2001,3 +2039,128 @@ async def test_status_includes_no_progress_and_prev_sig(tmp_path, monkeypatch):
     assert "prev_sig" in status
     assert status["no_progress"] == 2
     assert status["prev_sig"] != ""
+
+
+class SequencePlanner:
+    """Planner that returns one fresh task per call."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def plan(self, goal, context=""):
+        self.calls += 1
+        return Plan(
+            tasks=[TaskModel(id=f"t{self.calls}", description=f"task {self.calls}")],
+            rationale="r",
+        )
+
+
+@pytest.mark.asyncio
+async def test_stops_before_next_cycle_when_cost_budget_reached(tmp_path, monkeypatch):
+    """The run stops before starting another cycle once the budget is spent."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 0.3, max_cycles=5, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        client=FakeClient())
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="one")])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 1
+    assert result.stopped_reason == "cost budget exceeded"
+    assert result.usage.cost_usd == pytest.approx(0.4)
+    assert [worker.task.id for worker in SpendingWorker.instances] == ["t1"]
+    # The stop is persisted with its reason so status/resume show the same cause.
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.cycles == 1
+    assert saved.usage.cost_usd == pytest.approx(0.4)
+
+
+@pytest.mark.asyncio
+async def test_stops_before_a_later_wave_when_cost_budget_reached(tmp_path, monkeypatch):
+    """A budget reached mid-cycle stops before the next dependency wave."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 0.3, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        client=FakeClient())
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one"),
+        TaskModel(id="t2", description="two", dependencies=["t1"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "cost budget exceeded"
+    # Only the first wave ran; the dependent task never started.
+    assert [worker.task.id for worker in SpendingWorker.instances] == ["t1"]
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t1"].status == "completed"
+    assert by_id["t2"].status == "pending"
+    # The partial cycle is not counted as a completed cycle, matching the other
+    # execute-failure paths (cycles == len(history)).
+    assert result.cycles == 0
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.cycles == 0
+    assert [t.id for t in saved.tasks] == ["t1", "t2"]
+    assert saved.tasks[0].status == "completed"
+    assert saved.tasks[1].status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_budget_above_spend_does_not_stop_the_run(tmp_path, monkeypatch):
+    """A budget larger than the run spends must not change the stop reason."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 100, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        client=FakeClient())
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 2
+    assert result.stopped_reason == "max_cycles reached"
+    assert result.usage.cost_usd == pytest.approx(0.8)
+    assert len(SpendingWorker.instances) == 2
+
+
+@pytest.mark.asyncio
+async def test_resume_stops_immediately_when_persisted_cost_exceeds_budget(
+    tmp_path, monkeypatch
+):
+    """Resuming a run whose persisted cost already exceeds the budget does no work."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 0.3, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    store.save(RunState(
+        goal="g",
+        original_goal="g",
+        cycles=2,
+        tasks=[TaskModel(id="t1", description="done", status="completed")],
+        usage=Usage(cost_usd=0.7, calls=3),
+    ))
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        resume=True, client=FakeClient())
+    planner = FakePlanner(tasks=[TaskModel(id="t2", description="new")])
+    orch.planner = planner
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "cost budget exceeded"
+    assert planner.calls == 0
+    assert SpendingWorker.instances == []
+    assert result.cycles == 2
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.usage.cost_usd == pytest.approx(0.7)

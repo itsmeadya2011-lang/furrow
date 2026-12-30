@@ -417,6 +417,53 @@ def test_resume_max_cycles_negative_rejected(
     assert result.exit_code != 0
 
 
+def test_start_max_cost_reaches_the_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-cost", "1.25", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].max_cost_usd == 1.25
+
+
+def test_start_max_cost_zero_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing", "--max-cost", "0"])
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}, "no run may start"
+
+
+def test_start_max_cost_usd_alias_reaches_the_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--max-cost-usd`` is accepted as an alias for ``--max-cost``."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-cost-usd", "2.5", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].max_cost_usd == 2.5
+
+
+def test_resume_max_cost_reaches_the_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--max-cost", "3"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].max_cost_usd == 3
+
+
 def test_web_passes_host_and_port_to_the_server(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

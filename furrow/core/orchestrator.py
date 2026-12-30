@@ -20,6 +20,10 @@ _UNSET = object()
 _MAX_TEXT = 120
 
 
+class _BudgetExceeded(Exception):
+    """Internal signal: the run's cost budget was exhausted before a wave started."""
+
+
 class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
@@ -140,6 +144,68 @@ class Orchestrator:
         self._usage_seen = cumulative
         return cycle_usage
 
+    def _budget_exceeded(self) -> bool:
+        """True when the accumulated cost has reached the configured budget.
+
+        A budget of ``None`` (the default) means "no limit". The comparison is
+        inclusive: once the spend has reached the cap the run must not start
+        another cycle or wave.
+        """
+        limit = self.settings.max_cost_usd
+        if limit is None:
+            return False
+        return self._usage.cost_usd >= limit
+
+    def _persist_budget_stop(self) -> None:
+        """Persist the progress made so far with the cost-budget stop reason.
+
+        The state of the last completed cycle was saved without a stop reason;
+        when the budget is exhausted we want the saved file to explain why the
+        run ended so `furrow status` and a later resume report the same reason.
+        A failed write is reported as an ERROR event and never raises.
+        """
+        limit = self.settings.max_cost_usd
+        assert limit is not None, "budget stop requires a configured limit"
+        self.event_bus.emit(
+            Event(
+                type=EventType.ERROR,
+                message=(
+                    f"cost budget exceeded: ${self._usage.cost_usd:.6f} spent of "
+                    f"${limit:.6f}; stopping"
+                ),
+            )
+        )
+        state = RunState(
+            goal=self.goal,
+            original_goal=self.original_goal,
+            cycles=self.cycles,
+            tasks=self.tasks,
+            history=self.history,
+            usage=self._usage,
+            no_progress=self._no_progress,
+            prev_sig=self._prev_sig,
+            tests_run=self._tests_run,
+            last_passed=self._last_test_passed,
+            last_skipped=self._tests_skipped,
+            last_summary=self._last_summary,
+            stopped_reason=self._stopped_reason,
+        )
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # The run must still stop even if the rejection could not be
+            # persisted: report the failure (including the path) and do not
+            # emit STATE_SAVED, which would claim the state was saved.
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                      message=f"could not save state to {self.state_store.path}: {e}")
+            )
+        else:
+            self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                     data={"path": str(self.state_store.path)}))
+
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
         return {
@@ -242,6 +308,14 @@ class Orchestrator:
 
         while not self._resume_rejected:
             self._cycle_complete = False
+            # Sync the client's usage before the budget check so a cycle that
+            # ended (or a resume with a pre-spent budget) is evaluated on the
+            # full cost, not just the usage accumulated at the last cycle end.
+            self._accumulate_usage()
+            if self._budget_exceeded():
+                self._stopped_reason = "cost budget exceeded"
+                self._persist_budget_stop()
+                break
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:
                 self._stopped_reason = "max_cycles reached"
                 break
@@ -285,6 +359,15 @@ class Orchestrator:
                 break
             try:
                 await self._execute(plan, waves)
+            except _BudgetExceeded:
+                # The budget was exhausted while a wave was running (or by the
+                # plan/first wave): do not start another wave. The partial cycle
+                # is not counted, matching the other execute-failure paths.
+                self.cycles -= 1
+                self._accumulate_usage()
+                self._stopped_reason = "cost budget exceeded"
+                self._persist_budget_stop()
+                break
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -864,6 +947,11 @@ class Orchestrator:
         # that is not part of the current plan) must not block a fresh task.
         unavailable: set[str] = set()
         for wave in waves:
+            # Keep the accumulated usage current between waves so the budget is
+            # enforced before each wave, not only once per cycle.
+            self._accumulate_usage()
+            if self._budget_exceeded():
+                raise _BudgetExceeded
             runnable = []
             for t in wave:
                 if t.status == "failed":

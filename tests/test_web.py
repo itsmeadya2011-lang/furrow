@@ -556,6 +556,44 @@ def test_websocket_applies_a_valid_max_cycles_override(
     assert run_settings.max_cycles == 2
 
 
+def test_websocket_rejects_a_non_positive_max_cost(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The websocket path cannot smuggle a non-positive ``max_cost_usd`` past the request model."""
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "max_cost_usd": 0})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "max_cost_usd" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_websocket_applies_a_valid_max_cost_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A valid ``max_cost_usd`` override reaches the settings of the run."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "max_cost_usd": 4})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["settings"].max_cost_usd == 4
+
+
 def test_websocket_applies_the_test_command_override(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -1114,6 +1152,18 @@ def test_run_settings_rejects_an_out_of_range_max_cycles() -> None:
         server._run_settings(-1)
 
 
+def test_run_settings_applies_a_valid_max_cost_override() -> None:
+    """A valid max-cost override is applied to the settings of the run."""
+    run_settings = server._run_settings(max_cost_usd=2.5)
+    assert run_settings.max_cost_usd == 2.5
+
+
+def test_run_settings_rejects_an_out_of_range_max_cost() -> None:
+    """A zero or negative max-cost override is rejected instead of silently accepted."""
+    with pytest.raises(ValidationError):
+        server._run_settings(max_cost_usd=0)
+
+
 def test_build_orchestrator_uses_run_settings_for_the_state_store(
     fake_orchestrator: type[FakeOrchestrator], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1140,6 +1190,26 @@ def test_api_start_rejects_a_non_string_goal(
 ) -> None:
     """A non-string goal is rejected with 422 and no orchestrator is created."""
     response = client.post("/api/start", json={"goal": ["not", "a", "string"]})
+
+    assert response.status_code == 422
+    assert fake_orchestrator.instances == [], "no run may be started"
+
+
+def test_api_start_applies_a_valid_max_cost_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A valid ``max_cost_usd`` override reaches the settings of the run."""
+    response = client.post("/api/start", json={"goal": "build it", "max_cost_usd": 2.5})
+
+    assert response.status_code == 200
+    assert fake_orchestrator.init_kwargs["settings"].max_cost_usd == 2.5
+
+
+def test_api_start_rejects_a_non_positive_max_cost(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """A zero max cost is rejected with 422 and no run is started."""
+    response = client.post("/api/start", json={"goal": "build it", "max_cost_usd": 0})
 
     assert response.status_code == 422
     assert fake_orchestrator.instances == [], "no run may be started"

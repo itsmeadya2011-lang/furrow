@@ -40,6 +40,7 @@ REQUEST_TIMEOUT_HELP = "LLM request timeout in seconds (> 0)."
 COMMAND_TIMEOUT_HELP = "Worker command timeout in seconds (> 0)."
 TEST_TIMEOUT_HELP = "Test command timeout in seconds (> 0)."
 MAX_TOKENS_HELP = "Maximum tokens per LLM response (>= 1)."
+MAX_COST_HELP = "Maximum total USD the run may spend before stopping (> 0; unset = unlimited)."
 
 
 def _run_settings(
@@ -55,6 +56,7 @@ def _run_settings(
     command_timeout: float | None = None,
     test_timeout: float | None = None,
     max_tokens: int | None = None,
+    max_cost: float | None = None,
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
@@ -96,6 +98,8 @@ def _run_settings(
         updates["test_timeout"] = test_timeout
     if max_tokens is not None:
         updates["max_tokens"] = max_tokens
+    if max_cost is not None:
+        updates["max_cost_usd"] = max_cost
     if planner_model is not None:
         updates["planner_model"] = planner_model
     if worker_model is not None:
@@ -372,6 +376,13 @@ def main() -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--max-cost",
+    "--max-cost-usd",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=MAX_COST_HELP,
+)
+@click.option(
     "--test-command",
     type=str,
     default=None,
@@ -407,6 +418,7 @@ def start(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    max_cost: float | None,
     test_command: str | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -428,6 +440,7 @@ def start(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            max_cost=max_cost,
             test_command=test_command,
             planner_model=planner_model,
             worker_model=worker_model,
@@ -681,6 +694,13 @@ def reset(workspace: Path | None) -> None:
     help=MAX_TOKENS_HELP,
 )
 @click.option(
+    "--max-cost",
+    "--max-cost-usd",
+    type=click.FloatRange(0, None, min_open=True),
+    default=None,
+    help=MAX_COST_HELP,
+)
+@click.option(
     "--test-command",
     type=str,
     default=None,
@@ -714,6 +734,7 @@ def resume(
     command_timeout: float | None,
     test_timeout: float | None,
     max_tokens: int | None,
+    max_cost: float | None,
     test_command: str | None,
     planner_model: str | None,
     worker_model: str | None,
@@ -735,6 +756,7 @@ def resume(
             command_timeout=command_timeout,
             test_timeout=test_timeout,
             max_tokens=max_tokens,
+            max_cost=max_cost,
             test_command=test_command,
             planner_model=planner_model,
             worker_model=worker_model,

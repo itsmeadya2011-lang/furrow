@@ -179,6 +179,7 @@ class Settings(BaseSettings):
     command_timeout: float = Field(default=300.0, gt=0)
     test_timeout: float = Field(default=600.0, gt=0)
     max_tokens: int = Field(default=4096, ge=1)
+    max_cost_usd: float | None = Field(default=None, gt=0)
     state_file: Path = Path(".furrow/state.json")
     test_command: str | None = None
     model_pricing: dict[str, ModelPricing] = Field(default_factory=dict)
@@ -188,6 +189,15 @@ class Settings(BaseSettings):
     def _blank_test_command_is_none(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
             return None
+        return v
+
+    @field_validator("max_cost_usd")
+    @classmethod
+    def _finite_max_cost(cls, v: float | None) -> float | None:
+        # ``gt=0`` already rejects zero/negatives/NaN; reject infinity too so a
+        # budget can never silently become "unlimited".
+        if v is not None and not math.isfinite(v):
+            raise ValueError("max_cost_usd must be finite")
         return v
 
     def state_path(self, workspace: Path | None = None) -> Path:

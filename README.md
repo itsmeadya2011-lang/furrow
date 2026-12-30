@@ -62,6 +62,7 @@ Options:
 - `--command-timeout S` — worker `run_command` timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--test-timeout S` — test command timeout in seconds (> 0); accepted by `furrow start` and `furrow resume`
 - `--max-tokens N` — max tokens per LLM response (>= 1); accepted by `furrow start` and `furrow resume`
+- `--max-cost N` — maximum total USD the run may spend before it stops with "cost budget exceeded" (> 0; unset = unlimited); accepted by `furrow start` and `furrow resume`
 - `--test-command CMD` — explicit test command to run instead of auto-detection (blank/empty means auto-detect); overrides `FURROW_TEST_COMMAND`; accepted by `furrow start` and `furrow resume`
 - `--json` — print the run result as a single JSON object on stdout instead of the human-readable summary; accepted by `furrow start` and `furrow resume`
 
@@ -130,7 +131,7 @@ The web API refuses to start a second run while one is already in progress — b
 
 The page also renders the persisted cycle history (newest first, last 10 by default) under the task panels, refreshes when a run finishes, and clears when a new run starts; `GET /api/history?limit=N` returns `history` (newest first, capped 1-100, default 10), `count` (total cycles) and `exists`.
 
-The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal.
+The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0) even though the current UI has no control for it.
 ### Plugins
 
 Workers can be extended with custom tools without forking Furrow. A plugin is a Python file (or a dotted module attribute) that defines one or more `furrow.plugins.ToolPlugin` objects. The handler receives the tool arguments and the workspace path and returns a string that is sent back to the model as the tool result:
@@ -194,6 +195,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_COMMAND_TIMEOUT` | `300.0` | Timeout in seconds for a worker `run_command` |
 | `FURROW_TEST_TIMEOUT` | `600.0` | Timeout in seconds for the test command |
 | `FURROW_MAX_TOKENS` | `4096` | Max tokens for LLM completions |
+| `FURROW_MAX_COST_USD` | (none) | Maximum total USD the run may spend before stopping (> 0; unset = unlimited) |
 | `FURROW_TEST_COMMAND` | (none) | Explicit test command run instead of auto-detection; blank/empty values mean auto-detect |
 | `FURROW_STATE_FILE` | `.furrow/state.json` | State file path (relative to workspace) |
 | `FURROW_WORKSPACE` | current directory | Working directory for the agent |
@@ -201,7 +203,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 
 A `.env` file is read automatically via pydantic-settings.
 
-The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0 (0 still means unlimited), `max_retries` >= 0, `max_task_retries` >= 0, `max_worker_iterations` >= 1, `max_tokens` >= 1, and `request_timeout`, `command_timeout` and `test_timeout` must be greater than 0. An out-of-range value is rejected when the settings are built for a run, and `--max-cycles` rejects a negative value at the command line.
+The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0 (0 still means unlimited), `max_retries` >= 0, `max_task_retries` >= 0, `max_worker_iterations` >= 1, `max_tokens` >= 1, `max_cost_usd` > 0 (unset means unlimited), and `request_timeout`, `command_timeout` and `test_timeout` must be greater than 0. An out-of-range value is rejected when the settings are built for a run, and `--max-cycles` rejects a negative value and `--max-cost` rejects zero or a negative value at the command line.
 
 ## How the loop works
 
@@ -214,7 +216,7 @@ The loop is fail-safe: a planner error, an execution error, a tester error or a 
 
 ## LLM token accounting
 
-The LLM client records input/output tokens and call counts for every completion, and the orchestrator accumulates them per cycle and per run. Usage is persisted in the run state file and printed by the CLI in the run summary and in `furrow status`. Estimated USD cost is tracked alongside tokens using a built-in price snapshot, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`. Non-finite, negative, or malformed token and price values are coerced to zero and never poison cost or usage accounting.
+The LLM client records input/output tokens and call counts for every completion, and the orchestrator accumulates them per cycle and per run. Usage is persisted in the run state file and printed by the CLI in the run summary and in `furrow status`. Estimated USD cost is tracked alongside tokens using a built-in price snapshot, displayed by the CLI and web UI, and overridable via `FURROW_MODEL_PRICING`. Non-finite, negative, or malformed token and price values are coerced to zero and never poison cost or usage accounting. When `max_cost_usd` (or `--max-cost` / `FURROW_MAX_COST_USD`) is set, the orchestrator stops before starting another cycle or dependency wave once the accumulated cost reaches the cap, persists the progress and the reason `cost budget exceeded` in the run state, and reports `stopped: cost budget exceeded` in the summary; a resume whose persisted cost is already at/over the cap starts no work.
 
 Provider responses are parsed defensively: an Anthropic text block is read through attribute access, so a block without `type` or `text` is skipped instead of raising; a `tool_use` block missing `id` or `name` is skipped, and a non-object `input` becomes `{}`. An OpenAI-compatible choice without `finish_reason` yields `stop_reason=None`, and non-string message content does not crash the client. Malformed usage token values are coerced/clamped with the same tolerant counting as `furrow/costs.py` (`float()` conversion, errors/non-finite -> 0, clamped at 0, truncated to int) instead of failing the call, deeply nested tool-argument JSON (`RecursionError`) becomes `{}`, an OpenAI tool call missing a non-empty string `id`/`name` is skipped, and an Anthropic response missing `stop_reason` yields `stop_reason=None`.
 

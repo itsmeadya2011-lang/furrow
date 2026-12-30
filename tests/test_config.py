@@ -213,6 +213,43 @@ def test_numeric_settings_allow_valid_bounds():
     assert s.max_task_retries == 0
 
 
+def test_settings_max_cost_defaults_to_none():
+    assert Settings(_env_file=None).max_cost_usd is None
+
+
+def test_settings_max_cost_accepts_a_positive_value():
+    assert Settings(_env_file=None, max_cost_usd=0.01).max_cost_usd == pytest.approx(0.01)
+
+
+def test_settings_max_cost_rejects_zero_and_negative():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(max_cost_usd=0)
+    with pytest.raises(ValidationError):
+        Settings(max_cost_usd=-1)
+
+
+def test_settings_max_cost_rejects_infinite():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(max_cost_usd=float("inf"))
+
+
+def test_settings_max_cost_reads_from_the_environment(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_COST_USD", "1.25")
+    assert Settings(_env_file=None).max_cost_usd == pytest.approx(1.25)
+
+
+def test_settings_max_cost_env_zero_is_rejected(monkeypatch: pytest.MonkeyPatch):
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("FURROW_MAX_COST_USD", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
 def test_usage_cost_usd_defaults_to_zero():
     from furrow.config import Usage
 
