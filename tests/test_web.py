@@ -1407,3 +1407,54 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def test_index_contains_cost_and_test_command_inputs(client: TestClient) -> None:
+    """The Start/Resume bar exposes max-cost-usd and test-command inputs."""
+    html = client.get("/").text
+
+    assert 'id="max-cost-usd"' in html
+    assert 'id="test-command"' in html
+    # The cost input is a number input so the browser rejects non-numeric text.
+    assert 'id="max-cost-usd" type="number"' in html
+
+
+def test_index_script_start_sends_cost_and_test_command(client: TestClient) -> None:
+    """Start sends max_cost_usd and test_command alongside goal/resume."""
+    handler = _handler_for(_inline_script(client), "start")
+
+    assert "readTuning()" in handler
+    assert "goal: goalEl.value" in handler
+    assert "resume: false" in handler
+    assert "max_cost_usd: tuning.max_cost_usd" in handler
+    assert "test_command: tuning.test_command" in handler
+
+
+def test_index_script_resume_sends_cost_and_test_command_but_not_goal(
+    client: TestClient,
+) -> None:
+    """Resume sends both cost/test_command but still resolves the goal server-side."""
+    handler = _handler_for(_inline_script(client), "resume")
+
+    assert "readTuning()" in handler
+    assert "goal: ''" in handler
+    assert "goalEl.value" not in handler
+    assert "resume: true" in handler
+    assert "max_cost_usd: tuning.max_cost_usd" in handler
+    assert "test_command: tuning.test_command" in handler
+
+
+def test_index_script_read_tuning_validates_cost(client: TestClient) -> None:
+    """readTuning() returns null for empty/invalid cost and returns valid values."""
+    script = _inline_script(client)
+
+    assert "function readTuning()" in script
+    # Empty boxes mean "use the default" (null).
+    assert "maxCostUsd = null;" in script
+    assert "testCommand = null;" in script
+    # Valid values are returned as a number / string.
+    assert "max_cost_usd: maxCostUsd" in script
+    assert "test_command: testCommand" in script
+    # Non-finite or non-positive cost is rejected with a null.
+    assert "Number.isFinite(parsed)" in script
+    assert "parsed <= 0" in script
