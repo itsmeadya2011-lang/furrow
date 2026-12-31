@@ -268,12 +268,24 @@ class TesterAgent:
                     return ["npm", "test", "--silent"]
             except (OSError, UnicodeError, ValueError) as exc:
                 logger.warning("Could not read package.json: %s", exc)
-            # Fallback: npm test if package.json exists (Python case handled above)
-            if (self.workspace / "pnpm-lock.yaml").is_file():
-                return ["pnpm", "test", "--silent"]
-            if (self.workspace / "yarn.lock").is_file():
-                return ["yarn", "test", "--silent"]
-            return ["npm", "test", "--silent"]
+            # Fallback: npm test if package.json exists, but not when this
+            # also looks like a Python project - let the Python detection
+            # below handle those instead (a pyproject.toml / requirements.txt
+            # alongside a package.json is a Python project with frontend
+            # tooling, not a Node.js project).
+            python_markers = (
+                "pyproject.toml",
+                "pytest.ini",
+                "setup.cfg",
+                "tox.ini",
+                "requirements.txt",
+            )
+            if not any((self.workspace / m).is_file() for m in python_markers):
+                if (self.workspace / "pnpm-lock.yaml").is_file():
+                    return ["pnpm", "test", "--silent"]
+                if (self.workspace / "yarn.lock").is_file():
+                    return ["yarn", "test", "--silent"]
+                return ["npm", "test", "--silent"]
 
         python_markers = [
             "pyproject.toml",

@@ -88,6 +88,36 @@ def test_detect_command_valid_package_json_with_test_script(tmp_path):
     assert cmd == ["npm", "test", "--silent"]
 
 
+def test_detect_packagejson_with_pyproject_uses_pytest(tmp_path):
+    """package.json + pyproject.toml (no tests/) is a Python project: pytest, not npm."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_packagejson_with_requirements_uses_pytest(tmp_path):
+    """package.json + requirements.txt (no tests/) is a Python project: pytest."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "requirements.txt").write_text("pytest>=8\n")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert cmd == [sys.executable, "-m", "pytest", "-q"]
+
+
+def test_detect_packagejson_without_python_markers_still_uses_npm(tmp_path):
+    """package.json with no Python markers still returns npm (existing behavior)."""
+    (tmp_path / "package.json").write_text("{}")
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd is not None
+    assert "npm" in cmd
+    assert "pytest" not in cmd
+
+
 def test_detect_cargo(tmp_path):
     (tmp_path / "Cargo.toml").write_text("[package]\n")
     agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
