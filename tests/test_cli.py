@@ -1734,3 +1734,121 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+def _write_plugin_file(tmp_path: Path, name: str = "my_tool") -> Path:
+    """Write a small importable plugin file and return its path."""
+    plugin_file = tmp_path / "my_plugin.py"
+    plugin_file.write_text(
+        "from furrow.plugins import ToolPlugin\n"
+        "\n"
+        "PLUGINS = [\n"
+        "    ToolPlugin(\n"
+        f'        name="{name}",\n'
+        '        description="a tool",\n'
+        "        parameters={},\n"
+        "        handler=lambda args, ws: \"ok\",\n"
+        "    )\n"
+        "]\n",
+        encoding="utf-8",
+    )
+    return plugin_file
+
+
+def test_validate_ok_no_plugins(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate`` with valid settings and no plugins prints OK and exits 0."""
+    result = runner.invoke(main, ["validate", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Configuration OK" in result.output
+
+
+def test_validate_ok_with_plugin(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate`` accepts a real plugin spec and exits 0."""
+    plugin_file = _write_plugin_file(tmp_path)
+
+    result = runner.invoke(
+        main, ["validate", "--plugin", str(plugin_file), "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert "Configuration OK" in result.output
+
+
+def test_validate_json_ok(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate --json`` prints a valid payload for a valid config."""
+    result = runner.invoke(main, ["validate", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload == {"valid": True, "workspace": str(tmp_path), "plugins": []}
+
+
+def test_validate_json_with_plugin(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate --json`` lists the loaded plugin names."""
+    plugin_file = _write_plugin_file(tmp_path)
+
+    result = runner.invoke(
+        main,
+        ["validate", "--json", "--plugin", str(plugin_file), "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload == {
+        "valid": True,
+        "workspace": str(tmp_path),
+        "plugins": ["my_tool"],
+    }
+
+
+def test_validate_invalid_plugin_spec(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate`` exits non-zero with an error line for a bad plugin spec."""
+    result = runner.invoke(
+        main, ["validate", "--plugin", "does_not_exist_module", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code != 0
+    assert "Invalid plugin" in result.output
+
+
+def test_validate_json_invalid_plugin_spec(runner: CliRunner, tmp_path: Path) -> None:
+    """``furrow validate --json`` prints valid JSON with valid=false for a bad plugin."""
+    result = runner.invoke(
+        main,
+        [
+            "validate",
+            "--json",
+            "--plugin",
+            "does_not_exist_module",
+            "--workspace",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code != 0
+    payload = json.loads(result.output)
+    assert payload["valid"] is False
+    assert "error" in payload
+    assert "does_not_exist_module" in payload["error"]
+
+
+def test_validate_rejects_repeated_invalid_plugin(runner: CliRunner, tmp_path: Path) -> None:
+    """A repeatable ``--plugin`` that fails stops validation at the first bad spec."""
+    plugin_file = _write_plugin_file(tmp_path)
+
+    result = runner.invoke(
+        main,
+        [
+            "validate",
+            "--plugin",
+            str(plugin_file),
+            "--plugin",
+            "does_not_exist_module",
+            "--workspace",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "Invalid plugin" in result.output

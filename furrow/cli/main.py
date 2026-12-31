@@ -788,6 +788,69 @@ def resume(
 
 
 @main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--plugin",
+    "plugin_specs",
+    multiple=True,
+    default=(),
+    help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the validation result as JSON instead of a human-readable summary.",
+)
+def validate(
+    workspace: Path | None,
+    plugin_specs: tuple[str, ...],
+    as_json: bool,
+) -> None:
+    """Validate settings and plugin specs without starting a run.
+
+    Useful in CI to catch misconfigured settings or broken plugin specs before
+    a run begins. No orchestrator is started.
+    """
+    try:
+        run_settings = _run_settings(workspace=workspace)
+    except ValidationError as exc:
+        if as_json:
+            click.echo(json.dumps({"valid": False, "error": str(exc)}))
+        else:
+            click.secho(f"Invalid settings: {exc}", fg="red")
+        sys.exit(1)
+    try:
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        if as_json:
+            click.echo(json.dumps({"valid": False, "error": str(exc)}))
+        else:
+            click.secho(f"Invalid plugin: {exc}", fg="red")
+        sys.exit(1)
+    plugin_names = [plugin.name for plugin in plugins]
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "valid": True,
+                    "workspace": str(run_settings.workspace),
+                    "plugins": plugin_names,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        click.echo("Configuration OK")
+
+
+@main.command()
 @click.option("--host", default="127.0.0.1", help="Host to bind the web server to.")
 @click.option("--port", type=int, default=8000, help="Port to bind the web server to.")
 def web(host: str, port: int) -> None:

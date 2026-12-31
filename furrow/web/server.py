@@ -158,6 +158,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <input id="max-cycles" type="number" min="0" placeholder="Max cycles (0 = unlimited)" />
   <input id="max-parallel-tasks" type="number" min="1" placeholder="Max parallel tasks" />
+  <input id="max-cost" type="number" step="any" min="0" placeholder="Max cost (USD) ..." />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -208,16 +209,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return s.length > max ? s.slice(0, max) + '\u2026' : s;
   }
 
-  // Both tuning inputs are optional: an empty box means "use the default".
+  // Each tuning input is optional: an empty box means "use the default".
   // Invalid input returns null so the handler can refuse to start instead of
   // sending a value the server would reject (or silently ignore).
   function readTuning() {
     const maxCyclesEl = document.getElementById('max-cycles');
     const maxParallelEl = document.getElementById('max-parallel-tasks');
+    const maxCostEl = document.getElementById('max-cost');
     let maxCycles = null;
     let maxParallelTasks = null;
+    let maxCost = null;
     const cyclesText = maxCyclesEl ? maxCyclesEl.value.trim() : '';
     const parallelText = maxParallelEl ? maxParallelEl.value.trim() : '';
+    const costText = maxCostEl ? maxCostEl.value.trim() : '';
     let parsed = 0;
     if (cyclesText === '') {
       maxCycles = null;
@@ -233,7 +237,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!Number.isInteger(parsed) || parsed < 1) { return null; }
       maxParallelTasks = parsed;
     }
-    return { max_cycles: maxCycles, max_parallel_tasks: maxParallelTasks };
+    if (costText === '') {
+      maxCost = null;
+    } else {
+      parsed = Number(costText);
+      if (!Number.isFinite(parsed) || parsed < 0) { return null; }
+      maxCost = parsed;
+    }
+    return {
+      max_cycles: maxCycles,
+      max_parallel_tasks: maxParallelTasks,
+      max_cost_usd: maxCost
+    };
   }
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
@@ -313,6 +328,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+
+      if (Array.isArray(task.files_changed) && task.files_changed.length > 0) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + task.files_changed.join(', ');
+        meta.appendChild(files);
+      }
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -558,28 +579,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById('start').onclick = function () {
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, max cost must be a finite number >= 0');
       return;
     }
     connect({
       goal: goalEl.value,
       resume: false,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd
     });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, max cost must be a finite number >= 0');
       return;
     }
     connect({
       goal: '',
       resume: true,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd
     });
   };
   document.getElementById('stop').onclick = function () {
