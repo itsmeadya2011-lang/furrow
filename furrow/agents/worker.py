@@ -966,11 +966,12 @@ def _is_dangerous_segment(segment: str, workspace: Path, depth: int = 0) -> bool
             elif _interpreter_kind(name) is not None:
                 if _has_inline_code_flag(name, args):
                     return True
-            elif name in _WRAPPER_PROGRAMS or name == "xargs":
-                # Defensive: wrappers are normally unwrapped above, but if one
-                # survives, analyze the remaining command instead of trusting it.
-                if _text_is_denied(" ".join([name, *args]), workspace, depth + 1):
-                    return True
+            # Defensive: wrappers are normally unwrapped above, but if one
+            # survives, analyze the remaining command instead of trusting it.
+            elif name in _WRAPPER_PROGRAMS and _text_is_denied(
+                " ".join([name, *args]), workspace, depth + 1
+            ):
+                return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):
