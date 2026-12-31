@@ -418,6 +418,26 @@ def _is_dangerous_cd(args: list[str], workspace: Path) -> bool:
     return not _target_inside_workspace(resolved, workspace)
 
 
+def _shell_script_from_args(name: str, args: list[str]) -> str | None:
+    """Return the script of an already-tokenized ``shell -c <script>`` invocation.
+
+    This is the argument-list form of :func:`_shell_script_argument`, used when
+    the effective program and its arguments are already known (notably behind
+    ``xargs``, where re-joining and re-tokenizing the text could lose quoting
+    or newlines in the script).
+    """
+    if name not in _SHELL_PROGRAMS:
+        return None
+    for index, token in enumerate(args):
+        if token == "--":
+            break
+        if token == "-c":
+            return args[index + 1] if index + 1 < len(args) else ""
+        if _is_short_flag_cluster(token) and "c" in token[1:]:
+            return args[index + 1] if index + 1 < len(args) else ""
+    return None
+
+
 def _shell_script_argument(segment: str) -> str | None:
     """Return the script of a ``shell -c <script>`` segment, or ``None``.
 
@@ -431,16 +451,7 @@ def _shell_script_argument(segment: str) -> str | None:
     if parsed is None:
         return None
     name, args = parsed
-    if name not in _SHELL_PROGRAMS:
-        return None
-    for index, token in enumerate(args):
-        if token == "--":
-            break
-        if token == "-c":
-            return args[index + 1] if index + 1 < len(args) else ""
-        if _is_short_flag_cluster(token) and "c" in token[1:]:
-            return args[index + 1] if index + 1 < len(args) else ""
-    return None
+    return _shell_script_from_args(name, args)
 
 
 def _interpreter_kind(name: str) -> str | None:
@@ -883,8 +894,13 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
-def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
-    """Report whether a single command segment violates the command policy."""
+def _is_dangerous_segment(segment: str, workspace: Path, depth: int = 0) -> bool:
+    """Report whether a single command segment violates the command policy.
+
+    *depth* bounds the recursive analysis of the command that ``xargs`` will
+    run (see the xargs branch below) so a hidden script cannot recurse
+    indefinitely.
+    """
     normalized = _normalize_command(segment)
     if not normalized:
         return False
@@ -923,10 +939,38 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         # xargs: it runs an effective command read from stdin, so the visible
         # command line carries no targets. Deny when that command is
         # destructive or path-writing, even when xargs has no visible operands.
-        if program == "xargs" and (
-            name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")
-        ):
-            return True
+        if program == "xargs":
+            if name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs."):
+                return True
+            if name == "find" and _is_destructive_find(args):
+                return True
+            # ``_program_and_args`` already unwraps wrappers, but a shell or an
+            # interpreter can still run a hidden script that carries no target
+            # on the xargs line (``xargs sh -c 'rm -rf /'``,
+            # ``xargs python3 -c ...``). Inspect that hidden command directly -
+            # the script/args are used as tokenized, not re-joined, so quoting
+            # and newlines inside the script are preserved - and fail closed
+            # past the recursion depth so nested hiding cannot bypass the guard.
+            if depth >= _MAX_SUBSTITUTION_DEPTH:
+                # Fail closed: a hidden command past the inspection depth is
+                # not analyzed, so treat it as dangerous.
+                return True
+            if name in _SHELL_PROGRAMS:
+                script = _shell_script_from_args(name, args)
+                if (
+                    script is not None
+                    and script.strip()
+                    and _text_is_denied(script, workspace, depth + 1)
+                ):
+                    return True
+            elif _interpreter_kind(name) is not None:
+                if _has_inline_code_flag(name, args):
+                    return True
+            elif name in _WRAPPER_PROGRAMS or name == "xargs":
+                # Defensive: wrappers are normally unwrapped above, but if one
+                # survives, analyze the remaining command instead of trusting it.
+                if _text_is_denied(" ".join([name, *args]), workspace, depth + 1):
+                    return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):
@@ -948,7 +992,7 @@ def _text_is_denied(text: str, workspace: Path, depth: int) -> bool:
         return True
     # Every segment of the text is checked on its own.
     for segment in _split_command_segments(text):
-        if _is_dangerous_segment(segment, workspace):
+        if _is_dangerous_segment(segment, workspace, depth):
             return True
         # A shell invoked with ``-c`` runs its script argument, which is not a
         # separate segment: inspect it recursively with the same rules.

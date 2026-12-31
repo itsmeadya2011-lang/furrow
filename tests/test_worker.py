@@ -1250,6 +1250,37 @@ def test_is_command_denied_wrapper_long_options(tmp_path):
         assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
 
 
+def test_is_command_denied_xargs_hides_inline_commands(tmp_path):
+    """``xargs`` runs the command that follows its options from stdin.
+
+    Wrappers are unwrapped, but a shell/interpreter can hide a destructive
+    command in an inline script and ``find`` can hide a destructive action, so
+    the effective command is inspected too. Benign effective commands (read-only
+    find, a benign shell script, a script-file interpreter) stay allowed.
+    """
+    denied_commands = [
+        "xargs sh -c 'rm -rf /'",
+        "xargs bash -c 'chmod -R 777 /'",
+        "xargs python3 -c 'import os; os.remove(\"/etc/passwd\")'",
+        "xargs perl -e 'unlink q{/etc/passwd}'",
+        "xargs find / -delete",
+        "xargs find / -name '*.py' -exec rm {} +",
+        "xargs -I{} sh -c 'rm -rf /'",
+        "xargs timeout 5 sh -c 'rm -rf /'",
+    ]
+    allowed_commands = [
+        "xargs grep foo",
+        "xargs pytest -q",
+        "xargs find . -name '*.py'",
+        "xargs sh -c 'echo hi'",
+        "xargs python3 script.py",
+    ]
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_cp_mv_install_write_paths(tmp_path):
     """``cp``/``mv``/``install`` destinations must stay in the workspace.
 
