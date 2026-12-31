@@ -18,6 +18,7 @@ EXPECTED_TOOL_NAMES = {
     "search",
     "delete_file",
     "run_command",
+    "move_file",
 }
 
 
@@ -36,9 +37,9 @@ def test_prompts_are_non_empty_strings():
     assert isinstance(WORKER_SYSTEM, str) and WORKER_SYSTEM
 
 
-def test_worker_tools_is_a_list_of_six_tools():
+def test_worker_tools_is_a_list_of_seven_tools():
     assert isinstance(WORKER_TOOLS, list)
-    assert len(WORKER_TOOLS) == 6
+    assert len(WORKER_TOOLS) == 7
 
     names = [tool["name"] for tool in WORKER_TOOLS]
     assert set(names) == EXPECTED_TOOL_NAMES

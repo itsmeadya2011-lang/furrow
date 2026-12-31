@@ -1,7 +1,7 @@
 """Optional tools that extend the worker's built-in tool set.
 
-The worker already has six built-in tools: ``read_file``, ``write_file``,
-``list_files``, ``search``, ``delete_file`` and ``run_command``. A plugin adds
+The worker already has seven built-in tools: ``read_file``, ``write_file``,
+``list_files``, ``search``, ``delete_file``, ``run_command`` and ``move_file``. A plugin adds
 further tools without forking the agent, for example a tool that queries an
 internal API or runs a project-specific linter.
 

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import shlex
 import signal
 from collections.abc import Sequence
@@ -1159,6 +1160,10 @@ class WorkerAgent:
             )
         if name == "delete_file":
             return await self._delete_file(str(args.get("path", "")))
+        if name == "move_file":
+            return await self._move_file(
+                str(args.get("source", "")), str(args.get("destination", ""))
+            )
         return f"unknown tool: {name}"
 
     @staticmethod
@@ -1327,6 +1332,28 @@ class WorkerAgent:
         rel = str(candidate.relative_to(self.workspace.resolve()))
         self.files_changed.add(rel)
         return f"deleted {path}"
+
+    async def _move_file(self, source: str, destination: str) -> str:
+        src = resolve_in_workspace(self.workspace, source)
+        if src is None:
+            return "error: path escapes workspace"
+        dst = resolve_in_workspace(self.workspace, destination)
+        if dst is None:
+            return "error: path escapes workspace"
+        if not src.exists():
+            return "error: source not found"
+        if dst.exists():
+            return "error: destination already exists"
+        if src.is_dir() and not src.is_symlink():
+            return "error: source is a directory"
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.move, str(src), str(dst))
+        except OSError as exc:
+            return f"error: {exc}"
+        rel = str(dst.relative_to(self.workspace.resolve()))
+        self.files_changed.add(rel)
+        return f"moved {source} to {destination}"
 
     async def _run_command(self, command: str) -> str:
         if not command.strip():
