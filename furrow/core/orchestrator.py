@@ -390,20 +390,21 @@ class Orchestrator:
                 self._accumulate_usage()
                 break
             skipped = bool(getattr(test_result, "skipped", False))
+            passed = bool(getattr(test_result, "passed", False))
             if not skipped:
                 self._tests_run += 1
             self.event_bus.emit(
                 Event(
                     type=EventType.TEST_FINISHED,
-                    data={"passed": test_result.passed, "summary": test_result.summary},
+                    data={"passed": passed, "summary": test_result.summary},
                 )
             )
             summary = self._escape(self._one_line(test_result.summary))
-            if test_result.passed:
+            if passed:
                 self._say(f"[green]Tests passed: {summary}[/green]")
             else:
                 self._say(f"[red]Tests failed: {summary}[/red]")
-            self._last_test_passed = test_result.passed
+            self._last_test_passed = passed
             self._tests_skipped = skipped
             self._last_summary = test_result.summary
             if skipped:
@@ -412,7 +413,7 @@ class Orchestrator:
                 # does not chase a test runner that does not exist.
                 self.goal = self.original_goal
                 self._feedback = ""
-            elif not test_result.passed:
+            elif not passed:
                 failures = [f for f in test_result.failures if f and f.strip()]
                 if not failures:
                     failures = [
@@ -431,7 +432,7 @@ class Orchestrator:
                     f"{t.id}: {self._clip(t.description, 60)} ({t.status})"
                     for t in self.tasks
                 ],
-                tests_passed=test_result.passed, test_summary=test_result.summary,
+                tests_passed=passed, test_summary=test_result.summary,
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 usage=cycle_usage,
             ))
@@ -440,7 +441,7 @@ class Orchestrator:
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
-            no_signal = (not test_result.passed) or skipped
+            no_signal = (not passed) or skipped
             guard_tripped = False
             if no_signal and sig == self._prev_sig:
                 self._no_progress += 1
@@ -450,7 +451,7 @@ class Orchestrator:
                     )
                     guard_tripped = True
             else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
+                if sig != self._prev_sig or (passed and not skipped):
                     self._no_progress = 0
                 self._prev_sig = sig
 
@@ -458,7 +459,7 @@ class Orchestrator:
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
-                             last_passed=test_result.passed, last_skipped=skipped,
+                             last_passed=passed, last_skipped=skipped,
                              last_summary=test_result.summary)
             try:
                 self.state_store.save(state)

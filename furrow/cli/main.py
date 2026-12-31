@@ -469,6 +469,9 @@ def start(
             sys.exit(1)
         goal = state.original_goal or state.goal
     elif goal is None:
+        if not sys.stdin.isatty():
+            click.secho("Goal is required (no TTY available to prompt). Pass a goal argument.", fg="red")
+            sys.exit(1)
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
@@ -805,6 +808,12 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command()
+def version() -> None:
+    """Print the Furrow version and exit."""
+    click.echo(f"furrow {__version__}")
 
 
 if __name__ == "__main__":

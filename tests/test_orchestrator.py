@@ -2164,3 +2164,38 @@ async def test_resume_stops_immediately_when_persisted_cost_exceeds_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.7)
+
+
+@pytest.mark.asyncio
+async def test_tester_result_missing_passed_and_skipped_is_handled(
+    tmp_path, monkeypatch
+):
+    """The orchestrator must not crash when a tester result lacks ``passed``
+    or ``skipped`` attributes: missing values default to False (not passed,
+    not skipped)."""
+
+    class MinimalResult:
+        """A tester result with only ``summary`` and ``failures``."""
+
+        def __init__(self, summary: str = "", failures=None) -> None:
+            self.summary = summary
+            self.failures = failures or []
+
+    class FW(FakeWorker):
+        async def run(self):
+            return WorkerResult(summary="did t1", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester()
+    # Replace the tester's return with a minimal object lacking passed/skipped.
+    async def run_minimal(goal, tasks):
+        return MinimalResult(summary="ok", failures=[])
+    orch.tester.run = run_minimal
+    result = await orch.run()
+    # Missing passed -> treated as not passed; missing skipped -> tests_run counts.
+    assert result.passed is False
+    assert result.tests_run == 1

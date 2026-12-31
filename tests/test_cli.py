@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -16,7 +17,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
-from furrow.cli.main import _execute, _run_settings, main
+from furrow.cli.main import __version__, _execute, _run_settings, main
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import HistoryEntry, RunState, StateStore
 
@@ -115,18 +116,22 @@ def _make_result(**kwargs: Any) -> RunResult:
     return result
 
 
-def test_start_requires_goal_prompt(
+def test_start_requires_goal_prompt_non_tty(
     runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
+    """Without a TTY, a missing goal is a hard error (no interactive prompt)."""
     result = runner.invoke(main, ["start"], input="")
 
-    assert "Enter your goal for Furrow" in result.output
+    assert result.exit_code == 1
+    assert "Goal is required" in result.output
     assert fake_orchestrator.init_kwargs == {}
 
 
 def test_start_prompts_and_uses_the_typed_goal(
-    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], monkeypatch
 ) -> None:
+    """With a TTY, a missing goal prompts interactively."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     result = runner.invoke(main, ["start"], input="build a thing\n")
 
     assert result.exit_code == 0
@@ -1734,3 +1739,19 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+def test_version_command_prints_version(runner: CliRunner) -> None:
+    """`furrow version` prints the package version and exits 0."""
+    result = runner.invoke(main, ["version"])
+
+    assert result.exit_code == 0
+    assert f"furrow {__version__}" in result.output
+
+
+def test_version_flag_also_prints_version(runner: CliRunner) -> None:
+    """`furrow --version` prints the package version and exits 0."""
+    result = runner.invoke(main, ["--version"])
+
+    assert result.exit_code == 0
+    assert f"furrow {__version__}" in result.output
