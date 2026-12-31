@@ -609,7 +609,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
@@ -715,8 +715,12 @@ class Orchestrator:
 
         Emits an ERROR event, records the stopped reason and the run error, and
         bumps the cycle count back so a resume replans from the last persisted
-        cycle. The rejected plan is never merged, so `self.tasks` is left
-        untouched and nothing is executed.
+        cycle. When rejected for a plan-level problem (duplicate task ids or a
+        dependency cycle in the plan itself) this runs before :meth:`_merge_plan`,
+        so `self.tasks` is left untouched. When rejected because :meth:`_plan_waves`
+        finds unschedulable tasks, :meth:`_merge_plan` has already run and
+        `self.tasks` reflects the merged plan with the unschedulable tasks marked
+        blocked. Nothing is executed either way.
 
         Unlike a normal cycle, no task ran and no history entry was written, but
         the rejection IS persisted: a RunState carrying the stopped reason is
