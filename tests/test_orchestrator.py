@@ -871,6 +871,33 @@ async def test_blocked_dep_counted_in_tasks_blocked(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_blocked_task_is_not_executed_and_blocks_dependents(tmp_path, monkeypatch):
+    """A task already blocked in a prior cycle is terminal and blocks dependents."""
+    calls = []
+
+    class TrackingWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", TrackingWorker)
+    blocked = TaskModel(id="1", description="one", status="blocked")
+    pending = TaskModel(id="2", description="two", dependencies=["1"])
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.tasks = [blocked, pending]
+    orch.planner = FakePlanner(tasks=[blocked, pending])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == [], "neither a blocked task nor its dependent may run"
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["1"].status == "blocked"
+    assert by_id["2"].status == "blocked"
+    assert result.tasks_blocked == 2
+
+
+@pytest.mark.asyncio
 async def test_status_reports_blocked_task_count(tmp_path, monkeypatch):
     """The live status snapshot exposes the number of blocked tasks."""
 
