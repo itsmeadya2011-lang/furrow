@@ -608,6 +608,12 @@ class Orchestrator:
                         pt.status = "pending"
                 elif old.status == "blocked":
                     pt.status = "blocked"
+                elif old.status == "skipped":
+                    if unchanged:
+                        pt.status = "skipped"
+                        self._skip_ids.add(pt.id)
+                    else:
+                        pt.status = "pending"
                 else:
                     pt.status = "pending"
                 old.description = pt.description
@@ -962,6 +968,18 @@ class Orchestrator:
                         Event(
                             type=EventType.LOG,
                             message=f"task {t.id} already failed - not retrying",
+                        )
+                    )
+                    unavailable.add(t.id)
+                    continue
+                if t.status == "blocked":
+                    # A task blocked in an earlier cycle stays blocked: its
+                    # dependency never produced output, so it cannot run. Treat
+                    # it like a failed task so dependents are blocked too.
+                    self.event_bus.emit(
+                        Event(
+                            type=EventType.LOG,
+                            message=f"task {t.id} already blocked - not executing",
                         )
                     )
                     unavailable.add(t.id)
