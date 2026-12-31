@@ -170,6 +170,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span>state <b id="state">idle</b></span>
     <span id="stopped-reason" class="reason"></span>
     <span>usage <b id="usage">0 calls, 0 tokens</b></span>
+    <span>tests <b id="tests-run">0</b></span>
+    <span>blocked <b id="blocked-tasks">0</b></span>
   </div>
 </div>
 <pre id="log"></pre>
@@ -186,6 +188,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const stateEl = document.getElementById('state');
   const stoppedReasonEl = document.getElementById('stopped-reason');
   const usageEl = document.getElementById('usage');
+  const testsRunEl = document.getElementById('tests-run');
+  const blockedTasksEl = document.getElementById('blocked-tasks');
   const historyListEl = document.getElementById('history-list');
   let socket = null;
   let lastSummary = null;
@@ -272,6 +276,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const cost = Number(usage.cost_usd) || 0;
     usageEl.textContent = calls + ' calls, ' + total + ' tokens' +
       (cost > 0 ? ', $' + cost.toFixed(6) : '');
+    const testsRun = (status && status.tests_run !== undefined)
+      ? status.tests_run
+      : (result && result.tests_run !== undefined ? result.tests_run : 0);
+    testsRunEl.textContent = String(testsRun);
+    const blocked = (status && status.tasks_blocked !== undefined)
+      ? status.tasks_blocked
+      : (result && result.tasks_blocked !== undefined ? result.tasks_blocked : 0);
+    blockedTasksEl.textContent = String(blocked);
   }
 
   function renderTasks(tasks) {

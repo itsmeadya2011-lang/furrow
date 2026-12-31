@@ -216,6 +216,7 @@ class Orchestrator:
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
             "tests_run": self._tests_run,
+            "tasks_blocked": sum(1 for t in self.tasks if t.status == "blocked"),
             "error": self._run_error or None,
             "no_progress": self._no_progress,
             "prev_sig": self._prev_sig,

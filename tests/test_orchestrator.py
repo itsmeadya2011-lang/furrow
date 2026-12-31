@@ -284,6 +284,27 @@ async def test_dependency_ordering(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_all_three_dependency_waves_execute(tmp_path, monkeypatch):
+    """A three-wave plan runs every wave, not just the first one."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="1", description="one"),
+        TaskModel(id="2", description="two", dependencies=["1"]),
+        TaskModel(id="3", description="three", dependencies=["2"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.passed is True
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["1"].status == "completed"
+    assert by_id["2"].status == "completed"
+    assert by_id["3"].status == "completed"
+
+
+@pytest.mark.asyncio
 async def test_failed_dep_blocked(tmp_path, monkeypatch):
     class FW(FakeWorker):
         async def run(self):
@@ -847,6 +868,34 @@ async def test_blocked_dep_counted_in_tasks_blocked(tmp_path, monkeypatch):
     t2o = next(t for t in orch.tasks if t.id == "2")
     assert t2o.status == "blocked"
     assert result.tasks_blocked > 0
+
+
+@pytest.mark.asyncio
+async def test_status_reports_blocked_task_count(tmp_path, monkeypatch):
+    """The live status snapshot exposes the number of blocked tasks."""
+
+    class FW(FakeWorker):
+        async def run(self):
+            if self.task.id == "1":
+                self.task.status = "failed"
+                return WorkerResult(summary="fail", success=False, files_changed=[])
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FW)
+    orch = Orchestrator(
+        goal="g",
+        settings=make_settings(tmp_path, max_cycles=1, max_task_retries=0),
+        state_store=StateStore(tmp_path / "state.json"),
+    )
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="1", description="one"),
+        TaskModel(id="2", description="two", dependencies=["1"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    await orch.run()
+    status = orch.status()
+    assert status["tasks_blocked"] == 1
+    assert status["tests_run"] == 1
 
 
 @pytest.mark.asyncio
