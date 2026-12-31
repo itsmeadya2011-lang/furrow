@@ -352,11 +352,6 @@ class Orchestrator:
                 break
             self._merge_plan(plan)
             waves = self._plan_waves(plan.tasks)
-            if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
-                plan_error = "dependency cycle"
-            if plan_error is not None:
-                self._reject_plan(plan_error)
-                break
             try:
                 await self._execute(plan, waves)
             except _BudgetExceeded:
@@ -606,7 +601,7 @@ class Orchestrator:
                         # per-version budget; the cumulative ``attempts``
                         # counter keeps counting.
                         pt.status = "pending"
-                elif old.status == "blocked":
+                elif old_status == "blocked":
                     pt.status = "blocked"
                 else:
                     pt.status = "pending"
