@@ -1307,6 +1307,25 @@ async def test_api_stop_cancels_running_task(client: TestClient) -> None:
         server._reset_registry()
 
 
+async def test_api_stop_cancels_a_websocket_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/stop cancels a run started over the websocket."""
+    monkeypatch.setattr("furrow.web.server.Orchestrator", HangingOrchestrator)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x"})
+        assert _wait_until(lambda: server._CURRENT.get("running") is True), (
+            "the websocket run never started"
+        )
+
+        response = client.post("/api/stop")
+
+        assert response.status_code == 200
+        assert response.json() == {"stopped": True}
+        assert server._CURRENT.get("running") is False
+
+
 async def test_api_stop_does_nothing_when_task_already_done(client: TestClient) -> None:
     """POST /api/stop with an already-done task reports stopped False."""
     async def dummy_coro() -> str:

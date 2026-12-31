@@ -129,6 +129,12 @@ A task status comes from the LLM-planned task, so it is untrusted input: the UI 
 
 The web API refuses to start a second run while one is already in progress — both through `POST /api/start` and through the websocket. A resumed run always continues the saved run with its original goal (a goal supplied alongside `resume` is ignored), and resuming without saved state returns an error instead of starting a foreign run. `GET /api/status` also returns the run `error` field (`null` when there is none), which is populated when a run raised or was cancelled.
 
+`POST /api/stop` cancels the run that is currently active — whether it was started
+with `POST /api/start` or with the `WS /ws` endpoint — and returns `200
+{"stopped": true}` when a run was actually cancelled. When no run is in flight it
+returns `200 {"stopped": false, "error": "no run in progress"}`. The web UI's Stop
+button calls this endpoint.
+
 The page also renders the persisted cycle history (newest first, last 10 by default) under the task panels, refreshes when a run finishes, and clears when a new run starts; `GET /api/history?limit=N` returns `history` (newest first, capped 1-100, default 10), `count` (total cycles) and `exists`.
 
 The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0) even though the current UI has no control for it.

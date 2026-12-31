@@ -8,6 +8,8 @@ orchestrator event to the browser:
     GET  /api/history  persisted cycle history (newest first)
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
+    POST /api/stop  cancel the current run (background or websocket) and
+                    report whether a run was actually stopped
     WS   /ws         run a goal and stream its events
 """
 
