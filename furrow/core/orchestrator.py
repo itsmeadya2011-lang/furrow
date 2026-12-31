@@ -347,16 +347,16 @@ class Orchestrator:
             # Validate BEFORE mutating state: an invalid plan must not
             # touch self.tasks (honors "rejected before any task runs").
             plan_error = self._plan_problem(plan.tasks)
+            if plan_error is None:
+                # A dependency cycle makes the plan unexecutable: _plan_waves
+                # leaves some tasks out of every wave when a cycle exists.
+                waves = self._plan_waves(plan.tasks)
+                if sum(len(wave) for wave in waves) < len(plan.tasks):
+                    plan_error = "dependency cycle"
             if plan_error is not None:
                 self._reject_plan(plan_error)
                 break
             self._merge_plan(plan)
-            waves = self._plan_waves(plan.tasks)
-            if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
-                plan_error = "dependency cycle"
-            if plan_error is not None:
-                self._reject_plan(plan_error)
-                break
             try:
                 await self._execute(plan, waves)
             except _BudgetExceeded:

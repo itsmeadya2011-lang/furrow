@@ -30,6 +30,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -622,6 +623,7 @@ class StartRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    plugin_specs: tuple[str, ...] = ()
 
 
 class SocketRequest(BaseModel):
@@ -648,6 +650,7 @@ class SocketRequest(BaseModel):
     tester_model: str | None = None
     test_command: str | None = None
     resume: bool = False
+    plugin_specs: tuple[str, ...] = ()
 
 
 def _reset_registry() -> None:
@@ -890,6 +893,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugin_specs: tuple[str, ...] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -914,12 +918,17 @@ def _build_orchestrator(
         tester_model=tester_model,
         test_command=test_command,
     )
+    try:
+        plugins = load_plugins(plugin_specs)
+    except ValueError as exc:
+        raise ValueError(f"invalid plugin: {exc}") from exc
     return Orchestrator(
         goal=goal,
         settings=run_settings,
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -1013,6 +1022,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugin_specs=request.plugin_specs,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1020,6 +1030,12 @@ async def api_start(request: StartRequest) -> JSONResponse:
         return JSONResponse(
             status_code=400,
             content={"started": False, "error": _describe_validation_error(validation_error)},
+        )
+    except ValueError as exc:
+        # Plugin load errors (invalid spec, duplicate tool name, ...).
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": str(exc)},
         )
     run_task = asyncio.create_task(_run_and_drain(orchestrator, bus))
     _TASKS.add(run_task)
@@ -1106,11 +1122,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugin_specs=request.plugin_specs,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
             # override can never reach the orchestrator.
             await _send_error(websocket, _describe_validation_error(validation_error))
+            return
+        except ValueError as exc:
+            # Plugin load errors.
+            await _send_error(websocket, str(exc))
             return
         run_task = asyncio.create_task(_run_orchestrator(orchestrator))
         _TASKS.add(run_task)
