@@ -22,7 +22,7 @@ import click
 from pydantic import ValidationError
 
 from furrow import __version__
-from furrow.config import RunResult, Settings, settings
+from furrow.config import ModelPricing, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -61,6 +61,7 @@ def _run_settings(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    model_pricing: dict[str, ModelPricing] | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
 
@@ -108,8 +109,44 @@ def _run_settings(
         updates["tester_model"] = tester_model
     if test_command is not None:
         updates["test_command"] = test_command
+    if model_pricing is not None:
+        updates["model_pricing"] = model_pricing
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
+
+
+def _parse_model_pricing(value: str | None) -> dict[str, ModelPricing] | None:
+    """Parse a ``--model-pricing`` JSON string into a pricing override map.
+
+    Returns ``None`` when no override is requested.  Raises ``ValueError`` with a
+    clear message when the string is not valid JSON or does not map model ids to
+    pricing objects with ``input_per_million`` and ``output_per_million`` keys.
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"--model-pricing is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("--model-pricing must be a JSON object mapping model ids to prices")
+    result: dict[str, ModelPricing] = {}
+    for model_id, price in parsed.items():
+        if not isinstance(price, dict):
+            raise ValueError(
+                f"--model-pricing entry for {model_id!r} must be an object with "
+                "input_per_million and output_per_million"
+            )
+        try:
+            result[str(model_id)] = ModelPricing.model_validate(price)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"--model-pricing entry for {model_id!r} is invalid: {exc}"
+            ) from exc
+    return result
 
 
 def _result_line(
@@ -406,6 +443,16 @@ def main() -> None:
     help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
 )
 @click.option(
+    "--model-pricing",
+    type=str,
+    default=None,
+    help=(
+        "Override per-model LLM prices as a JSON object mapping model ids to "
+        '{"input_per_million": ..., "output_per_million": ...}. '
+        "Overrides FURROW_MODEL_PRICING for this run."
+    ),
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -431,9 +478,15 @@ def start(
     worker_model: str | None,
     tester_model: str | None,
     plugin_specs: tuple[str, ...],
+    model_pricing: str | None,
     as_json: bool,
 ) -> None:
     """Start a Furrow run for GOAL (prompted for when omitted)."""
+    try:
+        parsed_pricing = _parse_model_pricing(model_pricing)
+    except ValueError as exc:
+        click.secho(f"Invalid --model-pricing: {exc}", fg="red")
+        sys.exit(1)
     try:
         run_settings = _run_settings(
             model=model,
@@ -452,6 +505,7 @@ def start(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            model_pricing=parsed_pricing,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
@@ -724,6 +778,16 @@ def reset(workspace: Path | None) -> None:
     help="Load a worker tool plugin (module:attribute or a .py file); repeatable.",
 )
 @click.option(
+    "--model-pricing",
+    type=str,
+    default=None,
+    help=(
+        "Override per-model LLM prices as a JSON object mapping model ids to "
+        '{"input_per_million": ..., "output_per_million": ...}. '
+        "Overrides FURROW_MODEL_PRICING for this run."
+    ),
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -747,9 +811,15 @@ def resume(
     worker_model: str | None,
     tester_model: str | None,
     plugin_specs: tuple[str, ...],
+    model_pricing: str | None,
     as_json: bool,
 ) -> None:
     """Resume the persisted Furrow run."""
+    try:
+        parsed_pricing = _parse_model_pricing(model_pricing)
+    except ValueError as exc:
+        click.secho(f"Invalid --model-pricing: {exc}", fg="red")
+        sys.exit(1)
     try:
         run_settings = _run_settings(
             model=model,
@@ -768,6 +838,7 @@ def resume(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            model_pricing=parsed_pricing,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")

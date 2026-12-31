@@ -415,6 +415,38 @@ def test_api_start_without_test_command_keeps_the_default(
     assert fake_orchestrator.init_kwargs["settings"].test_command == server.settings.test_command
 
 
+def test_api_start_applies_model_pricing_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """POST /api/start accepts ``model_pricing`` and applies it to the run."""
+    response = client.post(
+        "/api/start",
+        json={
+            "goal": "build it",
+            "model_pricing": {
+                "claude-sonnet-4": {"input_per_million": 3.0, "output_per_million": 15.0}
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    pricing = fake_orchestrator.init_kwargs["settings"].model_pricing
+    assert "claude-sonnet-4" in pricing
+    assert pricing["claude-sonnet-4"].input_per_million == 3.0
+    assert pricing["claude-sonnet-4"].output_per_million == 15.0
+
+
+def test_api_start_without_model_pricing_keeps_the_default(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Omitting ``model_pricing`` leaves the default untouched (no behavior change)."""
+    response = client.post("/api/start", json={"goal": "build it"})
+
+    assert response.status_code == 200
+    assert fake_orchestrator.init_kwargs["settings"].model_pricing == {}
+
+
 def test_api_start_rejects_a_second_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -610,6 +642,34 @@ def test_websocket_applies_the_test_command_override(
 
     assert fake_orchestrator.instances, "the run must have started"
     assert fake_orchestrator.init_kwargs["settings"].test_command == "pytest -x"
+
+
+def test_websocket_applies_model_pricing_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """The websocket payload accepts ``model_pricing`` and applies it."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {
+                "goal": "g",
+                "model_pricing": {
+                    "claude-sonnet-4": {"input_per_million": 3.0, "output_per_million": 15.0}
+                },
+            }
+        )
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    pricing = fake_orchestrator.init_kwargs["settings"].model_pricing
+    assert "claude-sonnet-4" in pricing
+    assert pricing["claude-sonnet-4"].input_per_million == 3.0
+    assert pricing["claude-sonnet-4"].output_per_million == 15.0
 
 
 def test_websocket_applies_model_and_max_parallel_tasks_overrides(

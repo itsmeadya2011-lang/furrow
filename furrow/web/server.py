@@ -25,7 +25,7 @@ from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from furrow.config import RunResult, Settings, settings
+from furrow.config import ModelPricing, RunResult, Settings, settings
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
@@ -621,6 +621,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    model_pricing: dict[str, ModelPricing] | None = None
     resume: bool = False
 
 
@@ -647,6 +648,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    model_pricing: dict[str, ModelPricing] | None = None
     resume: bool = False
 
 
@@ -698,6 +700,7 @@ def _run_settings(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    model_pricing: dict[str, ModelPricing] | None = None,
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
 
@@ -767,6 +770,8 @@ def _run_settings(
         updates["tester_model"] = tester_model
     if test_command is not None:
         updates["test_command"] = test_command
+    if model_pricing is not None:
+        updates["model_pricing"] = model_pricing
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
 
@@ -890,6 +895,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    model_pricing: dict[str, ModelPricing] | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -913,6 +919,7 @@ def _build_orchestrator(
         worker_model=worker_model,
         tester_model=tester_model,
         test_command=test_command,
+        model_pricing=model_pricing,
     )
     return Orchestrator(
         goal=goal,
@@ -1013,6 +1020,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            model_pricing=request.model_pricing,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1106,6 +1114,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                model_pricing=request.model_pricing,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid

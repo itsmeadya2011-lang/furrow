@@ -1796,3 +1796,82 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+def test_start_model_pricing_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``--model-pricing`` (JSON string) reaches the run settings as a pricing map."""
+    result = runner.invoke(
+        main,
+        [
+            "start",
+            "build a thing",
+            "--workspace",
+            str(tmp_path),
+            "--model-pricing",
+            '{"claude-sonnet-4":{"input_per_million":3.0,"output_per_million":15.0}}',
+        ],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    pricing = run_settings.model_pricing
+    assert "claude-sonnet-4" in pricing
+    assert pricing["claude-sonnet-4"].input_per_million == 3.0
+    assert pricing["claude-sonnet-4"].output_per_million == 15.0
+
+
+def test_start_model_pricing_invalid_json_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An invalid ``--model-pricing`` JSON string is rejected before a run starts."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--model-pricing", "not-json"],
+    )
+
+    assert result.exit_code != 0
+    assert "Invalid --model-pricing" in result.output
+    # No run was started.
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_model_pricing_empty_string_means_none(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """An empty ``--model-pricing`` string means no override (None)."""
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--model-pricing", ""],
+    )
+
+    assert result.exit_code == 0
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.model_pricing == {}
+
+
+def test_resume_model_pricing_reaches_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    """``furrow resume --model-pricing`` applies the override to the resumed run."""
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main,
+        [
+            "resume",
+            "--workspace",
+            str(tmp_path),
+            "--model-pricing",
+            '{"gpt-4o-mini":{"input_per_million":0.15,"output_per_million":0.6}}',
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["resume"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    pricing = run_settings.model_pricing
+    assert "gpt-4o-mini" in pricing
+    assert pricing["gpt-4o-mini"].input_per_million == 0.15
+    assert pricing["gpt-4o-mini"].output_per_million == 0.6
