@@ -174,12 +174,17 @@ def _print_summary(result: RunResult) -> None:
 def _persisted_error(state: RunState) -> str | None:
     """Return the persisted hard error, if the run ended in one.
 
-    A run that ended with a planner/execution/tester failure or a rejected
-    plan is an error even when no test ran, so the status output must not
-    fall back to "NOT RUN". Benign stop reasons (max cycles, goal complete,
-    cancellation) are not errors.
+    Newer state files store the error explicitly; older ones only carry the
+    prefixed stopped reason, which is still inspected as a fallback. A run
+    that ended with a planner/execution/tester failure or a rejected plan is
+    an error even when no test ran, so the status output must not fall back to
+    "NOT RUN". Benign stop reasons (max cycles, goal complete, cancellation)
+    are not errors.
     """
     reason = str(getattr(state, "stopped_reason", "") or "")
+    explicit = getattr(state, "error", None)
+    if explicit:
+        return str(explicit)
     for prefix in ("plan rejected:", "planner failed:", "execute failed:", "tester failed:"):
         if reason.startswith(prefix):
             return reason

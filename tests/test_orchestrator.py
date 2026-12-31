@@ -1459,6 +1459,27 @@ async def test_dependency_cycle_blocks_tasks_instead_of_hanging(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_rejected_plan_persists_the_error_explicitly(tmp_path, monkeypatch):
+    """A hard error is stored in the state's explicit ``error`` field."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="dup", description="first"),
+        TaskModel(id="dup", description="second"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.error == result.stopped_reason
+    st = store.load()
+    assert st is not None
+    assert st.error == result.error
+    assert st.error is not None
+    assert "duplicate task ids" in st.error
+
+
+@pytest.mark.asyncio
 async def test_dependency_cycle_is_rejected_before_execution(tmp_path, monkeypatch):
     calls = []
 

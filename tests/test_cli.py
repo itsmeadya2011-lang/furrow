@@ -144,6 +144,68 @@ def test_start_blank_goal_exits_with_error(
     assert fake_orchestrator.init_kwargs == {}
 
 
+def test_status_json_includes_the_persisted_error(runner: CliRunner, tmp_path: Path) -> None:
+    """``status --json`` exposes the explicitly persisted hard error."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="planner failed: boom",
+        error="planner failed: boom",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--json", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["state"]["error"] == "planner failed: boom"
+    assert payload["state"]["stopped_reason"] == "planner failed: boom"
+
+
+def test_status_human_legacy_error_is_inferred_from_stopped_reason(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """Older state files without an ``error`` field still report a hard error."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="tester failed: boom",
+    )
+    state_path = tmp_path / ".furrow" / "state.json"
+    StateStore(state_path).save(state)
+    # Simulate a state file written before the explicit ``error`` field existed.
+    raw = json.loads(state_path.read_text(encoding="utf-8"))
+    raw.pop("error", None)
+    state_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Error: tester failed: boom" in result.output
+
+
+def test_status_prefers_the_explicit_error_over_a_benign_stopped_reason(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """An explicit hard error outranks a benign stopped reason."""
+    state = RunState(
+        goal="ship it",
+        original_goal="ship it",
+        cycles=1,
+        stopped_reason="goal complete",
+        error="planner failed: boom",
+    )
+    StateStore(tmp_path / ".furrow" / "state.json").save(state)
+
+    result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Error: planner failed: boom" in result.output
+    assert "ERROR - run stopped with an error." in result.output
+
+
 def test_status_without_state(runner: CliRunner, tmp_path: Path) -> None:
     result = runner.invoke(main, ["status", "--workspace", str(tmp_path)])
 

@@ -132,3 +132,157 @@ async def test_emit_async_delivers_event_to_subscribers() -> None:
     await bus.emit_async(event)
     got = await queue.get()
     assert got is event
+
+
+def test_fill_to_capacity_drops_nothing_and_keeps_every_event() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    events = [Event(type=EventType.LOG, message=str(i)) for i in range(MAX_QUEUE_SIZE)]
+    for event in events:
+        bus.emit(event)
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    assert bus.dropped_count == 0
+    assert bus.dropped_for(queue) == 0
+    drained = [queue.get_nowait() for _ in range(MAX_QUEUE_SIZE)]
+    assert [event.message for event in drained] == [event.message for event in events]
+
+
+def test_single_overflow_drops_oldest_and_counts_once() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    for i in range(MAX_QUEUE_SIZE):
+        bus.emit(Event(type=EventType.LOG, message=str(i)))
+    newest = Event(type=EventType.LOG, message="newest")
+    bus.emit(newest)
+    assert bus.dropped_count == 1
+    assert bus.dropped_for(queue) == 1
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    drained = [queue.get_nowait() for _ in range(MAX_QUEUE_SIZE - 1)]
+    assert drained[0].message == "1"
+    assert drained[-1].message == str(MAX_QUEUE_SIZE - 1)
+    assert queue.get_nowait() is newest
+
+
+def test_overflow_drops_oldest_and_preserves_fifo_order() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    overflow = 17
+    events = [Event(type=EventType.LOG, message=str(i)) for i in range(MAX_QUEUE_SIZE + overflow)]
+    for event in events:
+        bus.emit(event)
+    assert bus.dropped_count == overflow
+    assert bus.dropped_for(queue) == overflow
+    assert queue.qsize() == MAX_QUEUE_SIZE
+    drained = [queue.get_nowait() for _ in range(MAX_QUEUE_SIZE)]
+    assert [event.message for event in drained] == [
+        str(i) for i in range(overflow, MAX_QUEUE_SIZE + overflow)
+    ]
+    assert drained[0] is events[overflow]
+    assert drained[-1] is events[-1]
+
+
+def test_drop_counters_are_per_subscriber_and_total_is_sum() -> None:
+    bus = EventBus()
+    queues = [bus.subscribe() for _ in range(3)]
+    for _ in range(MAX_QUEUE_SIZE + 4):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    for queue in queues:
+        assert bus.dropped_for(queue) == 4
+    assert bus.dropped_count == 12
+    assert bus.dropped_count == sum(bus.dropped_for(queue) for queue in queues)
+
+
+def test_only_overflowing_subscriber_accrues_drops() -> None:
+    bus = EventBus()
+    slow = bus.subscribe()
+    fast = bus.subscribe()
+    for i in range(MAX_QUEUE_SIZE):
+        bus.emit(Event(type=EventType.LOG, message=str(i)))
+    assert bus.dropped_count == 0
+    while not fast.empty():
+        fast.get_nowait()
+    for _ in range(5):
+        bus.emit(Event(type=EventType.LOG, message="overflow"))
+    assert bus.dropped_count == 5
+    assert bus.dropped_for(slow) == 5
+    assert bus.dropped_for(fast) == 0
+    assert fast.qsize() == 5
+    assert slow.qsize() == MAX_QUEUE_SIZE
+
+
+def test_drop_count_is_historical_not_recomputed_on_drain() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    for _ in range(MAX_QUEUE_SIZE + 6):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_count == 6
+    assert bus.dropped_for(queue) == 6
+    while not queue.empty():
+        queue.get_nowait()
+    assert queue.empty()
+    bus.emit(Event(type=EventType.LOG, message="after-drain"))
+    assert bus.dropped_count == 6
+    assert bus.dropped_for(queue) == 6
+
+
+def test_unsubscribe_stops_delivery_even_when_queue_is_full() -> None:
+    bus = EventBus()
+    queue = bus.subscribe()
+    for _ in range(MAX_QUEUE_SIZE + 3):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_count == 3
+    bus.unsubscribe(queue)
+    for _ in range(50):
+        bus.emit(Event(type=EventType.LOG, message="after-unsubscribe"))
+    assert bus.subscriber_count == 0
+    assert bus.dropped_count == 3
+    assert queue.qsize() == MAX_QUEUE_SIZE
+
+
+def test_repeated_unsubscribe_is_idempotent() -> None:
+    bus = EventBus()
+    first = bus.subscribe()
+    second = bus.subscribe()
+    event = Event(type=EventType.LOG, message="x")
+    bus.unsubscribe(first)
+    bus.unsubscribe(first)
+    assert bus.subscriber_count == 1
+    bus.emit(event)
+    assert first.empty()
+    assert second.get_nowait() is event
+
+
+def test_unsubscribe_then_resubscribe_accounting() -> None:
+    bus = EventBus()
+    old = bus.subscribe()
+    for _ in range(MAX_QUEUE_SIZE + 2):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_count == 2
+    bus.unsubscribe(old)
+    assert bus.subscriber_count == 0
+    assert bus.dropped_count == 2
+    fresh = bus.subscribe()
+    assert fresh.qsize() == 0
+    assert bus.dropped_for(fresh) == 0
+    for _ in range(MAX_QUEUE_SIZE + 1):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_for(fresh) == 1
+    assert bus.dropped_count == 3
+
+
+def test_clear_drops_subscribers_but_keeps_cumulative_drop_count() -> None:
+    bus = EventBus()
+    bus.subscribe()
+    for _ in range(MAX_QUEUE_SIZE + 3):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_count == 3
+    bus.clear()
+    assert bus.subscriber_count == 0
+    assert bus.dropped_count == 3
+    fresh = bus.subscribe()
+    assert fresh.qsize() == 0
+    assert bus.dropped_for(fresh) == 0
+    for _ in range(MAX_QUEUE_SIZE + 1):
+        bus.emit(Event(type=EventType.LOG, message="flood"))
+    assert bus.dropped_for(fresh) == 1
+    assert bus.dropped_count == 4

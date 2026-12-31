@@ -189,6 +189,7 @@ class Orchestrator:
             last_skipped=self._tests_skipped,
             last_summary=self._last_summary,
             stopped_reason=self._stopped_reason,
+            error=self._run_error or None,
         )
         try:
             self.state_store.save(state)
@@ -459,7 +460,8 @@ class Orchestrator:
                              usage=self._usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
-                             last_summary=test_result.summary)
+                             last_summary=test_result.summary,
+                             error=self._run_error or None)
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:
@@ -553,6 +555,7 @@ class Orchestrator:
             last_skipped=last_skipped,
             last_summary=last_summary,
             stopped_reason="run cancelled",
+            error=self._run_error or None,
         )
         try:
             self.state_store.save(state)
@@ -733,7 +736,8 @@ class Orchestrator:
                          usage=self._usage, no_progress=self._no_progress,
                          prev_sig=self._prev_sig, tests_run=self._tests_run,
                          last_passed=None, last_skipped=False, last_summary="",
-                         stopped_reason=self._stopped_reason)
+                         stopped_reason=self._stopped_reason,
+                         error=self._run_error or None)
         try:
             self.state_store.save(state)
         except asyncio.CancelledError:

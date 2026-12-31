@@ -120,6 +120,11 @@ class RunState(BaseModel):
     last_skipped: bool = False
     last_summary: str = ""
     stopped_reason: str = ""
+    # Explicit hard error, persisted alongside the stopped reason so consumers
+    # (CLI status/history JSON, scripts) do not have to infer it from a
+    # prefix. Older state files omit it and default to None; the CLI still
+    # falls back to inspecting ``stopped_reason``.
+    error: str | None = None
 
 
 def state_path_for(
