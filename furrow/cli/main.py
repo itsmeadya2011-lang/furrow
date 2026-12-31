@@ -469,7 +469,15 @@ def start(
             sys.exit(1)
         goal = state.original_goal or state.goal
     elif goal is None:
-        goal = click.prompt("Enter your goal for Furrow")
+        # Read the goal from stdin when it is piped (non-interactive / scheduled
+        # usage); otherwise fall back to an interactive prompt.
+        if not sys.stdin.isatty():
+            goal = sys.stdin.read().strip()
+            if not goal:
+                click.secho("Goal cannot be empty.", fg="red")
+                raise SystemExit(1)
+        else:
+            goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
         click.secho("Goal cannot be empty.", fg="red")
         raise SystemExit(1)

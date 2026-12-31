@@ -314,6 +314,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
 
+      const filesChanged = (task.files_changed || []).slice(0, 5);
+      if (filesChanged.length) {
+        const files = document.createElement('span');
+        files.textContent = 'files: ' + filesChanged.join(', ') +
+          ((task.files_changed || []).length > 5 ? '…' : '');
+        meta.appendChild(files);
+      }
+
       panel.appendChild(head);
       panel.appendChild(desc);
       panel.appendChild(meta);
