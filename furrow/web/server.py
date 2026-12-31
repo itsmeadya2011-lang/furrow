@@ -6,6 +6,7 @@ orchestrator event to the browser:
     GET  /            single page UI (inline HTML/CSS/JS)
     GET  /api/state  persisted run state
     GET  /api/history  persisted cycle history (newest first)
+    GET  /api/health  health check for operational monitoring
     GET  /api/status status of the currently active run
     POST /api/start  start a background run
     POST /api/stop  cancel the current run (background or websocket) and
@@ -18,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 import uvicorn
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
@@ -30,6 +31,8 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
+from furrow import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +316,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const attempts = document.createElement('span');
       attempts.textContent = 'attempts: ' + (Number(task.attempts) || 0);
       meta.appendChild(attempts);
+      const filesChanged = (task.files_changed && task.files_changed.length)
+        ? ' [' + task.files_changed.join(', ') + ']'
+        : '';
+      const filesEl = document.createElement('span');
+      filesEl.textContent = filesChanged;
+      meta.appendChild(filesEl);
 
       panel.appendChild(head);
       panel.appendChild(desc);
@@ -621,6 +630,7 @@ class StartRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugins: list[str] = Field(default_factory=list)
     resume: bool = False
 
 
@@ -647,6 +657,7 @@ class SocketRequest(BaseModel):
     worker_model: str | None = None
     tester_model: str | None = None
     test_command: str | None = None
+    plugins: list[str] = Field(default_factory=list)
     resume: bool = False
 
 
@@ -890,6 +901,7 @@ def _build_orchestrator(
     worker_model: str | None = None,
     tester_model: str | None = None,
     test_command: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -920,6 +932,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -978,6 +991,21 @@ async def api_status() -> dict[str, Any]:
     }
 
 
+@app.get("/api/health")
+async def api_health() -> dict[str, Any]:
+    """Health check endpoint for operational monitoring.
+
+    Returns a lightweight status indicating the server is up and whether
+    a run is currently in progress. No state file is read and no LLM
+    client is touched, so this endpoint is safe to poll frequently.
+    """
+    return {
+        "status": "ok",
+        "running": bool(_CURRENT.get("running")),
+        "version": __version__,
+    }
+
+
 @app.post("/api/start")
 async def api_start(request: StartRequest) -> JSONResponse:
     """Start a background run for the given goal."""
@@ -993,6 +1021,14 @@ async def api_start(request: StartRequest) -> JSONResponse:
     # narrowed type for the orchestrator call below.
     assert goal is not None
     bus = EventBus()
+    try:
+        plugin_specs = list(request.plugins)
+        plugins = load_plugins(plugin_specs) if plugin_specs else ()
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"started": False, "error": f"invalid plugin: {exc}"},
+        )
     try:
         orchestrator = _build_orchestrator(
             goal,
@@ -1013,6 +1049,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_model=request.worker_model,
             tester_model=request.tester_model,
             test_command=request.test_command,
+            plugins=plugins,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1087,6 +1124,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # narrowed type for the orchestrator call below.
         assert goal is not None
         try:
+            plugin_specs = list(request.plugins)
+            plugins = load_plugins(plugin_specs) if plugin_specs else ()
+        except ValueError as exc:
+            await _send_error(websocket, f"invalid plugin: {exc}")
+            return
+        try:
             orchestrator = _build_orchestrator(
                 goal,
                 request.resume,
@@ -1106,6 +1149,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
                 test_command=request.test_command,
+                plugins=plugins,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
