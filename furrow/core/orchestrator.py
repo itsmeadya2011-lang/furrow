@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -22,6 +23,10 @@ _MAX_TEXT = 120
 
 class _BudgetExceeded(Exception):
     """Internal signal: the run's cost budget was exhausted before a wave started."""
+
+
+class _RuntimeBudgetExceeded(Exception):
+    """Internal signal: the run's wall-clock runtime budget was exhausted."""
 
 
 class Orchestrator:
@@ -71,6 +76,7 @@ class Orchestrator:
         self._persisted_last_summary = ""
         self._resume_rejected = False
         self._resume_stopped_reason = ""
+        self._started_at = time.monotonic()
         if resume:
             # The state file is read exactly once, here: `run()` must not load it
             # again, otherwise the values restored at start-up would be silently
@@ -156,25 +162,26 @@ class Orchestrator:
             return False
         return self._usage.cost_usd >= limit
 
-    def _persist_budget_stop(self) -> None:
-        """Persist the progress made so far with the cost-budget stop reason.
+    def _runtime_budget_exceeded(self) -> bool:
+        """True when the elapsed wall-clock time has reached the configured runtime budget.
+
+        A budget of ``None`` (the default) means "no limit".
+        """
+        limit = self.settings.max_runtime_seconds
+        if limit is None:
+            return False
+        return (time.monotonic() - self._started_at) >= limit
+
+    def _persist_stop(self, reason: str, message: str) -> None:
+        """Persist the progress made so far with a budget stop reason.
 
         The state of the last completed cycle was saved without a stop reason;
-        when the budget is exhausted we want the saved file to explain why the
+        when a budget is exhausted we want the saved file to explain why the
         run ended so `furrow status` and a later resume report the same reason.
         A failed write is reported as an ERROR event and never raises.
         """
-        limit = self.settings.max_cost_usd
-        assert limit is not None, "budget stop requires a configured limit"
-        self.event_bus.emit(
-            Event(
-                type=EventType.ERROR,
-                message=(
-                    f"cost budget exceeded: ${self._usage.cost_usd:.6f} spent of "
-                    f"${limit:.6f}; stopping"
-                ),
-            )
-        )
+        self._stopped_reason = reason
+        self.event_bus.emit(Event(type=EventType.ERROR, message=message))
         state = RunState(
             goal=self.goal,
             original_goal=self.original_goal,
@@ -196,9 +203,6 @@ class Orchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            # The run must still stop even if the rejection could not be
-            # persisted: report the failure (including the path) and do not
-            # emit STATE_SAVED, which would claim the state was saved.
             self.event_bus.emit(
                 Event(type=EventType.ERROR,
                       message=f"could not save state to {self.state_store.path}: {e}")
@@ -206,6 +210,24 @@ class Orchestrator:
         else:
             self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                      data={"path": str(self.state_store.path)}))
+
+    def _persist_budget_stop(self) -> None:
+        limit = self.settings.max_cost_usd
+        assert limit is not None, "budget stop requires a configured limit"
+        self._persist_stop(
+            "cost budget exceeded",
+            f"cost budget exceeded: ${self._usage.cost_usd:.6f} spent of "
+            f"${limit:.6f}; stopping",
+        )
+
+    def _persist_runtime_stop(self) -> None:
+        limit = self.settings.max_runtime_seconds
+        assert limit is not None, "runtime budget stop requires a configured limit"
+        elapsed = time.monotonic() - self._started_at
+        self._persist_stop(
+            "max runtime exceeded",
+            f"max runtime exceeded: {elapsed:.1f}s elapsed of {limit:.1f}s; stopping",
+        )
 
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
@@ -313,6 +335,10 @@ class Orchestrator:
             # ended (or a resume with a pre-spent budget) is evaluated on the
             # full cost, not just the usage accumulated at the last cycle end.
             self._accumulate_usage()
+            if self._runtime_budget_exceeded():
+                self._stopped_reason = "max runtime exceeded"
+                self._persist_runtime_stop()
+                break
             if self._budget_exceeded():
                 self._stopped_reason = "cost budget exceeded"
                 self._persist_budget_stop()
@@ -360,6 +386,12 @@ class Orchestrator:
                 break
             try:
                 await self._execute(plan, waves)
+            except _RuntimeBudgetExceeded:
+                self.cycles -= 1
+                self._accumulate_usage()
+                self._stopped_reason = "max runtime exceeded"
+                self._persist_runtime_stop()
+                break
             except _BudgetExceeded:
                 # The budget was exhausted while a wave was running (or by the
                 # plan/first wave): do not start another wave. The partial cycle
@@ -954,6 +986,8 @@ class Orchestrator:
             # Keep the accumulated usage current between waves so the budget is
             # enforced before each wave, not only once per cycle.
             self._accumulate_usage()
+            if self._runtime_budget_exceeded():
+                raise _RuntimeBudgetExceeded
             if self._budget_exceeded():
                 raise _BudgetExceeded
             runnable = []

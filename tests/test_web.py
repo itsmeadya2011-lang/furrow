@@ -1426,3 +1426,69 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def test_websocket_rejects_a_non_positive_max_duration(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    messages: list[dict[str, Any]] = []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "x", "max_duration_seconds": 0})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "max_duration_seconds" in messages[0]["message"]
+    assert fake_orchestrator.instances == [], "no run may be started"
+    assert server._CURRENT.get("running") is False
+
+
+def test_websocket_applies_a_valid_max_duration_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "max_duration_seconds": 4})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    assert fake_orchestrator.init_kwargs["settings"].max_runtime_seconds == 4
+
+
+def test_run_settings_applies_a_valid_max_duration_override() -> None:
+    run_settings = server._run_settings(max_duration_seconds=2.5)
+    assert run_settings.max_runtime_seconds == 2.5
+
+
+def test_run_settings_rejects_an_out_of_range_max_duration() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        server._run_settings(max_duration_seconds=0)
+
+
+def test_api_start_applies_a_valid_max_duration_override(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    response = client.post("/api/start", json={"goal": "build it", "max_duration_seconds": 2.5})
+
+    assert response.status_code == 200
+    assert fake_orchestrator.init_kwargs["settings"].max_runtime_seconds == 2.5
+
+
+def test_api_start_rejects_a_non_positive_max_duration(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    response = client.post("/api/start", json={"goal": "build it", "max_duration_seconds": 0})
+
+    assert response.status_code == 422
+    assert fake_orchestrator.instances == [], "no run may be started"

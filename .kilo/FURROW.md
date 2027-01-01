@@ -109,3 +109,7 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 - Multi-provider model routing
 - Cost accounting: token accounting is delivered (per-call, per-cycle and per-run counts, persisted in state and printed by the CLI); currency cost estimation is delivered (tracked, persisted, displayed, overridable).
 - Worker tool plugins: delivered (`furrow/plugins.py`, `furrow start --plugin` / `furrow resume --plugin`, with `tests/test_plugins.py`).
+
+## Run budgets
+
+`max_cycles`, `max_cost_usd`, and `max_runtime_seconds` (CLI `--max-cycles`, `--max-cost`, `--max-duration`) bound a run. The runtime budget is checked between cycles and before each dependency wave; a partial cycle is not counted, and the stop is persisted with `stopped_reason` "max runtime exceeded".

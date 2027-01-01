@@ -403,3 +403,41 @@ def test_usage_negative_tokens_still_constructs_estimate_zero() -> None:
     u = Usage(input_tokens=-1000, output_tokens=-500, calls=1)
     assert estimate_cost("gpt-4o", u) == 0.0
 
+
+def test_settings_max_runtime_defaults_to_none():
+    assert Settings(_env_file=None).max_runtime_seconds is None
+
+
+def test_settings_max_runtime_accepts_a_positive_value():
+    assert Settings(_env_file=None, max_runtime_seconds=0.1).max_runtime_seconds == pytest.approx(
+        0.1
+    )
+
+
+def test_settings_max_runtime_rejects_zero_and_negative():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(max_runtime_seconds=0)
+    with pytest.raises(ValidationError):
+        Settings(max_runtime_seconds=-1)
+
+
+def test_settings_max_runtime_rejects_infinite():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(max_runtime_seconds=float("inf"))
+
+
+def test_settings_max_runtime_reads_from_the_environment(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FURROW_MAX_RUNTIME_SECONDS", "1.25")
+    assert Settings(_env_file=None).max_runtime_seconds == pytest.approx(1.25)
+
+
+def test_settings_max_runtime_env_zero_is_rejected(monkeypatch: pytest.MonkeyPatch):
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("FURROW_MAX_RUNTIME_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

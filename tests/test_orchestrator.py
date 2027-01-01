@@ -193,6 +193,16 @@ def _budget_settings(tmp_path, max_cost_usd: float, **kwargs):
     return settings.model_copy(update={"max_cost_usd": max_cost_usd})
 
 
+class _FakeTime:
+    """A controllable stand-in for the ``time`` module in runtime-budget tests."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
 @pytest.mark.asyncio
 async def test_loops_three_cycles(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
@@ -2133,6 +2143,111 @@ async def test_stops_before_a_later_wave_when_cost_budget_reached(tmp_path, monk
     assert [t.id for t in saved.tasks] == ["t1", "t2"]
     assert saved.tasks[0].status == "completed"
     assert saved.tasks[1].status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_stops_before_next_cycle_when_runtime_budget_exceeded(tmp_path, monkeypatch):
+    """The run stops before starting another cycle once the time budget is spent."""
+    fake_time = _FakeTime()
+    monkeypatch.setattr("furrow.core.orchestrator.time", fake_time)
+
+    class RuntimeWorker:
+        instances: ClassVar[list] = []
+
+        def __init__(
+            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+        ):
+            self.task = task
+            RuntimeWorker.instances.append(self)
+
+        async def run(self):
+            # Exhaust the 0.3s budget during the first cycle; there is no
+            # mid-cycle check, so the next cycle is what must be refused.
+            fake_time.now += 0.4
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RuntimeWorker)
+    RuntimeWorker.instances = []
+    settings = make_settings(tmp_path, max_cycles=5, max_task_retries=0).model_copy(
+        update={"max_runtime_seconds": 0.3}
+    )
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, client=FakeClient())
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="one")])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "max runtime exceeded"
+    assert result.cycles == 1
+    assert [worker.task.id for worker in RuntimeWorker.instances] == ["t1"]
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "max runtime exceeded"
+    assert saved.cycles == 1
+
+
+@pytest.mark.asyncio
+async def test_stops_before_a_later_wave_when_runtime_budget_exceeded(tmp_path, monkeypatch):
+    """A time budget exhausted mid-cycle stops before the next dependency wave."""
+    fake_time = _FakeTime()
+    monkeypatch.setattr("furrow.core.orchestrator.time", fake_time)
+
+    class RuntimeWorker:
+        instances: ClassVar[list] = []
+
+        def __init__(
+            self, task, client=None, settings=None, workspace=None, goal="", plugins=()
+        ):
+            self.task = task
+            RuntimeWorker.instances.append(self)
+
+        async def run(self):
+            if self.task.id == "t1":
+                # Burn past the 0.3s budget before wave 2 is considered.
+                fake_time.now += 0.4
+            return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RuntimeWorker)
+    RuntimeWorker.instances = []
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0).model_copy(
+        update={"max_runtime_seconds": 0.3}
+    )
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, client=FakeClient())
+    orch.planner = FakePlanner(tasks=[
+        TaskModel(id="t1", description="one"),
+        TaskModel(id="t2", description="two", dependencies=["t1"]),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "max runtime exceeded"
+    assert [worker.task.id for worker in RuntimeWorker.instances] == ["t1"]
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t1"].status == "completed"
+    assert by_id["t2"].status == "pending"
+    # The partial cycle is not counted, matching the other execute-failure paths.
+    assert result.cycles == 0
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "max runtime exceeded"
+    assert saved.cycles == 0
+    assert saved.tasks[0].status == "completed"
+    assert saved.tasks[1].status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_runtime_budget_above_elapsed_does_not_stop_the_run(tmp_path, monkeypatch):
+    """A time budget larger than the run takes must not change the stop reason."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0).model_copy(
+        update={"max_runtime_seconds": 60}
+    )
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, client=FakeClient())
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 2
+    assert result.stopped_reason == "max_cycles reached"
 
 
 @pytest.mark.asyncio

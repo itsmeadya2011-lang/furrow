@@ -1796,3 +1796,37 @@ def test_status_shows_task_attempts_and_error(runner: CliRunner, tmp_path: Path)
     assert "[attempts: 3]" in result.output
     assert "error: boom" in result.output
     assert "[furrow/core/orchestrator.py]" in result.output
+
+
+def test_start_max_duration_reaches_the_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    result = runner.invoke(
+        main,
+        ["start", "build a thing", "--max-duration", "1.25", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].max_runtime_seconds == 1.25
+
+
+def test_start_max_duration_zero_rejected(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    result = runner.invoke(main, ["start", "build a thing", "--max-duration", "0"])
+
+    assert result.exit_code != 0
+    assert fake_orchestrator.init_kwargs == {}, "no run may start"
+
+
+def test_resume_max_duration_reaches_the_run_settings(
+    runner: CliRunner, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    _write_state(tmp_path)
+
+    result = runner.invoke(
+        main, ["resume", "--workspace", str(tmp_path), "--max-duration", "3"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_orchestrator.init_kwargs["settings"].max_runtime_seconds == 3
