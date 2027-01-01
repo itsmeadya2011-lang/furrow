@@ -2199,7 +2199,7 @@ class CountingWorker(FakeWorker):
         return await super().run()
 
 
-class SequencePlanner:
+class ScriptedPlanner:
     def __init__(self, plans):
         self.plans = plans
         self.calls = 0
@@ -2251,7 +2251,7 @@ async def test_all_completed_plan_still_runs_when_the_plan_adds_work(tmp_path, m
     plan1 = [TaskModel(id="t1", description="do t1")]
     plan2 = [TaskModel(id="t1", description="do t1"), TaskModel(id="t2", description="do t2")]
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
-    orch.planner = SequencePlanner([plan1, plan2])
+    orch.planner = ScriptedPlanner([plan1, plan2])
     orch.tester = FakeTester(passed=True)
     result = await orch.run()
     assert result.cycles == 2
