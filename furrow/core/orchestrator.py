@@ -207,6 +207,42 @@ class Orchestrator:
             self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                      data={"path": str(self.state_store.path)}))
 
+    def _persist_stop(self) -> None:
+        """Persist the current state with the current stopped reason and error.
+
+        Used by the hard-failure paths (planner/execute/tester raised) so the
+        stop reason survives a restart instead of living only in memory. A
+        failed write is reported as an ERROR event and never raises.
+        """
+        state = RunState(
+            goal=self.goal,
+            original_goal=self.original_goal,
+            cycles=self.cycles,
+            tasks=self.tasks,
+            history=self.history,
+            usage=self._usage,
+            no_progress=self._no_progress,
+            prev_sig=self._prev_sig,
+            tests_run=self._tests_run,
+            last_passed=self._last_test_passed,
+            last_skipped=self._tests_skipped,
+            last_summary=self._last_summary,
+            stopped_reason=self._stopped_reason,
+            error=self._run_error or None,
+        )
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                      message=f"could not save state to {self.state_store.path}: {e}")
+            )
+        else:
+            self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                     data={"path": str(self.state_store.path)}))
+
     def _is_goal_complete(self, plan: Plan) -> bool:
         """Return True when the plan is entirely completed/unchanged and tests passed."""
         if not plan.tasks:
@@ -376,6 +412,7 @@ class Orchestrator:
                 self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
+                self._persist_stop()
                 break
             self.event_bus.emit(Event(type=EventType.PLAN_CREATED,
                                     data={"rationale": plan.rationale, "tasks": len(plan.tasks)}))
@@ -394,8 +431,13 @@ class Orchestrator:
             if plan_error is not None:
                 self._reject_plan(plan_error)
                 break
+            work_added = self._plan_added_work(plan)
             self._merge_plan(plan)
             if self._is_goal_complete(plan):
+                # The planner re-planned work that is already complete: this
+                # extra planning pass did not execute a cycle, so don't count it.
+                if self.cycles > 1:
+                    self.cycles -= 1
                 self.event_bus.emit(
                     Event(
                         type=EventType.LOG,
@@ -411,6 +453,7 @@ class Orchestrator:
             if plan_error is not None:
                 self._reject_plan(plan_error)
                 break
+            before_statuses = {t.id: t.status for t in self.tasks}
             try:
                 await self._execute(plan, waves)
             except _BudgetExceeded:
@@ -430,6 +473,7 @@ class Orchestrator:
                 self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
+                self._persist_stop()
                 break
             self.event_bus.emit(Event(type=EventType.TEST_STARTED, data={}))
             try:
@@ -442,6 +486,7 @@ class Orchestrator:
                 self._run_error = self._stopped_reason
                 self.cycles -= 1
                 self._accumulate_usage()
+                self._persist_stop()
                 break
             skipped = bool(getattr(test_result, "skipped", False))
             if not skipped:
@@ -490,23 +535,30 @@ class Orchestrator:
                 usage=cycle_usage,
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
-            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
-            # A skipped run (no test runner) reports passed=True but gives the
-            # loop no verification signal, so it must trip the no-progress
-            # guard as well - otherwise the loop never stops.
-            no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            # Progress means new work (new task ids or changed files/dependencies)
+            # or a task that newly completed this cycle. A passing test alone is
+            # not progress when the plan is otherwise unchanged and the only
+            # remaining work is a terminally failed task: resetting the guard
+            # there would loop forever with unlimited cycles.
+            newly_completed = {
+                t.id for t in plan.tasks
+                if t.status == "completed" and before_statuses.get(t.id) != "completed"
+            }
+            if work_added or newly_completed:
+                self._no_progress = 0
+            else:
                 self._no_progress += 1
                 if self._no_progress >= 2:
+                    # A skipped run (no test runner) reports passed=True but
+                    # gives the loop no verification signal, so it must trip
+                    # the guard as well - otherwise the loop never stops.
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
                     guard_tripped = True
-            else:
-                if sig != self._prev_sig or (test_result.passed and not skipped):
-                    self._no_progress = 0
-                self._prev_sig = sig
+            self._prev_sig = sig
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
@@ -625,6 +677,23 @@ class Orchestrator:
             return self._feedback
         return ""
 
+    def _plan_added_work(self, plan: Plan) -> bool:
+        """Return True when the plan adds task ids or changes files/dependencies.
+
+        Description-only re-phrasings are deliberately not counted as new work:
+        without this, a planner that keeps re-wording a failing task would reset
+        the no-progress guard forever while the task never completes.
+        """
+        previous = {t.id: t for t in self.tasks if t.id in self._active_ids}
+        new_ids = {t.id for t in plan.tasks} - set(previous)
+        changed_files_or_deps = any(
+            t.id in previous
+            and (list(previous[t.id].files) != list(t.files)
+                 or list(previous[t.id].dependencies) != list(t.dependencies))
+            for t in plan.tasks
+        )
+        return bool(new_ids or changed_files_or_deps)
+
     def _merge_plan(self, plan: Plan) -> None:
         self._skip_ids = set()
         by_id = {t.id: t for t in self.tasks}
@@ -698,6 +767,18 @@ class Orchestrator:
                     old.retry_attempts = old.attempts
                 plan.tasks[index] = old
             else:
+                # A planner must not be trusted to emit terminal status or
+                # attempt fields for a task it is introducing: treat it as new
+                # pending work with a fresh budget, otherwise it could be
+                # skipped as failed or never executed.
+                pt.status = "pending"
+                pt.attempts = 0
+                pt.retry_attempts = 0
+                pt.result = None
+                pt.error = None
+                pt.files_changed = []
+                pt.started_at = None
+                pt.finished_at = None
                 self.tasks.append(pt)
         self._active_ids = {t.id for t in plan.tasks}
 
@@ -958,8 +1039,8 @@ class Orchestrator:
             Exceptions raised inside `run_one` are converted into task failures
             there. A ``BaseException`` that is not a cancellation (a bug, or a
             signal the event loop did not re-raise) must still be surfaced
-            rather than dropped: it is reported as an ERROR event and the task
-            is marked failed so it is never reported as still running.
+            rather than dropped: it is reported as an ERROR event and consumes
+            one attempt so the retry budget cannot be bypassed.
             """
             if not tasks:
                 return
@@ -969,14 +1050,21 @@ class Orchestrator:
                 if isinstance(res, asyncio.CancelledError):
                     raise res
                 if isinstance(res, BaseException):
-                    task.status = "failed"
+                    # Consume an attempt exactly like an Exception worker
+                    # failure: otherwise `_merge_plan` would see no attempts
+                    # spent and reset the task to pending every cycle.
+                    task.attempts += 1
+                    task.retry_attempts += 1
+                    task.status = ("pending" if task.retry_attempts <= max_retries
+                                   else "failed")
                     task.error = f"{type(res).__name__}: {res}"
                     task.finished_at = datetime.now(timezone.utc).isoformat()
                     self.event_bus.emit(
                         Event(
                             type=EventType.ERROR,
                             message=f"task {task.id} raised: {task.error}",
-                            data={"task": task.id, "error": task.error},
+                            data={"task": task.id, "error": task.error,
+                                  "attempts": task.attempts},
                         )
                     )
                     self.event_bus.emit(
@@ -986,6 +1074,12 @@ class Orchestrator:
                                   "summary": task.error},
                         )
                     )
+                    if task.status == "pending":
+                        self.event_bus.emit(
+                            Event(type=EventType.LOG,
+                                  message=f"task {task.id} failed, retrying "
+                                          f"(attempt {task.retry_attempts} of "
+                                          f"{max_retries + 1})"))
 
         async def run_retries(tasks: list[TaskModel]) -> None:
             """Re-run tasks that failed while retries remain, until the budget is spent."""

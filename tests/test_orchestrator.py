@@ -2278,3 +2278,174 @@ async def test_all_completed_plan_does_not_stop_when_last_test_failed(tmp_path, 
     result = await orch.run()
     assert result.cycles == 3
     assert result.stopped_reason == "no progress"
+
+
+@pytest.mark.asyncio
+async def test_permanently_failed_task_with_passing_tests_stops_with_no_progress(
+    tmp_path, monkeypatch
+):
+    """A terminally failed task must not reset the no-progress guard on a pass.
+
+    Without the fix the loop re-planned and re-tested the same failed task
+    forever when max_cycles=0 (the default), because the passing test reset the
+    guard even though no work was progressing.
+    """
+    calls: list[str] = []
+
+    class FailingWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.stopped_reason == "no progress"
+    assert result.cycles == 3
+    assert orch.tasks[0].status == "failed"
+    assert calls == ["t1"]
+
+
+@pytest.mark.asyncio
+async def test_rephrased_failing_task_with_passing_tests_stops_with_no_progress(
+    tmp_path, monkeypatch
+):
+    """A description-only re-scope of a failing task is not new progress.
+
+    The old guard reset whenever the plan signature changed, so a planner that
+    re-worded a failing task every cycle kept the loop alive with unlimited
+    cycles. Only new task ids or changed files/dependencies count as new work.
+    """
+    calls: list[str] = []
+
+    class FailingWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+
+    class RephrasingPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            return Plan(
+                tasks=[TaskModel(id="t1", description=f"do t1 {self.calls}")],
+                rationale="r",
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = RephrasingPlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.stopped_reason == "no progress"
+    assert result.cycles == 3
+    assert orch.tasks[0].status == "failed"
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_planner_emitted_terminal_status_on_new_task_does_not_skip_it(
+    tmp_path, monkeypatch
+):
+    """A new task's planner-supplied terminal status must not skip its execution."""
+
+    calls: list[str] = []
+
+    class SuccessWorker(FakeWorker):
+        async def run(self):
+            calls.append(self.task.id)
+            return WorkerResult(summary="done", success=True, files_changed=[])
+
+    class StatusPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            # A malformed plan can carry a terminal status for a task it is
+            # introducing; the orchestrator must treat it as new pending work.
+            return Plan(
+                tasks=[TaskModel(id="t1", description="do t1", status="failed")],
+                rationale="r",
+            )
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SuccessWorker)
+    settings = make_settings(tmp_path, max_cycles=1, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = StatusPlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert calls == ["t1"]
+    assert orch.tasks[0].status == "completed"
+    assert result.cycles == 1
+
+
+@pytest.mark.asyncio
+async def test_base_exception_worker_failure_consumes_retry_budget(
+    tmp_path, monkeypatch
+):
+    """A BaseException from a worker consumes a retry attempt like any failure.
+
+    Without the fix the task was marked failed without incrementing attempts,
+    so `_merge_plan` reset it to pending every cycle and the loop never ended
+    with a passing tester and unlimited cycles.
+    """
+
+    class WeirdError(BaseException):
+        pass
+
+    class WeirdWorker(FakeWorker):
+        async def run(self):
+            raise WeirdError("boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", WeirdWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    result = await asyncio.wait_for(orch.run(), timeout=5)
+    assert result.stopped_reason == "no progress"
+    assert orch.tasks[0].status == "failed"
+    assert orch.tasks[0].attempts == 2
+    assert orch.tasks[0].retry_attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_hard_error_is_persisted_with_stopped_reason(tmp_path, monkeypatch):
+    """A planner/execute/tester hard error must be persisted, not memory-only."""
+
+    class SequencePlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("boom")
+            return Plan(tasks=[TaskModel(id="t1", description="do t1")], rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner()
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 1
+    assert result.error is not None
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == result.error
+    assert saved.stopped_reason.startswith("planner failed")
+    assert saved.cycles == 1
+    assert len(saved.history) == 1
