@@ -256,11 +256,16 @@ class TesterAgent:
                         return ["yarn", "test", "--silent"]
                     return ["npm", "test", "--silent"]
             # Check package.json for test script
+            # The document is untrusted input: anything that is not an object
+            # (e.g. an array, null, a string) must not be treated as a mapping
+            # and a non-object `scripts` value must not be treated as a mapping
+            # either.  Both fall through to the lockfile/npm fallback below.
+            pkg_data: Any = None
             try:
                 with open(self.workspace / "package.json", encoding="utf-8") as fh:
                     pkg_data = json.load(fh)
-                scripts = pkg_data.get("scripts", {})
-                if "test" in scripts:
+                scripts = pkg_data.get("scripts") if isinstance(pkg_data, dict) else None
+                if isinstance(scripts, dict) and "test" in scripts:
                     if (self.workspace / "pnpm-lock.yaml").is_file():
                         return ["pnpm", "test", "--silent"]
                     if (self.workspace / "yarn.lock").is_file():

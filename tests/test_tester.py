@@ -967,3 +967,39 @@ def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch
     assert "[... output truncated ...]" in prompt
     assert "1 failed" in prompt
     assert head not in prompt
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[]",
+        "null",
+        '"scripts"',
+        '{"scripts": 42}',
+        '{"scripts": []}',
+    ],
+)
+def test_detect_command_malformed_package_json_falls_back(tmp_path, content):
+    """A syntactically valid but malformed package.json must fall back, not crash.
+
+    Non-object JSON documents (arrays, null, strings) and non-object `scripts`
+    values would raise AttributeError/TypeError from the old code; detection must
+    ignore the package.json and return the npm fallback (no lockfiles here).
+    """
+    (tmp_path / "package.json").write_text(content)
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
+
+
+def test_detect_command_non_string_test_script_falls_back(tmp_path):
+    """A `scripts.test` that is not a string still falls back instead of crashing.
+
+    `test` is a key of a valid object, so the test-script path is taken, but the
+    value itself is not usable as a script; either way the result must be the
+    npm fallback, not an exception.
+    """
+    (tmp_path / "package.json").write_text('{"scripts": {"test": 42}}')
+    agent = TesterAgent(settings=Settings(_env_file=None, workspace=tmp_path), workspace=tmp_path)
+    cmd = run(agent.detect_command())
+    assert cmd == ["npm", "test", "--silent"]
