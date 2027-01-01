@@ -2192,7 +2192,6 @@ class CountingWorker(FakeWorker):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        CountingWorker.calls = 0 if not hasattr(CountingWorker, "calls") else CountingWorker.calls
 
     async def run(self):
         CountingWorker.calls += 1
@@ -2207,10 +2206,15 @@ class ScriptedPlanner:
     async def plan(self, goal, context=""):
         plan = self.plans[min(self.calls, len(self.plans) - 1)]
         self.calls += 1
-        return Plan(
-            tasks=[TaskModel(id=t.id, description=t.description, dependencies=list(t.dependencies)) for t in plan],
-            rationale="r",
-        )
+        tasks = [
+            TaskModel(
+                id=t.id,
+                description=t.description,
+                dependencies=list(t.dependencies),
+            )
+            for t in plan
+        ]
+        return Plan(tasks=tasks, rationale="r")
 
 
 class SequenceTester:
@@ -2221,11 +2225,12 @@ class SequenceTester:
     async def run(self, goal, tasks):
         passed = self.verdicts[min(self.calls, len(self.verdicts) - 1)]
         self.calls += 1
-        return TestResult(passed=passed, summary="s", failures=[] if passed else ["fail"], skipped=False)
+        failures = [] if passed else ["fail"]
+        return TestResult(passed=passed, summary="s", failures=failures, skipped=False)
 
 
 @pytest.mark.asyncio
-async def test_all_completed_plan_with_passing_tests_stops_with_goal_complete(tmp_path, monkeypatch):
+async def test_all_completed_plan_with_passing_tests_stops_with_goal_complete(tmp_path, monkeypatch):  # noqa: E501
     CountingWorker.calls = 0
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CountingWorker)
     settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
@@ -2249,7 +2254,10 @@ async def test_all_completed_plan_still_runs_when_the_plan_adds_work(tmp_path, m
     settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
     store = StateStore(tmp_path / "state.json")
     plan1 = [TaskModel(id="t1", description="do t1")]
-    plan2 = [TaskModel(id="t1", description="do t1"), TaskModel(id="t2", description="do t2")]
+    plan2 = [
+        TaskModel(id="t1", description="do t1"),
+        TaskModel(id="t2", description="do t2"),
+    ]
     orch = Orchestrator(goal="g", settings=settings, state_store=store)
     orch.planner = ScriptedPlanner([plan1, plan2])
     orch.tester = FakeTester(passed=True)

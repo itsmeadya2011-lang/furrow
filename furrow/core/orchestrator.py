@@ -390,7 +390,12 @@ class Orchestrator:
                 break
             self._merge_plan(plan)
             if self._is_goal_complete(plan):
-                self.event_bus.emit(Event(type=EventType.LOG, message="all planned work is already complete - stopping"))
+                self.event_bus.emit(
+                    Event(
+                        type=EventType.LOG,
+                        message="all planned work is already complete - stopping",
+                    )
+                )
                 self._stopped_reason = "goal complete"
                 self._persist_goal_complete_stop()
                 break
