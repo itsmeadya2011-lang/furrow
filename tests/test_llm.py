@@ -1482,3 +1482,42 @@ def test_list_files_missing_directory_returns_empty(tmp_path):
     client = LLMClient()
     assert client.list_files(tmp_path / "does-not-exist") == []
 
+
+
+async def test_chat_ollama_uses_the_openai_compatible_path():
+    from furrow.config import Provider
+
+    fake = _FakeOpenAI("ollama text")
+    fake.chat.completions.usage = _FakeOpenAIUsage(11, 7)
+    client = LLMClient(settings=Settings(provider=Provider.OLLAMA, model="llama3"))
+    client._ollama = fake
+
+    result = await client.chat(
+        [{"role": "user", "content": "hello"}],
+        tools=[{"name": "read_file", "description": "d", "parameters": {"type": "object", "properties": {}}}],
+        system="sys",
+        model="llama3",
+    )
+
+    assert result.text == "ollama text"
+    assert result.stop_reason == "stop"
+    assert fake.chat.completions.last_kwargs["model"] == "llama3"
+    assert fake.chat.completions.last_kwargs["messages"][0] == {"role": "system", "content": "sys"}
+    assert result.usage.input_tokens == 11
+    assert result.usage.output_tokens == 7
+    assert result.usage.calls == 1
+    assert client.total_usage.input_tokens == 11
+
+
+async def test_chat_ollama_empty_choices_raises_valueerror():
+    from furrow.config import Provider
+
+    fake = _FakeOpenAI("ok")
+    fake.chat.completions = type("C", (), {})()
+    async def create(**kwargs):
+        return _FakeResponseNoChoices()
+    fake.chat.completions.create = create
+    client = LLMClient(settings=Settings(provider=Provider.OLLAMA, model="llama3"))
+    client._ollama = fake
+    with pytest.raises(ValueError, match="no choices"):
+        await client.chat([{"role": "user", "content": "hi"}])

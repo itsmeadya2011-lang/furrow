@@ -1426,3 +1426,18 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def test_api_state_corrupt_state_reports_existing_but_none(
+    client: TestClient, tmp_path: Path
+) -> None:
+    state_path = tmp_path / ".furrow" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{not json", encoding="utf-8")
+
+    response = client.get("/api/state")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["exists"] is True
+    assert body["state"] is None

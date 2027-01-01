@@ -70,9 +70,14 @@ async def test_cancel_persists_completed_work_for_resume(tmp_path, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await runner
 
+    # The in-memory snapshot and the persisted state must agree on why the run
+    # stopped, so a later resume/status reports "run cancelled" too.
+    assert orch.status()["stopped_reason"] == "run cancelled"
+
     saved = store.load()
     assert saved is not None
     assert saved.cycles == 0
+    assert saved.stopped_reason == "run cancelled"
     saved_statuses = {t.id: t.status for t in saved.tasks}
     assert saved_statuses["t1"] == "completed"
     assert saved_statuses["t2"] == "running"

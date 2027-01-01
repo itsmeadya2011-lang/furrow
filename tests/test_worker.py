@@ -1993,6 +1993,21 @@ async def test_delete_file_missing_is_error(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_delete_file_directory_is_error(tmp_path):
+    from furrow.config import TaskModel
+
+    (tmp_path / "subdir").mkdir()
+    settings = make_settings(tmp_path)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=tmp_path
+    )
+    out = await agent._delete_file("subdir")
+    assert out == "error: path is a directory"
+    assert (tmp_path / "subdir").is_dir()
+
+
+@pytest.mark.asyncio
 async def test_delete_file_path_escapes_workspace(tmp_path):
     from furrow.config import TaskModel
 
@@ -2027,6 +2042,40 @@ async def test_delete_file_removes_symlink_not_target(tmp_path):
     assert not link.exists()
     assert target.exists()
     assert target.read_text() == "keep me"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")
+@pytest.mark.asyncio
+async def test_delete_file_through_symlinked_workspace(tmp_path):
+    """Deleting through a symlinked workspace records the path relative to that
+    workspace instead of raising ValueError from relative_to().
+
+    Regression: the deletion still happened, but computing the relative path
+    against the *resolved* workspace crashed and left files_changed empty.
+    """
+    from furrow.config import TaskModel
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "gone.txt").write_text("delete me")
+    (ws / "keep.txt").write_text("keep me")
+    link = tmp_path / "link"
+    os.symlink(ws, link, target_is_directory=True)
+
+    settings = make_settings(link)
+    task = TaskModel(id="1", description="delete")
+    agent = WorkerAgent(
+        task=task, client=FakeLLMClient([]), settings=settings, workspace=link
+    )
+    out = await agent._delete_file(str(link / "gone.txt"))
+    assert out.startswith("deleted")
+    assert not (link / "gone.txt").exists()
+    # The real workspace is the same tree: the deleted file is gone there too,
+    # while the workspace and the other file were not affected.
+    assert not (ws / "gone.txt").exists()
+    assert (ws / "keep.txt").read_text() == "keep me"
+    assert link.exists() and ws.exists()
+    assert agent.files_changed == ["gone.txt"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks require POSIX")

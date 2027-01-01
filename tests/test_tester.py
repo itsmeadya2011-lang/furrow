@@ -9,7 +9,7 @@ import time
 import pytest
 
 import furrow.agents.tester as tester_module
-from furrow.agents.tester import TesterAgent, _looks_like_failure, resolve_test_timeout
+from furrow.agents.tester import TesterAgent, _looks_like_failure, parse_test_output, resolve_request_timeout, resolve_test_timeout
 from furrow.config import Settings, TestResult
 
 
@@ -967,3 +967,43 @@ def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch
     assert "[... output truncated ...]" in prompt
     assert "1 failed" in prompt
     assert head not in prompt
+
+
+def test_parse_test_output_pytest_failure():
+    failures = parse_test_output("FAILED tests/test_a.py::test_x - AssertionError: boom\n")
+    assert len(failures) == 1
+    assert failures[0]["file"] == "tests/test_a.py"
+    assert failures[0]["test"] == "test_x"
+    assert "AssertionError" in failures[0]["error"]
+
+
+def test_parse_test_output_dedupes_and_extracts_locations():
+    text = "FAILED tests/test_a.py::test_x - AssertionError: boom\nFAILED tests/test_a.py::test_x - AssertionError: boom\nsrc/mod.py:12:5\n"
+    failures = parse_test_output(text)
+    keys = [(f.get("file"), f.get("line")) for f in failures]
+    assert len(failures) >= 2
+    assert ("src/mod.py", 12) in keys
+    # duplicate collapsed
+    assert sum(1 for f in failures if f.get("test") == "test_x") == 1
+
+
+def test_parse_test_output_exception_only():
+    failures = parse_test_output("RuntimeError: boom\n")
+    assert len(failures) == 1
+    assert "RuntimeError: boom" in failures[0]["error"]
+    assert failures[0]["file"] is None
+    assert failures[0]["line"] is None
+
+
+def test_parse_test_output_empty():
+    assert parse_test_output("") == []
+
+
+def test_resolve_request_timeout_fallbacks():
+    from types import SimpleNamespace
+
+    assert resolve_request_timeout(SimpleNamespace(request_timeout=5)) == 5.0
+    assert resolve_request_timeout(SimpleNamespace()) == 120.0
+    assert resolve_request_timeout(SimpleNamespace(request_timeout=0)) == 120.0
+    assert resolve_request_timeout(SimpleNamespace(request_timeout=-1)) == 120.0
+    assert resolve_request_timeout(SimpleNamespace(request_timeout="not-a-number")) == 120.0

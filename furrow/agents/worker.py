@@ -1324,7 +1324,18 @@ class WorkerAgent:
             await asyncio.to_thread(candidate.unlink)
         except OSError as exc:
             return f"error: {exc}"
-        rel = str(candidate.relative_to(self.workspace.resolve()))
+        # Compute the path relative to the workspace as the caller passed it.  When
+        # the workspace was reached through a symlink, resolving it first would
+        # make relative_to() fail (the deletion still succeeded, but the tool
+        # would crash and files_changed would be wrong).
+        base = self.workspace.resolve()
+        try:
+            rel = str(candidate.relative_to(self.workspace))
+        except ValueError:
+            try:
+                rel = str(candidate.resolve().relative_to(base))
+            except ValueError:
+                rel = str(candidate)
         self.files_changed.add(rel)
         return f"deleted {path}"
 

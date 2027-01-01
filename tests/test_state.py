@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+
+import pytest
 from datetime import datetime
 from pathlib import Path
 
@@ -389,3 +391,25 @@ def test_load_unknown_future_version_returns_none(tmp_path: Path) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
     store = StateStore(path)
     assert store.load() is None
+
+
+def test_save_atomic_cleanup_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    store = StateStore(tmp_path / "s.json")
+    store.save(RunState(goal="original"))
+
+    def boom(*args, **kwargs):
+        raise OSError("boom")
+
+    monkeypatch.setattr("furrow.core.state.os.replace", boom)
+
+    with pytest.raises(OSError):
+        store.save(RunState(goal="new"))
+
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.goal == "original"
+
+    tmp_files = list(store.path.parent.glob("*.tmp"))
+    assert tmp_files == []

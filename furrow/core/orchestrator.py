@@ -541,6 +541,9 @@ class Orchestrator:
             last_passed = self._persisted_last_passed
             last_skipped = self._persisted_last_skipped
             last_summary = self._persisted_last_summary
+        # Set the in-memory reason before constructing/persisting the state so a
+        # status() call after cancellation reports the same reason that was saved.
+        self._stopped_reason = "run cancelled"
         state = RunState(
             goal=self.goal,
             original_goal=self.original_goal,
