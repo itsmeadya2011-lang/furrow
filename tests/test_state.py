@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 from furrow.config import TaskModel
 from furrow.core.state import (
@@ -13,6 +16,47 @@ from furrow.core.state import (
     migrate_state,
     state_path_for,
 )
+
+
+def _valid_v1_payload() -> dict:
+    """A complete, valid state file from before the placeholder v2 migration."""
+    return {
+        "version": 1,
+        "goal": "g",
+        "original_goal": "g",
+        "cycles": 0,
+        "tasks": [],
+        "history": [],
+        "updated_at": "2026-01-01T00:00:00+00:00",
+        "usage": {"input_tokens": 0, "output_tokens": 0, "calls": 0},
+    }
+
+
+def _load_with_timeout(
+    path: Path, timeout: float = 2.0
+) -> tuple[bool, RunState | None]:
+    """Run StateStore.load in a daemon thread so a regression fails fast.
+
+    Returns (completed, result). If the load raises, the exception is re-raised
+    in the calling test thread instead of being swallowed by the worker.
+    """
+    results: list[RunState | None] = []
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            results.append(StateStore(path).load())
+        except Exception as exc:  # surfaced by the caller instead of swallowed
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        return False, None
+    if errors:
+        raise errors[0]
+    return True, results[0]
 
 
 def test_state_path_for_default_relative_path(tmp_path: Path) -> None:
@@ -379,6 +423,77 @@ def test_load_migrates_v1_to_monkeypatched_version_2(tmp_path: Path, monkeypatch
     assert loaded is not None
     assert loaded.version == 2
     assert loaded.goal == "g"
+
+
+def test_migrate_state_advances_valid_migration(monkeypatch) -> None:
+    import furrow.core.state as state_module
+
+    monkeypatch.setattr(state_module, "STATE_VERSION", 2)
+    data = {"version": 1, "goal": "g"}
+
+    assert migrate_state(data) == {"version": 2, "goal": "g"}
+    # The caller's payload is never mutated in place.
+    assert data == {"version": 1, "goal": "g"}
+
+
+def test_load_rejects_non_advancing_migration(tmp_path: Path, monkeypatch) -> None:
+    import furrow.core.state as state_module
+
+    monkeypatch.setattr(state_module, "STATE_VERSION", 2)
+
+    def stuck_migration(data: dict) -> dict:
+        # Returns the payload untouched: its version is still 1.
+        return data
+
+    monkeypatch.setitem(state_module._STATE_MIGRATIONS, 1, stuck_migration)
+
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(_valid_v1_payload()), encoding="utf-8")
+
+    completed, loaded = _load_with_timeout(path)
+    assert completed, "StateStore.load() hung on a non-advancing migration"
+    assert loaded is None
+
+    with pytest.raises(ValueError, match="did not advance"):
+        state_module.migrate_state(_valid_v1_payload())
+
+
+def test_load_rejects_migration_returning_non_dict(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import furrow.core.state as state_module
+
+    monkeypatch.setattr(state_module, "STATE_VERSION", 2)
+
+    def bad_migration(data: dict) -> object:
+        return ["not", "a", "dict"]
+
+    monkeypatch.setitem(state_module._STATE_MIGRATIONS, 1, bad_migration)
+
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(_valid_v1_payload()), encoding="utf-8")
+
+    assert StateStore(path).load() is None
+    with pytest.raises(ValueError, match="non-dict"):
+        state_module.migrate_state(_valid_v1_payload())
+
+
+def test_load_rejects_migration_raising_unexpected_exception(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import furrow.core.state as state_module
+
+    monkeypatch.setattr(state_module, "STATE_VERSION", 2)
+
+    def broken_migration(data: dict) -> dict:
+        raise RuntimeError("migration bug")
+
+    monkeypatch.setitem(state_module._STATE_MIGRATIONS, 1, broken_migration)
+
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(_valid_v1_payload()), encoding="utf-8")
+
+    assert StateStore(path).load() is None
 
 
 def test_load_unknown_future_version_returns_none(tmp_path: Path) -> None:

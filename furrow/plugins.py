@@ -47,6 +47,8 @@ from furrow.agents.prompts import WORKER_TOOLS
 
 Handler = Callable[[dict[str, Any], Path], str | Awaitable[str]]
 
+_BUILTIN_TOOL_NAMES = {tool["name"] for tool in WORKER_TOOLS}
+
 
 @dataclass(frozen=True)
 class ToolPlugin:
@@ -151,6 +153,10 @@ def _coerce_plugin(entry: Any, source: str) -> ToolPlugin:
             raise ValueError(
                 f"{source}: plugin {entry['name']!r} needs a callable 'handler' or 'run'"
             )
+        if not isinstance(entry["name"], str):
+            raise ValueError(f"{source}: plugin entry name must be a string")
+        if not isinstance(entry["description"], str):
+            raise ValueError(f"{source}: plugin entry description must be a string")
         parameters = entry["parameters"]
         if not isinstance(parameters, dict):
             raise ValueError(
@@ -227,7 +233,8 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
     may be a single plugin or a list/tuple of plugins.
 
     Raises :class:`ValueError` with a descriptive message when a spec cannot be
-    loaded, an entry is malformed, or two plugins share a tool name.
+    loaded, an entry is malformed, a plugin name collides with a built-in
+    tool, or two plugins share a tool name.
     """
     plugins: list[ToolPlugin] = []
     seen: set[str] = set()
@@ -248,6 +255,8 @@ def load_plugins(specs: Iterable[str]) -> list[ToolPlugin]:
                 )
         for entry in _entries(getattr(module, attribute)):
             plugin = _coerce_plugin(entry, original)
+            if plugin.name in _BUILTIN_TOOL_NAMES:
+                raise ValueError(f"plugin tool name {plugin.name!r} collides with a built-in tool")
             if plugin.name in seen:
                 raise ValueError(f"duplicate plugin tool name {plugin.name!r}")
             seen.add(plugin.name)

@@ -22,7 +22,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from furrow.config import TaskModel, Usage
 from furrow.logging import get_logger
@@ -56,6 +56,32 @@ _STATE_MIGRATIONS: dict[int, Callable[[dict], dict]] = {
 }
 
 
+def _validated_migration_version(previous: int, data: object) -> int:
+    """Return the version produced by a migration, rejecting stalled results.
+
+    A migration must return a dict whose ``version`` is an int greater than the
+    version it was given. A stalled or malformed result would make
+    :func:`migrate_state` spin forever or leave a payload that cannot be
+    loaded, so it is rejected with a clear error instead.
+    """
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"state migration from version {previous} returned a non-dict "
+            f"payload (got {type(data).__name__})"
+        )
+    version = data.get("version")
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version <= previous
+    ):
+        raise ValueError(
+            f"state migration from version {previous} did not advance to "
+            f"{previous + 1} (got version {version!r})"
+        )
+    return version
+
+
 def migrate_state(data: dict) -> dict:
     """Upgrade a raw persisted payload from its stored version to STATE_VERSION.
 
@@ -65,6 +91,10 @@ def migrate_state(data: dict) -> dict:
     version is returned unchanged - with the real STATE_VERSION == 1 this is
     identity. Unknown versions (no registered step) are left as-is so load()
     keeps rejecting unknown/forward versions.
+
+    Raises:
+        ValueError: if a migration returns a non-dict or a payload whose
+            version does not advance, or if migrations cycle for too long.
     """
     data = dict(data)
     version = data.get("version")
@@ -72,6 +102,8 @@ def migrate_state(data: dict) -> dict:
         return data
     current = STATE_VERSION
     step = version
+    steps_applied = 0
+    max_steps = len(_STATE_MIGRATIONS) + 2
     while step < current:
         migration = _STATE_MIGRATIONS.get(step)
         if migration is None:
@@ -80,7 +112,13 @@ def migrate_state(data: dict) -> dict:
             return data
         logger.info("Migrating state from version %s to %s", step, step + 1)
         data = migration(data)
-        step = data.get("version", step)
+        steps_applied += 1
+        if steps_applied > max_steps:
+            raise ValueError(
+                f"state migration exceeded {max_steps} steps while upgrading "
+                f"from version {version} to {current}"
+            )
+        step = _validated_migration_version(step, data)
     return data
 
 
@@ -199,10 +237,15 @@ class StateStore:
                 self.path,
             )
             return None
-        migrated = migrate_state(raw_data)
         try:
+            migrated = migrate_state(raw_data)
             state = RunState.model_validate(migrated)
-        except (ValidationError, ValueError, RecursionError) as exc:
+        except (ValueError, TypeError, AttributeError, RecursionError) as exc:
+            logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
+            return None
+        except Exception as exc:
+            # A broken migration (or unexpected validation failure) must not
+            # crash the CLI; treat the state file as corrupt instead.
             logger.warning("Ignoring corrupt state file %s: %s", self.path, exc)
             return None
         if state.version != STATE_VERSION:

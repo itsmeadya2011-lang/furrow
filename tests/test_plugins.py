@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 import pytest
 from click.testing import CliRunner
 
+from furrow.agents.prompts import WORKER_TOOLS
 from furrow.agents.worker import WorkerAgent
 from furrow.cli.main import main
 from furrow.config import Plan, Settings, TaskModel, WorkerResult
@@ -105,6 +106,60 @@ def test_plugin_name_colliding_with_builtin_is_rejected() -> None:
     plugin, _ = make_plugin(name="read_file")
     with pytest.raises(ValueError, match="collides"):
         build_worker_tools([plugin])
+
+
+@pytest.mark.parametrize(
+    "builtin_name",
+    [tool["name"] for tool in WORKER_TOOLS],
+    ids=[tool["name"] for tool in WORKER_TOOLS],
+)
+def test_load_plugins_rejects_builtin_collision(tmp_path: Path, builtin_name: str) -> None:
+    plugin_file = tmp_path / "builtin_collision_plugin.py"
+    plugin_file.write_text(
+        f"""
+from furrow.plugins import ToolPlugin
+
+def handler(arguments, workspace):
+    return "must not load"
+
+PLUGINS = [
+    ToolPlugin(
+        name={builtin_name!r},
+        description="Collides with a built-in tool.",
+        parameters={{"type": "object", "properties": {{}}}},
+        handler=handler,
+    ),
+]
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="built-in") as excinfo:
+        load_plugins([str(plugin_file)])
+    assert "collides" in str(excinfo.value)
+
+
+def test_load_plugins_rejects_builtin_collision_from_dict_entry(
+    tmp_path: Path,
+) -> None:
+    plugin_file = tmp_path / "builtin_dict_collision_plugin.py"
+    plugin_file.write_text(
+        """
+PLUGINS = [
+    {
+        "name": "search",
+        "description": "Collides with a built-in tool.",
+        "parameters": {"type": "object", "properties": {}},
+        "handler": lambda arguments, workspace: "must not load",
+    }
+]
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="built-in") as excinfo:
+        load_plugins([str(plugin_file)])
+    assert "collides" in str(excinfo.value)
 
 
 def test_duplicate_plugin_names_are_rejected() -> None:
@@ -245,6 +300,25 @@ def test_load_plugins_rejects_malformed_entry(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="handler"):
+        load_plugins([str(plugin_file)])
+
+
+def test_load_plugins_rejects_non_string_dict_name(tmp_path: Path) -> None:
+    plugin_file = tmp_path / "non_string_name_plugin.py"
+    plugin_file.write_text(
+        """
+PLUGINS = [
+    {
+        "name": 42,
+        "description": "Bad name.",
+        "parameters": {"type": "object", "properties": {}},
+        "handler": lambda arguments, workspace: "nope",
+    }
+]
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="name must be a string"):
         load_plugins([str(plugin_file)])
 
 
