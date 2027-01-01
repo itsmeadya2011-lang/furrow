@@ -2185,3 +2185,88 @@ async def test_resume_stops_immediately_when_persisted_cost_exceeds_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.7)
+
+
+class CountingWorker(FakeWorker):
+    calls: int = 0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        CountingWorker.calls = 0 if not hasattr(CountingWorker, "calls") else CountingWorker.calls
+
+    async def run(self):
+        CountingWorker.calls += 1
+        return await super().run()
+
+
+class SequencePlanner:
+    def __init__(self, plans):
+        self.plans = plans
+        self.calls = 0
+
+    async def plan(self, goal, context=""):
+        plan = self.plans[min(self.calls, len(self.plans) - 1)]
+        self.calls += 1
+        return Plan(
+            tasks=[TaskModel(id=t.id, description=t.description, dependencies=list(t.dependencies)) for t in plan],
+            rationale="r",
+        )
+
+
+class SequenceTester:
+    def __init__(self, verdicts):
+        self.verdicts = list(verdicts)
+        self.calls = 0
+
+    async def run(self, goal, tasks):
+        passed = self.verdicts[min(self.calls, len(self.verdicts) - 1)]
+        self.calls += 1
+        return TestResult(passed=passed, summary="s", failures=[] if passed else ["fail"], skipped=False)
+
+
+@pytest.mark.asyncio
+async def test_all_completed_plan_with_passing_tests_stops_with_goal_complete(tmp_path, monkeypatch):
+    CountingWorker.calls = 0
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CountingWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="do t1")])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 1
+    assert result.stopped_reason == "goal complete"
+    assert result.passed is True
+    assert CountingWorker.calls == 1
+    saved = store.load()
+    assert saved.stopped_reason == "goal complete"
+    assert saved.cycles == 1
+
+
+@pytest.mark.asyncio
+async def test_all_completed_plan_still_runs_when_the_plan_adds_work(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    plan1 = [TaskModel(id="t1", description="do t1")]
+    plan2 = [TaskModel(id="t1", description="do t1"), TaskModel(id="t2", description="do t2")]
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = SequencePlanner([plan1, plan2])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.cycles == 2
+    assert result.stopped_reason in ("max_cycles reached", "goal complete")
+    assert any(t.id == "t2" and t.status == "completed" for t in orch.tasks)
+
+
+@pytest.mark.asyncio
+async def test_all_completed_plan_does_not_stop_when_last_test_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="do t1")])
+    orch.tester = SequenceTester([False, False, False])
+    result = await orch.run()
+    assert result.cycles == 3
+    assert result.stopped_reason == "no progress"
