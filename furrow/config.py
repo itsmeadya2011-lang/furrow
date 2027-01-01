@@ -165,6 +165,13 @@ class Settings(BaseSettings):
     planner_model: str = "claude-3-5-haiku-20241022"
     worker_model: str = "claude-3-5-sonnet-20241022"
     tester_model: str = "claude-3-5-sonnet-20241022"
+    # Optional per-role provider overrides. When unset a role uses the global
+    # ``provider``. Setting one lets a single run use different backends per
+    # role (for example a cheap planner model on one provider and the worker
+    # on another). Values are the ``Provider`` members: anthropic/openai/ollama.
+    planner_provider: Provider | None = None
+    worker_provider: Provider | None = None
+    tester_provider: Provider | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"

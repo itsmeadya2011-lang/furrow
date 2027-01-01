@@ -22,7 +22,7 @@ import click
 from pydantic import ValidationError
 
 from furrow import __version__
-from furrow.config import RunResult, Settings, settings
+from furrow.config import Provider, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
 from furrow.llm import release_client
@@ -60,6 +60,9 @@ def _run_settings(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    planner_provider: Provider | str | None = None,
+    worker_provider: Provider | str | None = None,
+    tester_provider: Provider | str | None = None,
     test_command: str | None = None,
 ) -> Settings:
     """Return a validated copy of the global settings with the given overrides applied.
@@ -106,6 +109,12 @@ def _run_settings(
         updates["worker_model"] = worker_model
     if tester_model is not None:
         updates["tester_model"] = tester_model
+    if planner_provider is not None:
+        updates["planner_provider"] = planner_provider
+    if worker_provider is not None:
+        updates["worker_provider"] = worker_provider
+    if tester_provider is not None:
+        updates["tester_provider"] = tester_provider
     if test_command is not None:
         updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
@@ -326,6 +335,24 @@ def main() -> None:
     type=str,
     help="Override the tester model only; takes precedence over `--model`.",
 )
+@click.option(
+    "--planner-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the planner role (default: FURROW_PROVIDER).",
+)
+@click.option(
+    "--worker-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the worker role (default: FURROW_PROVIDER).",
+)
+@click.option(
+    "--tester-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the tester role (default: FURROW_PROVIDER).",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--workspace",
@@ -430,6 +457,9 @@ def start(
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
+    planner_provider: str | None,
+    worker_provider: str | None,
+    tester_provider: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:
@@ -452,6 +482,9 @@ def start(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            planner_provider=planner_provider,
+            worker_provider=worker_provider,
+            tester_provider=tester_provider,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")
@@ -651,6 +684,24 @@ def reset(workspace: Path | None) -> None:
     type=str,
     help="Override the tester model only; takes precedence over `--model`.",
 )
+@click.option(
+    "--planner-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the planner role (default: FURROW_PROVIDER).",
+)
+@click.option(
+    "--worker-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the worker role (default: FURROW_PROVIDER).",
+)
+@click.option(
+    "--tester-provider",
+    type=click.Choice([provider.value for provider in Provider]),
+    default=None,
+    help="Provider for the tester role (default: FURROW_PROVIDER).",
+)
 @click.option("--max-cycles", type=click.IntRange(min=0), default=None, help=MAX_CYCLES_HELP)
 @click.option(
     "--max-parallel-tasks",
@@ -746,6 +797,9 @@ def resume(
     planner_model: str | None,
     worker_model: str | None,
     tester_model: str | None,
+    planner_provider: str | None,
+    worker_provider: str | None,
+    tester_provider: str | None,
     plugin_specs: tuple[str, ...],
     as_json: bool,
 ) -> None:
@@ -768,6 +822,9 @@ def resume(
             planner_model=planner_model,
             worker_model=worker_model,
             tester_model=tester_model,
+            planner_provider=planner_provider,
+            worker_provider=worker_provider,
+            tester_provider=tester_provider,
         )
     except ValidationError as exc:
         click.secho(f"Invalid settings: {exc}", fg="red")

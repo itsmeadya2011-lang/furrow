@@ -20,6 +20,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Robust against malformed model output and pathological inputs: deeply nested JSON is reported as a normal parse error instead of crashing, file I/O is explicitly UTF-8, and the web server reaps its background drain task
 - The worker's `list_files` tool skips generated and vendored directories (`.git`, `__pycache__`, `node_modules`, virtualenvs, build output, editor metadata, and the local `.furrow` state) so a listing is not buried under thousands of non-source files, and it reports when a listing was truncated; `read_file` reports the file's total size when it truncates a large file; `search` returns regex matches as `path:line: text` and `delete_file` removes a file, both sandboxed to the workspace
 - Extensible worker tools: plugins add custom tools to the worker without forking it (`furrow/plugins.py`), loaded with `--plugin module:attr` or `--plugin path/to/plugin.py`; each plugin handler receives the tool arguments and the workspace path and returns a string result
+- Per-role model routing: the planner, worker and tester can use different providers (and models) in a single run, via `--planner-provider` / `--worker-provider` / `--tester-provider` or the matching `FURROW_*_PROVIDER` environment variables; an unset role falls back to `FURROW_PROVIDER`
 
 ## Security
 
@@ -51,6 +52,9 @@ Options:
 - `--planner-model` — override the planner's LLM model only; takes precedence over `--model` for that role; accepted by `furrow start` and `furrow resume`
 - `--worker-model` — override the worker's LLM model only; takes precedence over `--model` for that role; accepted by `furrow start` and `furrow resume`
 - `--tester-model` — override the tester's LLM model only; takes precedence over `--model` for that role; accepted by `furrow start` and `furrow resume`
+- `--planner-provider PROVIDER` — use `PROVIDER` (`anthropic`, `openai` or `ollama`) for the planner role only; overrides `FURROW_PROVIDER` for that role; accepted by `furrow start` and `furrow resume`
+- `--worker-provider PROVIDER` — use `PROVIDER` for the worker role only; overrides `FURROW_PROVIDER` for that role; accepted by `furrow start` and `furrow resume`
+- `--tester-provider PROVIDER` — use `PROVIDER` for the tester role only; overrides `FURROW_PROVIDER` for that role; accepted by `furrow start` and `furrow resume`
 - `--max-cycles N` — maximum number of cycles (0 = unlimited; negative values are rejected)
 - `--workspace PATH` — project directory to work in
 - `--resume` — resume the persisted run instead of starting fresh
@@ -188,6 +192,9 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_PLANNER_MODEL` | `claude-3-5-haiku-20241022` | Model for the planner |
 | `FURROW_WORKER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the worker |
 | `FURROW_TESTER_MODEL` | `claude-3-5-sonnet-20241022` | Model for the tester |
+| `FURROW_PLANNER_PROVIDER` | (none) | Provider for the planner role; overrides `FURROW_PROVIDER` when set |
+| `FURROW_WORKER_PROVIDER` | (none) | Provider for the worker role; overrides `FURROW_PROVIDER` when set |
+| `FURROW_TESTER_PROVIDER` | (none) | Provider for the tester role; overrides `FURROW_PROVIDER` when set |
 | `FURROW_ANTHROPIC_API_KEY` | (none) | Anthropic API key |
 | `FURROW_OPENAI_API_KEY` | (none) | OpenAI API key |
 | `FURROW_OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama OpenAI-compatible base URL |
@@ -210,6 +217,19 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 A `.env` file is read automatically via pydantic-settings.
 
 The numeric settings are validated: `max_parallel_tasks` >= 1, `max_cycles` >= 0 (0 still means unlimited), `max_retries` >= 0, `max_task_retries` >= 0, `max_worker_iterations` >= 1, `max_tokens` >= 1, `max_cost_usd` > 0 (unset means unlimited), and `request_timeout`, `command_timeout` and `test_timeout` must be greater than 0. An out-of-range value is rejected when the settings are built for a run, and `--max-cycles` rejects a negative value and `--max-cost` rejects zero or a negative value at the command line.
+
+### Model routing
+
+By default every role uses the global `FURROW_PROVIDER` and its own model (`FURROW_PLANNER_MODEL`, `FURROW_WORKER_MODEL`, `FURROW_TESTER_MODEL`). Each role can instead be pinned to a different provider with `--planner-provider` / `--worker-provider` / `--tester-provider` or `FURROW_PLANNER_PROVIDER` / `FURROW_WORKER_PROVIDER` / `FURROW_TESTER_PROVIDER`:
+
+```bash
+furrow start "Add JWT auth" \
+  --planner-provider openai --planner-model gpt-4.1 \
+  --worker-provider anthropic --worker-model claude-sonnet-4-20250514 \
+  --tester-provider ollama --tester-model llama3
+```
+
+A role whose provider is unset, or equal to `FURROW_PROVIDER`, uses the global provider, so existing single-provider setups behave exactly as before. The API accepts the same overrides on `POST /api/start` and the first `WS /ws` message. A flag wins over the matching environment variable, and a per-role provider applies to that role only.
 
 ## How the loop works
 

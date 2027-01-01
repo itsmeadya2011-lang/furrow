@@ -121,6 +121,39 @@ def _usage_count(value: Any) -> int:
     return int(count)
 
 
+def _coerce_provider(value: Provider | str | None) -> Provider | None:
+    """Normalise a provider override to a :class:`Provider`, or None.
+
+    ``None`` means "use the client's configured provider". A :class:`Provider`
+    is returned unchanged; a string is parsed through the enum, so an invalid
+    value raises :class:`ValueError` (a misconfiguration should be loud rather
+    than silently falling back to another backend).
+    """
+    if value is None:
+        return None
+    if isinstance(value, Provider):
+        return value
+    return Provider(value)
+
+
+def role_provider(settings: Settings, role: str) -> Provider | None:
+    """Return an explicit per-role provider override, or None.
+
+    Roles are ``"planner"``, ``"worker"`` and ``"tester"``. When the role's
+    override is unset -- or equal to the global ``settings.provider`` -- None is
+    returned so the caller keeps its normal (single-provider) call path. That
+    preserves the plain ``complete``/``chat`` signature for client stubs that do
+    not know about the new keyword while still routing explicit overrides.
+    """
+    provider = getattr(settings, f"{role}_provider", None)
+    if provider is None:
+        return None
+    default = getattr(settings, "provider", None)
+    if default is not None and provider == default:
+        return None
+    return provider
+
+
 def _extract_anthropic_usage(response: Any) -> Usage:
     """Pull token usage out of an Anthropic messages response (graceful if absent)."""
     usage = getattr(response, "usage", None)
@@ -374,9 +407,15 @@ class LLMClient:
             raise last_exc
         raise RuntimeError("LLM retry loop exited unexpectedly")
 
-    async def complete(self, prompt: str, system: str = "", model: str | None = None) -> str:
+    async def complete(
+        self,
+        prompt: str,
+        system: str = "",
+        model: str | None = None,
+        provider: Provider | str | None = None,
+    ) -> str:
         model = model or self.settings.model
-        provider = self.settings.provider
+        provider = _coerce_provider(provider) or self.settings.provider
 
         async def call() -> str:
             if provider == Provider.ANTHROPIC:
@@ -397,9 +436,10 @@ class LLMClient:
         tools: list[dict] | None = None,
         system: str = "",
         model: str | None = None,
+        provider: Provider | str | None = None,
     ) -> LLMResponse:
         model = model or self.settings.model
-        provider = self.settings.provider
+        provider = _coerce_provider(provider) or self.settings.provider
 
         async def call() -> LLMResponse:
             if provider == Provider.ANTHROPIC:

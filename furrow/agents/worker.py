@@ -14,7 +14,7 @@ from typing import Any
 from furrow.agents.prompts import WORKER_SYSTEM
 from furrow.config import Settings, TaskModel, WorkerResult
 from furrow.config import settings as global_settings
-from furrow.llm import LLMClient, LLMResponse, ToolCall
+from furrow.llm import LLMClient, LLMResponse, ToolCall, role_provider
 from furrow.logging import get_logger
 from furrow.plugins import ToolPlugin, build_worker_tools
 
@@ -1068,9 +1068,16 @@ class WorkerAgent:
         tools = build_worker_tools(self.plugins)
         for i in range(max_iters):
             iterations = i + 1
-            response: LLMResponse = await self.client.chat(
-                messages, tools=tools, system=WORKER_SYSTEM, model=self.settings.worker_model
-            )
+            chat_kwargs: dict[str, Any] = {
+                "messages": messages,
+                "tools": tools,
+                "system": WORKER_SYSTEM,
+                "model": self.settings.worker_model,
+            }
+            provider = role_provider(self.settings, "worker")
+            if provider is not None:
+                chat_kwargs["provider"] = provider
+            response: LLMResponse = await self.client.chat(**chat_kwargs)
             if not response.tool_calls:
                 summary = response.text.strip() if response.text.strip() else "Task completed."
                 if response.stop_reason in TRUNCATED_STOP_REASONS:

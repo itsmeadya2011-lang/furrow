@@ -25,7 +25,7 @@ from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from furrow.config import RunResult, Settings, settings
+from furrow.config import Provider, RunResult, Settings, settings
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
@@ -620,6 +620,9 @@ class StartRequest(BaseModel):
     planner_model: str | None = None
     worker_model: str | None = None
     tester_model: str | None = None
+    planner_provider: Provider | None = None
+    worker_provider: Provider | None = None
+    tester_provider: Provider | None = None
     test_command: str | None = None
     resume: bool = False
 
@@ -646,6 +649,9 @@ class SocketRequest(BaseModel):
     planner_model: str | None = None
     worker_model: str | None = None
     tester_model: str | None = None
+    planner_provider: Provider | None = None
+    worker_provider: Provider | None = None
+    tester_provider: Provider | None = None
     test_command: str | None = None
     resume: bool = False
 
@@ -697,6 +703,9 @@ def _run_settings(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    planner_provider: Provider | None = None,
+    worker_provider: Provider | None = None,
+    tester_provider: Provider | None = None,
     test_command: str | None = None,
 ) -> Settings:
     """Settings for a run, with optional tuning overrides mirroring the CLI.
@@ -729,6 +738,9 @@ def _run_settings(
             planner_model,
             worker_model,
             tester_model,
+            planner_provider,
+            worker_provider,
+            tester_provider,
             test_command,
         )
     ):
@@ -765,6 +777,12 @@ def _run_settings(
         updates["worker_model"] = worker_model
     if tester_model is not None:
         updates["tester_model"] = tester_model
+    if planner_provider is not None:
+        updates["planner_provider"] = planner_provider
+    if worker_provider is not None:
+        updates["worker_provider"] = worker_provider
+    if tester_provider is not None:
+        updates["tester_provider"] = tester_provider
     if test_command is not None:
         updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
@@ -889,6 +907,9 @@ def _build_orchestrator(
     planner_model: str | None = None,
     worker_model: str | None = None,
     tester_model: str | None = None,
+    planner_provider: Provider | None = None,
+    worker_provider: Provider | None = None,
+    tester_provider: Provider | None = None,
     test_command: str | None = None,
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
@@ -912,6 +933,9 @@ def _build_orchestrator(
         planner_model=planner_model,
         worker_model=worker_model,
         tester_model=tester_model,
+        planner_provider=planner_provider,
+        worker_provider=worker_provider,
+        tester_provider=tester_provider,
         test_command=test_command,
     )
     return Orchestrator(
@@ -1012,6 +1036,9 @@ async def api_start(request: StartRequest) -> JSONResponse:
             planner_model=request.planner_model,
             worker_model=request.worker_model,
             tester_model=request.tester_model,
+            planner_provider=request.planner_provider,
+            worker_provider=request.worker_provider,
+            tester_provider=request.tester_provider,
             test_command=request.test_command,
         )
     except ValidationError as validation_error:
@@ -1105,6 +1132,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 planner_model=request.planner_model,
                 worker_model=request.worker_model,
                 tester_model=request.tester_model,
+                planner_provider=request.planner_provider,
+                worker_provider=request.worker_provider,
+                tester_provider=request.tester_provider,
                 test_command=request.test_command,
             )
         except ValidationError as validation_error:

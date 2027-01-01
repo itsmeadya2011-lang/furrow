@@ -15,7 +15,7 @@ from furrow.agents.parsing import parse_test_result
 from furrow.agents.prompts import TESTER_PROMPT, TESTER_SYSTEM
 from furrow.config import Settings, TaskModel, TestResult
 from furrow.config import settings as global_settings
-from furrow.llm import LLMClient
+from furrow.llm import LLMClient, role_provider
 from furrow.logging import get_logger
 
 logger = get_logger(__name__)
@@ -513,10 +513,15 @@ class TesterAgent:
                     # the tester.  The timeout is the LLM request timeout, not the
                     # test-suite timeout (resolve_test_timeout handles that).
                     request_timeout = resolve_request_timeout(self.settings)
+                    complete_kwargs: dict[str, Any] = {
+                        "system": TESTER_SYSTEM,
+                        "model": self.settings.tester_model,
+                    }
+                    provider = role_provider(self.settings, "tester")
+                    if provider is not None:
+                        complete_kwargs["provider"] = provider
                     response = await asyncio.wait_for(
-                        self.client.complete(
-                            prompt, system=TESTER_SYSTEM, model=self.settings.tester_model
-                        ),
+                        self.client.complete(prompt, **complete_kwargs),
                         timeout=request_timeout,
                     )
                     llm_result = parse_test_result(response)

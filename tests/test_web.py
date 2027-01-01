@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from furrow.config import RunResult, settings
+from furrow.config import Provider, RunResult, settings
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.web import server
@@ -662,6 +662,34 @@ def test_websocket_applies_per_role_model_overrides(
     assert run_settings.tester_model == "all"
 
 
+def test_websocket_applies_per_role_provider_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Per-role provider overrides reach the run settings via the websocket."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {
+                "goal": "g",
+                "planner_provider": "openai",
+                "worker_provider": "ollama",
+                "tester_provider": "anthropic",
+            }
+        )
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.planner_provider is Provider.OPENAI
+    assert run_settings.worker_provider is Provider.OLLAMA
+    assert run_settings.tester_provider is Provider.ANTHROPIC
+
+
 def test_websocket_rejects_out_of_range_overrides_without_starting_a_run(
     client: TestClient, fake_orchestrator: type[FakeOrchestrator]
 ) -> None:
@@ -1110,6 +1138,28 @@ def test_api_start_applies_per_role_model_overrides(
     assert run_settings.planner_model == "all"
     assert run_settings.worker_model == "w"
     assert run_settings.tester_model == "all"
+
+
+def test_api_start_applies_per_role_provider_overrides(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    """Per-role provider overrides reach the run settings through HTTP."""
+    response = client.post(
+        "/api/start",
+        json={
+            "goal": "build it",
+            "planner_provider": "openai",
+            "worker_provider": "ollama",
+            "tester_provider": "anthropic",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    run_settings = fake_orchestrator.init_kwargs["settings"]
+    assert run_settings.planner_provider is Provider.OPENAI
+    assert run_settings.worker_provider is Provider.OLLAMA
+    assert run_settings.tester_provider is Provider.ANTHROPIC
 
 
 def test_api_start_rejects_out_of_range_overrides_without_starting_a_run(
