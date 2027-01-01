@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1476,3 +1478,217 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def _extract_js_function(script: str, name: str) -> str:
+    """Return the source of a top-level JS function declared in ``script``.
+
+    Brace depth and string literals are tracked so object literals and
+    conditionals inside the function body do not confuse the end detection.
+    """
+    start = script.index(f"function {name}(")
+    depth = 0
+    quote: str | None = None
+    index = start
+    while index < len(script):
+        char = script[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return script[start : index + 1]
+        index += 1
+    raise AssertionError(f"could not extract function {name} from the inline script")
+
+
+def _click_handler_payload(
+    script: str, button_id: str, values: dict[str, str]
+) -> tuple[dict[str, Any] | None, str]:
+    """Click a Start/Resume handler in Node and capture the payload and log."""
+    # The page load calls are replaced by direct clicks below. Provide a DOM
+    # stub whose elements carry the test values and expose the log element so
+    # the handler's output can be inspected. The boot script declares its own
+    # element constants, so only `document` is provided here.
+    boot = script[: script.index("loadState();\n  loadStatus();")]
+    harness = (
+        "let sent = null;\n"
+        + "const values = "
+        + json.dumps(values)
+        + ";\n"
+        + "const stubs = {};\n"
+        + "const document = { getElementById: (id) => {\n"
+        + "  if (!(id in stubs)) {\n"
+        + "    stubs[id] = { value: values[id] ?? '', textContent: '', scrollTop: 0 };\n"
+        + "  }\n"
+        + "  return stubs[id];\n"
+        + "} };\n"
+        + boot
+        + "\nconnect = (payload) => { sent = payload; };\n"
+        + "document.getElementById('"
+        + button_id
+        + "').onclick();\n"
+        + "console.log(JSON.stringify({ payload: sent, log: stubs['log'].textContent }));\n"
+    )
+    result = subprocess.run(
+        ["node", "-e", harness], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    payload: dict[str, Any] | None = output["payload"]
+    log: str = output["log"]
+    return payload, log
+
+
+def test_index_contains_max_cost_input(client: TestClient) -> None:
+    """The Start/Resume bar exposes a Max cost (USD) number input."""
+    html = client.get("/").text
+
+    assert 'id="max-cost-usd"' in html
+    assert 'type="number"' in html
+    assert 'placeholder="Max cost (USD, empty = default)"' in html
+
+
+def test_index_script_read_tuning_handles_max_cost(client: TestClient) -> None:
+    """readTuning() reads Max cost and maps empty to a null override."""
+    script = _inline_script(client)
+    tuning = _extract_js_function(script, "readTuning")
+
+    assert "const maxCostEl = document.getElementById('max-cost-usd');" in tuning
+    assert "let maxCostUsd = null;" in tuning
+    assert "if (costText === '')" in tuning
+    assert "maxCostUsd = null;" in tuning
+    assert "Number.isFinite(parsed)" in tuning
+    assert "parsed <= 0" in tuning
+    assert "max_cost_usd: maxCostUsd" in tuning
+
+
+def test_index_script_start_and_resume_send_max_cost(client: TestClient) -> None:
+    """Both Start and Resume forward the parsed Max cost override."""
+    script = _inline_script(client)
+
+    for button_id in ("start", "resume"):
+        handler = _handler_for(script, button_id)
+        assert "readTuning()" in handler
+        assert "max_cost_usd: tuning.max_cost_usd" in handler
+        assert "max_cycles" in handler
+        assert "max_parallel_tasks" in handler
+
+
+def test_index_script_refuses_to_start_on_invalid_tuning(
+    client: TestClient,
+) -> None:
+    """Invalid tuning (including a non-positive cost) logs and refuses to connect."""
+    script = _inline_script(client)
+
+    for button_id in ("start", "resume"):
+        handler = _handler_for(script, button_id)
+        assert "tuning === null" in handler
+        assert "cost must be a number > 0" in handler
+        # The invalid branch returns before connect() is reached.
+        assert "return;" in handler[: handler.index("connect(")]
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None,
+    reason="node is required to execute the inline JavaScript",
+)
+def test_index_read_tuning_max_cost_semantics(client: TestClient) -> None:
+    """The real readTuning() maps empty Max cost to null and rejects invalid values."""
+    script = _inline_script(client)
+    read_tuning = _extract_js_function(script, "readTuning")
+
+    cases: list[tuple[dict[str, str], dict[str, Any] | None]] = [
+        (
+            {},
+            {"max_cycles": None, "max_parallel_tasks": None, "max_cost_usd": None},
+        ),
+        (
+            {"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": "2.5"},
+            {"max_cycles": 3, "max_parallel_tasks": 2, "max_cost_usd": 2.5},
+        ),
+        (
+            {"max-cycles": "0", "max-parallel-tasks": "1", "max-cost-usd": "0.01"},
+            {"max_cycles": 0, "max_parallel_tasks": 1, "max_cost_usd": 0.01},
+        ),
+        (
+            {"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": ""},
+            {"max_cycles": 3, "max_parallel_tasks": 2, "max_cost_usd": None},
+        ),
+        ({"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": "abc"}, None),
+        ({"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": "0"}, None),
+        ({"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": "-1"}, None),
+        ({"max-cycles": "3", "max-parallel-tasks": "2", "max-cost-usd": "Infinity"}, None),
+    ]
+
+    for values, expected in cases:
+        dom = "const values = " + json.dumps(values) + ";\n"
+        dom += (
+            "const document = { getElementById: (id) =>\n"
+            "  Object.prototype.hasOwnProperty.call(values, id)\n"
+            "    ? { value: values[id] }\n"
+            "    : null\n"
+            "};\n"
+        )
+        result = subprocess.run(
+            [
+                "node",
+                "-e",
+                dom + read_tuning + "\nconsole.log(JSON.stringify(readTuning()));\n",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == expected, values
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None,
+    reason="node is required to execute the inline JavaScript",
+)
+def test_index_start_resume_forward_cost_and_reject_invalid(
+    client: TestClient,
+) -> None:
+    """Clicking Start/Resume sends max_cost_usd; an invalid cost logs and sends nothing."""
+    script = _inline_script(client)
+    valid = {
+        "goal": "build it",
+        "max-cycles": "3",
+        "max-parallel-tasks": "2",
+        "max-cost-usd": "2.5",
+    }
+
+    payload, _ = _click_handler_payload(script, "start", valid)
+    assert payload == {
+        "goal": "build it",
+        "resume": False,
+        "max_cycles": 3,
+        "max_parallel_tasks": 2,
+        "max_cost_usd": 2.5,
+    }
+
+    payload, _ = _click_handler_payload(script, "resume", valid)
+    assert payload == {
+        "goal": "",
+        "resume": True,
+        "max_cycles": 3,
+        "max_parallel_tasks": 2,
+        "max_cost_usd": 2.5,
+    }
+
+    payload, log = _click_handler_payload(
+        script, "start", {**valid, "max-cost-usd": "0"}
+    )
+    assert payload is None
+    assert "invalid tuning" in log
+    assert "cost must be a number > 0" in log
