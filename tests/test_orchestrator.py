@@ -206,6 +206,117 @@ async def test_loops_three_cycles(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_stops_when_an_unchanged_plan_is_fully_done_and_tests_pass(
+    tmp_path, monkeypatch
+):
+    """A planner that re-emits the same completed plan must not loop forever.
+
+    ``max_cycles=0`` means unlimited, so without a termination condition the
+    orchestrator would re-plan and re-test the same completed tasks on every
+    cycle. The first cycle does the work; the next one notices the plan is
+    unchanged, every task is completed and the suite passes, and stops.
+    """
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()  # identical plan every cycle
+    orch.tester = FakeTester(passed=True)
+
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+
+    assert result.cycles == 2  # one to complete the work, one to notice it is done
+    assert result.stopped_reason == "goal complete"
+    assert result.passed is True
+    assert len(orch.tasks) == 1
+    assert orch.tasks[0].status == "completed"
+    # The final cycle is persisted, so a resume keeps the completed task.
+    saved = store.load()
+    assert saved is not None
+    assert saved.cycles == 2
+    assert saved.tasks[0].status == "completed"
+    assert saved.last_passed is True
+
+
+@pytest.mark.asyncio
+async def test_does_not_stop_while_the_plan_grows_after_a_passing_cycle(
+    tmp_path, monkeypatch
+):
+    """New planned work must keep the loop running after a passing cycle.
+
+    Stopping as soon as *some* plan was fully done would cut off a planner that
+    adds the next slice of work, so the termination check requires the plan to
+    be unchanged from the previous cycle.
+    """
+
+    class GrowingPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan(self, goal, context=""):
+            self.calls += 1
+            tasks = [TaskModel(id="t1", description="first")]
+            if self.calls > 1:
+                tasks.append(TaskModel(id="t2", description="second"))
+            return Plan(tasks=tasks, rationale="r")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
+    settings = make_settings(tmp_path, max_cycles=3)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = GrowingPlanner()
+    orch.tester = FakeTester(passed=True)
+
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+
+    # Cycle 1: t1. Cycle 2: t1+t2 (grew, so no stop). Cycle 3: unchanged and
+    # fully done, so it stops instead of looping under max_cycles=0.
+    assert result.cycles == 3
+    assert result.stopped_reason == "goal complete"
+    statuses = {t.id: t.status for t in orch.tasks}
+    assert statuses == {"t1": "completed", "t2": "completed"}
+
+
+@pytest.mark.asyncio
+async def test_stops_when_an_unchanged_plan_with_incomplete_work_passes(
+    tmp_path, monkeypatch
+):
+    """A stable plan with incomplete work and a passing suite is not progress.
+
+    If a task stays failed/blocked (for example because its dependency failed)
+    and the planner keeps re-emitting the same plan, re-running it makes no
+    progress. With max_cycles=0 this would loop forever, so the orchestrator
+    stops after a couple of such cycles.
+    """
+
+    class FailingFirstWorker(FakeWorker):
+        async def run(self):
+            if self.task.id == "t1":
+                return WorkerResult(summary="fail", success=False, error="boom")
+            return WorkerResult(summary="ok", success=True)
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingFirstWorker)
+    settings = make_settings(tmp_path, max_cycles=0, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner(
+        tasks=[
+            TaskModel(id="t1", description="first"),
+            TaskModel(id="t2", description="second", dependencies=["t1"]),
+        ]
+    )
+    orch.tester = FakeTester(passed=True)
+
+    result = await asyncio.wait_for(orch.run(), timeout=10)
+
+    assert result.cycles == 3  # two stable no-progress cycles, then stop
+    assert result.stopped_reason == "no progress"
+    statuses = {t.id: t.status for t in orch.tasks}
+    assert statuses["t1"] == "failed"
+    assert statuses["t2"] == "blocked"
+
+
+@pytest.mark.asyncio
 async def test_original_goal_survives(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=1)

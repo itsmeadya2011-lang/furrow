@@ -47,6 +47,15 @@ class Orchestrator:
         self._feedback = ""
         self._active_ids: set[str] = set()
         self._prev_sig: str = ""
+        # Order-insensitive signature of the previous cycle's plan, used to stop
+        # when the planner keeps re-emitting a plan that is already completely
+        # done and the tests pass (max_cycles defaults to unlimited).
+        self._prev_plan_canonical: str = ""
+        # Consecutive cycles with an unchanged plan, a passing suite and at
+        # least one incomplete task (e.g. a blocked task the planner keeps
+        # re-emitting). Stops that state from looping forever under
+        # max_cycles=0.
+        self._stable_pass_cycles: int = 0
         self._no_progress = 0
         self._stopped_reason = ""
         self._run_error = ""
@@ -455,6 +464,12 @@ class Orchestrator:
                     self._no_progress = 0
                 self._prev_sig = sig
 
+            # Order-insensitive signature of the current plan, so a planner that
+            # re-emits the same tasks in a different order still counts as the
+            # same plan for the completion check below.
+            current_plan_sig = "|".join(
+                sorted(f"{t.id}:{t.description}" for t in plan.tasks)
+            )
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
                              usage=self._usage, no_progress=self._no_progress,
@@ -462,6 +477,7 @@ class Orchestrator:
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary,
                              error=self._run_error or None)
+            state_saved = False
             try:
                 self.state_store.save(state)
             except asyncio.CancelledError:
@@ -475,6 +491,7 @@ class Orchestrator:
                          message=f"could not save state to {self.state_store.path}: {e}")
                 )
             else:
+                state_saved = True
                 self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                         data={"path": str(self.state_store.path)}))
                 self._persisted_no_progress = self._no_progress
@@ -484,6 +501,29 @@ class Orchestrator:
                 self._persisted_last_summary = test_result.summary
             if guard_tripped:
                 break
+            plan_unchanged = bool(plan.tasks) and current_plan_sig == self._prev_plan_canonical
+            all_done = bool(plan.tasks) and all(
+                t.status == "completed" for t in plan.tasks
+            )
+            if state_saved and not skipped and test_result.passed and plan_unchanged:
+                if all_done:
+                    # Every task in an unchanged plan is complete and the suite
+                    # passes. Re-planning the same work would only skip it
+                    # forever (max_cycles defaults to unlimited), so stop after
+                    # persisting this cycle; a resume keeps the completed tasks.
+                    self._stopped_reason = "goal complete"
+                    break
+                # An unchanged plan with a passing suite but incomplete work
+                # (e.g. a blocked task the planner keeps re-emitting) makes no
+                # progress either: stop after a couple of cycles instead of
+                # looping under max_cycles=0.
+                self._stable_pass_cycles += 1
+                if self._stable_pass_cycles >= 2:
+                    self._stopped_reason = "no progress"
+                    break
+            else:
+                self._stable_pass_cycles = 0
+            self._prev_plan_canonical = current_plan_sig
 
         if not self._stopped_reason:
             if self.settings.max_cycles and self.cycles >= self.settings.max_cycles:

@@ -558,6 +558,33 @@ def _has_inline_code_flag(name: str, args: list[str]) -> bool:
     return False
 
 
+def _reads_script_from_stdin(name: str, args: list[str], segment: str) -> bool:
+    """Report whether an interpreter would execute code supplied on stdin.
+
+    The command guard can inspect the command line and the payload of ``-c``/
+    ``-e`` (it recurses into that text), but code fed through stdin is not
+    visible there: a bare ``sh``/``python3``/``node`` reading a pipe or heredoc,
+    ``sh -s``/``bash -s``, or the ``-`` stdin dash. Those invocations are
+    denied so ``curl ... | sh`` or a heredoc cannot smuggle a script past the
+    guard. An explicit script file (``bash script.sh``) or a module
+    (``python3 -m pytest``) is still allowed, and inline ``-c``/``-e`` code is
+    handled by :func:`_has_inline_code_flag`.
+    """
+    if name not in _SHELL_PROGRAMS and _interpreter_kind(name) is None:
+        return False
+    # ``bash -c '...'`` / ``sh -c ...``: the script is a separate argument and
+    # is inspected recursively by _text_is_denied.
+    if _shell_script_argument(segment) is not None:
+        return False
+    operands = [token for token in args if token == "-" or not token.startswith("-")]
+    if "-" in operands:
+        # The stdin dash: the script arrives on stdin.
+        return True
+    # An explicit script file (or a module name after -m) is allowed; with no
+    # operands at all a bare interpreter reads stdin/REPL.
+    return not operands
+
+
 def _extract_command_substitutions(command: str) -> list[str]:
     """Return the text of every ``$(...)``, `` `...` `` and ``<(...)/>(...)`` substitution.
 
@@ -915,6 +942,8 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         if name == "cd" and _is_dangerous_cd(args, workspace):
             return True
         if _has_inline_code_flag(name, args):
+            return True
+        if _reads_script_from_stdin(name, args, segment):
             return True
         # find: destructive actions delete files or run commands outside the
         # workspace. Read-only find (e.g. ``find . -name '*.py'``) is allowed.
