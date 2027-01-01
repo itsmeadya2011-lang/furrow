@@ -380,7 +380,10 @@ class TesterAgent:
             # The LLM was unavailable: fall back to the raw output.
             passed = returncode == 0 and not _has_failure_keywords(analysis_output)
             failures = _extract_failures(analysis_output)
-            notes.append(combined[:500].strip())
+            if full_output is not None and len(full_output) > 20000:
+                notes.append("[... output truncated ...]\n" + combined[-500:].strip())
+            else:
+                notes.append(combined[:500].strip())
         else:
             failures = list(llm_result.failures)
             if llm_result.passed and returncode != 0:

@@ -1638,6 +1638,144 @@ async def test_command_timeout_from_command_timeout_not_request_timeout(tmp_path
     assert "timed out" not in out.lower()
 
 
+INVALID_ARGS = "error: invalid tool arguments"
+
+
+def _make_tool_test_agent(tmp_path):
+    from furrow.config import TaskModel
+
+    return WorkerAgent(
+        task=TaskModel(id="1", description="x"),
+        client=FakeLLMClient([]),
+        settings=make_settings(tmp_path),
+        workspace=tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_read_file_path(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    (tmp_path / "keep.txt").write_text("keep")
+    for path in (123, ["a"], None):
+        tc = ToolCall(id="t", name="read_file", arguments={"path": path})
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+    assert (tmp_path / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_write_file_path(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    for path in (123, ["a"], None):
+        tc = ToolCall(
+            id="t",
+            name="write_file",
+            arguments={"path": path, "content": "print('x')"},
+        )
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+    assert not (tmp_path / "123").exists()
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_list_files_path(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    for path in (123, ["a"], None):
+        tc = ToolCall(id="t", name="list_files", arguments={"path": path})
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_search_args(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    (tmp_path / "hello.py").write_text("hello")
+    for arguments in (
+        {"pattern": 5},
+        {"pattern": ["a"]},
+        {"pattern": None},
+        {"pattern": "hello", "path": 123},
+        {"pattern": "hello", "path": None},
+        {"pattern": "hello", "path": ["a"]},
+    ):
+        tc = ToolCall(id="t", name="search", arguments=arguments)
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+    assert (tmp_path / "hello.py").read_text() == "hello"
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_run_command_command(tmp_path, monkeypatch):
+    agent = _make_tool_test_agent(tmp_path)
+    calls = []
+
+    async def fail_if_called(_command):
+        calls.append(_command)
+        return "SHOULD NOT RUN"
+
+    monkeypatch.setattr(agent, "_run_command", fail_if_called)
+    for command in (123, ["a"], None):
+        tc = ToolCall(id="t", name="run_command", arguments={"command": command})
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_rejects_non_string_delete_file_path(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    target = tmp_path / "delete_me.txt"
+    target.write_text("delete me")
+    for path in (123, ["a"], None):
+        tc = ToolCall(id="t", name="delete_file", arguments={"path": path})
+        assert await agent._execute_tool(tc) == INVALID_ARGS
+    assert target.exists()
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_omitted_path_defaults_to_dot(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    (tmp_path / "hello.py").write_text("hello")
+    listed = await agent._execute_tool(ToolCall(id="t", name="list_files", arguments={}))
+    assert "hello.py" in listed
+    searched = await agent._execute_tool(
+        ToolCall(id="t", name="search", arguments={"pattern": "hello"})
+    )
+    assert "hello.py" in searched
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_accepts_valid_string_paths(tmp_path):
+    agent = _make_tool_test_agent(tmp_path)
+    (tmp_path / "hello.py").write_text("hello")
+    listed = await agent._execute_tool(
+        ToolCall(id="t", name="list_files", arguments={"path": "."})
+    )
+    assert "hello.py" in listed
+    searched = await agent._execute_tool(
+        ToolCall(id="t", name="search", arguments={"pattern": "hello", "path": "."})
+    )
+    assert "hello.py" in searched
+    read = await agent._execute_tool(
+        ToolCall(id="t", name="read_file", arguments={"path": "hello.py"})
+    )
+    assert read == "hello"
+    written = await agent._execute_tool(
+        ToolCall(
+            id="t",
+            name="write_file",
+            arguments={"path": "written.py", "content": "print('x')"},
+        )
+    )
+    assert written.startswith("wrote ")
+    assert (tmp_path / "written.py").read_text() == "print('x')"
+    deleted = await agent._execute_tool(
+        ToolCall(id="t", name="delete_file", arguments={"path": "written.py"})
+    )
+    assert deleted.startswith("deleted")
+    assert not (tmp_path / "written.py").exists()
+    cmd = await agent._execute_tool(
+        ToolCall(id="t", name="run_command", arguments={"command": "echo hi"})
+    )
+    assert "hi" in cmd
+
+
 @pytest.mark.asyncio
 async def test_execute_tool_invalid_args_do_not_raise(tmp_path):
     from furrow.config import TaskModel

@@ -950,6 +950,13 @@ class Orchestrator:
         # blocks its dependents; a stale failed task from an earlier cycle (one
         # that is not part of the current plan) must not block a fresh task.
         unavailable: set[str] = set()
+        # Tasks that already completed (including work from earlier cycles that
+        # the new plan may have dropped) are safe dependencies. A blocked task
+        # is released only once every one of its dependencies has completed;
+        # dependencies that are not part of the run at all are treated as
+        # satisfied, matching `_plan_waves`.
+        completed: set[str] = {t.id for t in self.tasks if t.status == "completed"}
+        known_ids = {t.id for t in self.tasks}
         for wave in waves:
             # Keep the accumulated usage current between waves so the budget is
             # enforced before each wave, not only once per cycle.
@@ -970,6 +977,26 @@ class Orchestrator:
                     )
                     unavailable.add(t.id)
                     continue
+                if t.status == "blocked":
+                    # A blocked task is released only once every dependency has
+                    # completed. Re-scoping or dropping the blocker in a later
+                    # plan does not by itself clear the blocked status.
+                    unsatisfied = next(
+                        (d for d in t.dependencies
+                         if d in known_ids and d not in completed),
+                        None,
+                    )
+                    if unsatisfied is not None:
+                        t.status = "blocked"
+                        unavailable.add(t.id)
+                        self.event_bus.emit(
+                            Event(type=EventType.LOG,
+                                  message=(
+                                      f"task {t.id} blocked: dependency "
+                                      f"{unsatisfied} is not completed"
+                                  ))
+                        )
+                        continue
                 if any(d in unavailable for d in t.dependencies):
                     blocking = next(d for d in t.dependencies if d in unavailable)
                     t.status = "blocked"
@@ -986,5 +1013,7 @@ class Orchestrator:
             await run_tasks(runnable)
             await run_retries(runnable)
             for t in wave:
+                if t.status == "completed":
+                    completed.add(t.id)
                 if t.status in {"failed", "blocked"}:
                     unavailable.add(t.id)

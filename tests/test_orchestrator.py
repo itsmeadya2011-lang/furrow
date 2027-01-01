@@ -1874,6 +1874,116 @@ async def test_client_usage_inf_nan_string_does_not_raise(tmp_path, monkeypatch)
     result = await orch.run()
     assert result.usage.input_tokens == 0
     assert result.usage.output_tokens == 0
+
+
+class ScriptedPlanner:
+    def __init__(self, plans):
+        self.plans = plans
+        self.calls = 0
+
+    async def plan(self, goal, context=""):
+        self.calls += 1
+        plan_tasks = self.plans[self.calls - 1]
+        return Plan(
+            tasks=[
+                TaskModel(
+                    id=t.id,
+                    description=t.description,
+                    files=list(t.files),
+                    dependencies=list(t.dependencies),
+                )
+                for t in plan_tasks
+            ],
+            rationale="r",
+        )
+
+
+class RecordingWorker:
+    calls: ClassVar[list[str]] = []
+
+    def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
+        self.task = task
+
+    async def run(self):
+        RecordingWorker.calls.append(self.task.id)
+        if self.task.id == "t1":
+            # fail on first invocation, succeed afterwards
+            if RecordingWorker.calls.count("t1") == 1:
+                self.task.status = "failed"
+                return WorkerResult(summary="fail", success=False, files_changed=[], error="boom")
+            return WorkerResult(summary="ok", success=True, files_changed=[])
+        return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_not_rerun_when_blocker_dropped_from_next_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RecordingWorker)
+    RecordingWorker.calls = []
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="t1", description="one")
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    t3 = TaskModel(id="t3", description="three", dependencies=["t2"])
+    cycle1 = [t1, t2, t3]
+    cycle2 = [TaskModel(id="t2", description="two", dependencies=["t1"])]
+    orch.planner = ScriptedPlanner([cycle1, cycle2])
+    orch.tester = FakeTester(passed=False)
+    q = orch.event_bus.subscribe()
+    result = await orch.run()
+    assert "t2" not in RecordingWorker.calls
+    assert "t3" not in RecordingWorker.calls
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t2"].status == "blocked"
+    assert by_id["t3"].status == "blocked"
+    events = drain(q)
+    assert any(
+        e.type == EventType.LOG and "blocked: dependency" in e.message and "t1" in e.message
+        for e in events
+    )
+    assert result.tasks_blocked >= 1
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_released_when_blocker_completes_after_rescope(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RecordingWorker)
+    RecordingWorker.calls = []
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="t1", description="one")
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    cycle1 = [t1, t2]
+    cycle2 = [
+        TaskModel(id="t1", description="one rescoped", files=["a.py"]),
+        TaskModel(id="t2", description="two", dependencies=["t1"]),
+    ]
+    orch.planner = ScriptedPlanner([cycle1, cycle2])
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert RecordingWorker.calls.count("t2") == 1
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t2"].status == "completed"
+    assert result.cycles == 2
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_stays_blocked_when_failed_blocker_kept_in_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", RecordingWorker)
+    RecordingWorker.calls = []
+    settings = make_settings(tmp_path, max_cycles=2, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    t1 = TaskModel(id="t1", description="one")
+    t2 = TaskModel(id="t2", description="two", dependencies=["t1"])
+    cycle = [t1, t2]
+    orch.planner = ScriptedPlanner([cycle, cycle])
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    # t1 fails in cycle1; cycle2 keeps same plan, t2 stays blocked and never runs
+    assert RecordingWorker.calls.count("t2") == 0
+    by_id = {t.id: t for t in orch.tasks}
+    assert by_id["t2"].status == "blocked"
     assert result.usage.calls == 0
     assert result.usage.cost_usd == 0.0
 

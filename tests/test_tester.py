@@ -967,3 +967,52 @@ def test_head_failure_is_extracted_despite_tail_truncation(tmp_path, monkeypatch
     assert "[... output truncated ...]" in prompt
     assert "1 failed" in prompt
     assert head not in prompt
+
+
+def test_llm_fallback_summary_uses_real_tail_when_truncated(tmp_path, monkeypatch):
+    """When the LLM is unavailable, the fallback summary shows the real tail.
+
+    The summary must not show the start of the retained 20000-char window
+    (which begins with the truncation marker followed by arbitrary filler); it
+    must surface the runner's tail summary.  ``passed``/``failures`` are still
+    derived from the full, untruncated output.
+    """
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+
+    head = (
+        "HEADMARKER_UNIQUE\n"
+        "FAILED tests/test_head.py::test_head - AssertionError: expected 1 got 2\n"
+    )
+    filler = "Y" * 30000
+    tail = (
+        "\n=========================== 1 failed, 2 passed in 0.12s "
+        "===========================\nTAILSUMMARY_UNIQUE\n"
+    )
+    stdout = (head + filler + tail).encode()
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc(returncode=1, stdout=stdout)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    client = FakeLLMClient(raises=RuntimeError("llm down"))
+    agent = TesterAgent(
+        client=client,
+        settings=Settings(_env_file=None, workspace=tmp_path, request_timeout=30),
+        workspace=tmp_path,
+    )
+
+    res = run(agent.run("goal", []))
+
+    # The retained tail (where the runner prints its summary) is what the
+    # LLM-unavailable fallback shows...
+    assert "[... output truncated ...]" in res.summary
+    assert "1 failed, 2 passed" in res.summary
+    assert "TAILSUMMARY_UNIQUE" in res.summary
+    # ...not the start of the original output.
+    assert "HEADMARKER_UNIQUE" not in res.summary
+    assert head not in res.summary
+    # passed/failures still come from the full, untruncated output.
+    assert res.passed is False
+    assert any("test_head" in failure for failure in res.failures)
+    assert any("expected 1 got 2" in failure for failure in res.failures)

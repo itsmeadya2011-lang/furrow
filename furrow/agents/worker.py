@@ -1138,28 +1138,59 @@ class WorkerAgent:
             except Exception as exc:
                 return f"error: plugin {name!r} failed: {exc}"
         if name == "read_file":
-            return await self._read_file(str(args.get("path", "")))
+            path = self._tool_string_arg(args, "path")
+            if path is None:
+                return "error: invalid tool arguments"
+            return await self._read_file(path)
         if name == "write_file":
+            path = self._tool_string_arg(args, "path")
+            if path is None:
+                return "error: invalid tool arguments"
             if "content" not in args:
                 return "error: missing content"
             content = args["content"]
             if not isinstance(content, str):
                 return "error: invalid content (expected a string)"
-            return await self._write_file(str(args.get("path", "")), content)
+            return await self._write_file(path, content)
         if name == "list_files":
-            return await self._list_files(
-                str(args.get("path", "")) if args.get("path") is not None else "."
-            )
+            path = self._tool_string_arg(args, "path", ".")
+            if path is None:
+                return "error: invalid tool arguments"
+            return await self._list_files(path)
         if name == "run_command":
-            return await self._run_command(str(args.get("command", "")))
+            command = self._tool_string_arg(args, "command")
+            if command is None:
+                return "error: invalid tool arguments"
+            return await self._run_command(command)
         if name == "search":
-            return await self._search(
-                str(args.get("pattern", "")),
-                str(args.get("path", "")) if args.get("path") is not None else ".",
-            )
+            pattern = self._tool_string_arg(args, "pattern")
+            if pattern is None:
+                return "error: invalid tool arguments"
+            path = self._tool_string_arg(args, "path", ".")
+            if path is None:
+                return "error: invalid tool arguments"
+            return await self._search(pattern, path)
         if name == "delete_file":
-            return await self._delete_file(str(args.get("path", "")))
+            path = self._tool_string_arg(args, "path")
+            if path is None:
+                return "error: invalid tool arguments"
+            return await self._delete_file(path)
         return f"unknown tool: {name}"
+
+    @staticmethod
+    def _tool_string_arg(
+        args: dict[str, Any], name: str, default: str = ""
+    ) -> str | None:
+        """Return a required string argument, or *default* when it is omitted.
+
+        A present key whose value is not a string (including an explicit
+        ``None``) yields ``None``, signalling invalid tool arguments.  Omitted
+        keys fall back to *default*; ``None`` is never silently defaulted.
+        """
+        if name not in args:
+            return default
+        value = args[name]
+        return value if isinstance(value, str) else None
 
     @staticmethod
     def _coerce_tool_args(arguments: Any) -> dict[str, Any] | None:
