@@ -1476,3 +1476,30 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def test_index_contains_max_cost_input_and_forwards_it(client: TestClient) -> None:
+    """The page exposes a max cost input and start/resume forward it."""
+    html = client.get("/").text
+    assert 'id="max-cost"' in html
+    assert 'placeholder="Max cost USD"' in html
+
+    script = _inline_script(client)
+    start_handler = _handler_for(script, "start")
+    resume_handler = _handler_for(script, "resume")
+
+    assert "max_cost_usd" in start_handler
+    assert "max_cost_usd" in resume_handler
+
+
+def test_index_script_tuning_parses_max_cost(client: TestClient) -> None:
+    """An empty max cost sends null; a non-positive one is rejected."""
+    script = _inline_script(client)
+
+    assert "const maxCostEl = document.getElementById('max-cost');" in script
+    start = script.index("function readTuning()")
+    tuning = script[start : script.index("\n  }", start)]
+
+    assert "max_cost_usd" in tuning
+    assert "maxCostUsd" in tuning
+    assert "parsed <= 0" in tuning, "max cost has no lower bound"
