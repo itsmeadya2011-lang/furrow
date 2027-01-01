@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 
 ## Usage
 
-- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow resume`, `furrow web` — each is documented below.
+- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow doctor`, `furrow resume`, `furrow web` — each is documented below.
 
 ### `furrow start "<goal>"`
 Start (or resume) a run for the specified goal.
@@ -108,6 +108,18 @@ Delete the persisted run state (`.furrow/state.json`) so the next `furrow start`
 furrow reset
 furrow reset --workspace /path/to/project
 ```
+
+### `furrow doctor`
+
+Print a read-only diagnostic report and check Furrow's configuration without running a model or a test suite:
+
+```bash
+furrow doctor
+furrow doctor --workspace /path/to/project
+furrow doctor --json
+```
+
+It reports the Furrow version, the workspace (existence and writability), the persisted state file (existence, corruption, cycle count and last result), whether every provider in use has an API key (never printing the key itself), the test command detected for the project, and the effective settings. It exits with status `1` when it finds a problem — a missing or non-directory workspace, an unwritable workspace, a corrupt or unwritable state file, or a missing API key for a key-based provider — and `0` when everything is fine. Use `--json` for a machine-readable report with a top-level `ok` flag and a `problems` array; the report never contains secret values.
 
 ### `furrow resume`
 Continue the persisted run.

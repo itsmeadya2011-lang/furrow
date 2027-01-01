@@ -3,16 +3,20 @@
 Commands:
     furrow start "<goal>"  start (or resume) an agent run against a goal
     furrow status          show the persisted state of the last run
-    furrow resume          continue the persisted run
-    furrow web             serve the web UI
     furrow history         show cycle history
     furrow reset           reset persisted state
+    furrow doctor          print a read-only diagnostic report
+    furrow resume          continue the persisted run
+    furrow web             serve the web UI
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -22,6 +26,7 @@ import click
 from pydantic import ValidationError
 
 from furrow import __version__
+from furrow.agents.tester import TesterAgent
 from furrow.config import Provider, RunResult, Settings, settings
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import RunState, StateStore
@@ -258,6 +263,186 @@ async def _run_and_release(orchestrator: Orchestrator) -> RunResult:
         return await orchestrator.run()
     finally:
         await release_client(getattr(orchestrator, "client", None))
+
+
+def _doctor_settings_summary(settings: Settings) -> dict[str, Any]:
+    """Return the non-secret settings that affect a run, for diagnostics."""
+    return {
+        "provider": settings.provider.value,
+        "models": {
+            "planner": settings.planner_model,
+            "worker": settings.worker_model,
+            "tester": settings.tester_model,
+        },
+        "max_cycles": settings.max_cycles,
+        "max_parallel_tasks": settings.max_parallel_tasks,
+        "max_worker_iterations": settings.max_worker_iterations,
+        "max_retries": settings.max_retries,
+        "max_task_retries": settings.max_task_retries,
+        "max_tokens": settings.max_tokens,
+        "request_timeout": settings.request_timeout,
+        "command_timeout": settings.command_timeout,
+        "test_timeout": settings.test_timeout,
+        "max_cost_usd": settings.max_cost_usd,
+        "test_command": settings.test_command,
+        "state_file": str(settings.state_file),
+    }
+
+
+def _doctor_api_keys(settings: Settings) -> tuple[dict[str, str], list[str]]:
+    """Report whether each provider in use has an API key (never the key itself)."""
+    providers: list[Provider] = [settings.provider]
+    for role in ("planner", "worker", "tester"):
+        override = getattr(settings, f"{role}_provider", None)
+        if override is not None and override != settings.provider and override not in providers:
+            providers.append(override)
+    info: dict[str, str] = {}
+    problems: list[str] = []
+    for provider in providers:
+        if provider == Provider.OLLAMA:
+            info["ollama"] = "not required"
+            continue
+        if provider == Provider.ANTHROPIC:
+            key = settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
+        else:
+            key = settings.openai_api_key or os.getenv("OPENAI_API_KEY")
+        value = "set" if key else "missing"
+        info[provider.value] = value
+        if value == "missing":
+            problems.append(f"no API key configured for the {provider.value} provider")
+    return info, problems
+
+
+@contextlib.contextmanager
+def _suppress_logging():
+    """Silence logging while building a ``--json`` report.
+
+    The CLI configures logging to write to stdout, which would pollute the
+    machine-readable report (for example a warning about a corrupt state file).
+    Suppressing logging for the duration of the collection keeps stdout limited
+    to the JSON object; the report itself carries every problem found.
+    """
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        logging.disable(previous)
+
+
+def _collect_doctor_report(settings: Settings) -> dict[str, Any]:
+    """Collect a read-only diagnostic report.
+
+    Never raises for a missing workspace, a corrupt state file or a missing
+    API key: those become entries in ``problems`` and set ``ok`` to false.
+    """
+    problems: list[str] = []
+
+    workspace = settings.workspace
+    workspace_info: dict[str, Any] = {
+        "path": str(workspace),
+        "exists": workspace.is_dir(),
+    }
+    if not workspace_info["exists"]:
+        problems.append(f"workspace does not exist: {workspace}")
+    elif not workspace.is_dir():
+        workspace_info["exists"] = False
+        problems.append(f"workspace is not a directory: {workspace}")
+    else:
+        writable = os.access(workspace, os.W_OK)
+        workspace_info["writable"] = writable
+        if not writable:
+            problems.append(f"workspace is not writable: {workspace}")
+
+    store = StateStore(settings.state_path())
+    state_info: dict[str, Any] = {"path": str(store.path), "exists": store.exists()}
+    state = store.load()
+    if store.exists() and state is None:
+        state_info["corrupt"] = True
+        problems.append(f"state file exists but is unreadable or corrupt: {store.path}")
+    elif state is not None:
+        state_info.update(
+            cycles=state.cycles,
+            last_passed=state.last_passed,
+            last_skipped=state.last_skipped,
+            stopped_reason=state.stopped_reason,
+        )
+        if store.path.is_file() and not os.access(store.path, os.W_OK):
+            state_info["writable"] = False
+            problems.append(f"state file is not writable: {store.path}")
+    elif store.path.parent.is_file():
+        problems.append(f"state file parent is a file, not a directory: {store.path.parent}")
+
+    api_keys, key_problems = _doctor_api_keys(settings)
+    problems.extend(key_problems)
+
+    try:
+        detected = asyncio.run(TesterAgent(settings=settings).detect_command())
+    except Exception as exc:  # pragma: no cover - detection must not break diagnostics
+        detected = None
+        problems.append(f"could not detect a test command: {exc}")
+
+    return {
+        "ok": not problems,
+        "version": __version__,
+        "workspace": workspace_info,
+        "state": state_info,
+        "api_keys": api_keys,
+        "test_command": " ".join(detected) if detected else None,
+        "settings": _doctor_settings_summary(settings),
+        "problems": problems,
+    }
+
+
+def _print_doctor_report(report: dict[str, Any]) -> None:
+    """Print a diagnostic report in a human-readable form."""
+    workspace = report["workspace"]
+    state = report["state"]
+    settings = report["settings"]
+
+    click.echo("Furrow doctor")
+    click.echo(f"  Version:       {report['version']}")
+    click.echo(f"  Workspace:     {workspace['path']}")
+    click.echo(f"    exists:      {workspace['exists']}")
+    if "writable" in workspace:
+        click.echo(f"    writable:    {workspace['writable']}")
+    click.echo(f"  State file:    {state['path']}")
+    click.echo(f"    exists:      {state['exists']}")
+    if state.get("corrupt"):
+        click.echo("    corrupt:     yes")
+    elif "cycles" in state:
+        click.echo(f"    cycles:      {state['cycles']}")
+        verdict = "skipped" if state["last_skipped"] else state["last_passed"]
+        click.echo(f"    last result: {verdict}")
+        if state.get("stopped_reason"):
+            click.echo(f"    stopped:     {state['stopped_reason']}")
+    click.echo(f"  Test command:  {report['test_command'] or 'none (tests will be skipped)'}")
+    click.echo(
+        "  API keys:      "
+        + ", ".join(f"{name}={value}" for name, value in sorted(report["api_keys"].items()))
+    )
+    click.echo(f"  Provider:      {settings['provider']}")
+    models = settings["models"]
+    click.echo(
+        "  Models:        "
+        f"planner={models['planner']}, worker={models['worker']}, tester={models['tester']}"
+    )
+    max_cost = settings["max_cost_usd"]
+    click.echo(
+        "  Limits:        "
+        f"cycles={settings['max_cycles']}, parallel={settings['max_parallel_tasks']}, "
+        f"worker_iters={settings['max_worker_iterations']}, "
+        f"max_cost={max_cost if max_cost is not None else 'unlimited'}"
+    )
+
+    if report["problems"]:
+        click.echo("")
+        click.echo(f"Problems ({len(report['problems'])}):")
+        for problem in report["problems"]:
+            click.secho(f"  - {problem}", fg="red")
+    else:
+        click.echo("")
+        click.secho("Furrow doctor: OK - no problems found.", fg="green")
 
 
 def _execute(
@@ -652,6 +837,43 @@ def reset(workspace: Path | None) -> None:
         click.echo(f"Cleared saved furrow run state: {store.path}")
     else:
         click.echo("No furrow run state found.")
+
+
+@main.command()
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the diagnostic report as a single JSON object instead of text.",
+)
+@click.pass_context
+def doctor(ctx: click.Context, workspace: Path | None, as_json: bool) -> None:
+    """Print a read-only diagnostic report; exit 1 if Furrow has problems.
+
+    Checks the workspace, the persisted state file, the API keys of every
+    provider in use and the detected test command. It never runs a model or a
+    test suite, so it is safe to call in CI and before starting a run.
+    """
+    try:
+        run_settings = _run_settings(workspace=workspace)
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        ctx.exit(1)
+    if as_json:
+        with _suppress_logging():
+            report = _collect_doctor_report(run_settings)
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        report = _collect_doctor_report(run_settings)
+        _print_doctor_report(report)
+    if not report["ok"]:
+        ctx.exit(1)
 
 
 @main.command()

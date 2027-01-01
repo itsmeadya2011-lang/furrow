@@ -100,7 +100,7 @@ A Furrow run works in a disposable workspace, so a change is only durable once i
 ## Usage
 
 - **Kilo**: Run `/furrow <goal>` to start the Kilo orchestrator loop.
-- **CLI**: `furrow --version` prints the package version; `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow resume`, `furrow web` (default http://127.0.0.1:8000); use `--json` with `furrow start`/`furrow resume` to print the run `RunResult` as JSON with unchanged exit codes.
+- **CLI**: `furrow --version` prints the package version; `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow doctor`, `furrow resume`, `furrow web` (default http://127.0.0.1:8000); use `--json` with `furrow start`/`furrow resume` to print the run `RunResult` as JSON with unchanged exit codes. `furrow doctor` prints a read-only diagnostic report (workspace, state file, API-key availability without values, detected test command, effective settings) and exits 1 when it finds a problem; `--json` emits the report with an `ok` flag and a `problems` array.
 - **Web API/WebSocket**: `GET /api/state`, `GET /api/history?limit=N`, `GET /api/status`, `POST /api/start`, `POST /api/stop` (cancel the current run), `WS /ws` streams events and ends with `{"type": "done", ...}`.
 
 ## Future Work
