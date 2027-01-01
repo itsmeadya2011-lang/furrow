@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 
 ## Usage
 
-- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow resume`, `furrow web` — each is documented below.
+- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow doctor`, `furrow resume`, `furrow web` — each is documented below.
 
 ### `furrow start "<goal>"`
 Start (or resume) a run for the specified goal.
@@ -109,6 +109,16 @@ furrow reset
 furrow reset --workspace /path/to/project
 ```
 
+### `furrow doctor`
+Run offline diagnostics on the Furrow installation and a workspace:
+
+```bash
+furrow doctor
+furrow doctor --workspace /path/to/project
+```
+
+It reports the package and Python versions, required dependencies, effective configuration (provider, cycle/parallel/task/timeout/cost limits, test command), workspace existence and writability, the persisted state (cycles, goals, tests run, last verdict, stopped reason) when `.furrow/state.json` exists, the detected test runner, and whether API keys are present (values are never printed). A missing workspace or invalid setting is an error and exits 1; a corrupt state file is reported as a warning (it is ignored on resume) and the command still exits 0. It exits 0 when there are no errors ("Furrow is healthy.") and 1 otherwise. It never calls the network and does not require API keys.
+
 ### `furrow resume`
 Continue the persisted run.
 
@@ -141,7 +151,7 @@ button calls this endpoint.
 
 The page also renders the persisted cycle history (newest first, last 10 by default) under the task panels, refreshes when a run finishes, and clears when a new run starts; `GET /api/history?limit=N` returns `history` (newest first, capped 1-100, default 10), `count` (total cycles) and `exists`.
 
-The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0) even though the current UI has no control for it.
+The Start/Resume bar also has three tuning inputs: Max cycles (0 = unlimited, a whole number >= 0), Max parallel tasks (a whole number >= 1) and Max cost (USD) (a number > 0). Leaving any of them empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks` / `max_cost_usd`. A non-integer or out-of-range value (including a decimal, a parallel-task count below 1, or a cost of zero or below) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send all three overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` as a per-run spend budget (> 0).
 ### Plugins
 
 Workers can be extended with custom tools without forking Furrow. A plugin is a Python file (or a dotted module attribute) that defines one or more `furrow.plugins.ToolPlugin` objects. The handler receives the tool arguments and the workspace path and returns a string that is sent back to the model as the tool result:

@@ -7,6 +7,7 @@ Commands:
     furrow web             serve the web UI
     furrow history         show cycle history
     furrow reset           reset persisted state
+    furrow doctor          run diagnostics
 """
 
 from __future__ import annotations
@@ -867,6 +868,189 @@ def web(host: str, port: int) -> None:
     except Exception as exc:
         click.secho(f"Furrow failed: {exc}", fg="red")
         sys.exit(1)
+
+
+@main.command(name="doctor")
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+def doctor_cmd(workspace: Path | None) -> None:
+    """Run offline diagnostics on the Furrow installation and workspace.
+
+    Exits 0 when the installation and workspace are healthy, 1 when a
+    configuration or environment error is found. API key values are never
+    printed, only whether they are present.
+    """
+    import importlib.util
+    import os
+
+    errors = 0
+    click.echo("Furrow doctor")
+    click.echo(f"  Package version: {__version__}")
+    click.echo(f"  Python version:  {sys.version.split()[0]}")
+
+    click.echo("Dependencies:")
+    # Import module names, not distribution names: pydantic-settings and
+    # python-dotenv expose different import names.
+    dependencies = [
+        "fastapi",
+        "uvicorn",
+        "pydantic",
+        "pydantic_settings",
+        "anthropic",
+        "openai",
+        "httpx",
+        "click",
+        "rich",
+        "dotenv",
+        "aiofiles",
+        "tenacity",
+        "structlog",
+    ]
+    for dependency in dependencies:
+        if importlib.util.find_spec(dependency) is None:
+            click.secho(f"  {dependency}: MISSING", fg="red")
+            errors += 1
+        else:
+            click.echo(f"  {dependency}: ok")
+
+    ws = workspace
+    try:
+        run_settings = _run_settings(workspace=ws)
+    except ValidationError as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        errors += 1
+        run_settings = None
+    except Exception as exc:
+        click.secho(f"Invalid settings: {exc}", fg="red")
+        errors += 1
+        run_settings = None
+
+    if run_settings is not None:
+        # The global settings object is created at import time, so env vars
+        # set after that point are not reflected in it. Re-validate the
+        # environment (without .env) so late-set invalid values are reported
+        # instead of silently ignored.
+        try:
+            Settings(_env_file=None, workspace=(ws if ws is not None else Path.cwd()))  # type: ignore[call-arg]
+        except ValidationError as exc:
+            click.secho(f"Invalid settings: {exc}", fg="red")
+            errors += 1
+            run_settings = None
+        except Exception as exc:
+            click.secho(f"Invalid settings: {exc}", fg="red")
+            errors += 1
+            run_settings = None
+
+    if run_settings is not None:
+        click.echo("Configuration:")
+        for key in (
+            "provider",
+            "max_cycles",
+            "max_parallel_tasks",
+            "max_worker_iterations",
+            "max_task_retries",
+            "request_timeout",
+            "command_timeout",
+            "test_timeout",
+            "max_tokens",
+            "max_cost_usd",
+            "test_command",
+        ):
+            click.echo(f"  {key}: {getattr(run_settings, key, None)}")
+        for role in ("planner", "worker", "tester"):
+            click.echo(
+                f"  {role}: "
+                f"provider={getattr(run_settings, f'{role}_provider', None)} "
+                f"model={getattr(run_settings, f'{role}_model', None)}"
+            )
+
+    if ws is None and run_settings is not None:
+        ws = Path(run_settings.workspace)
+
+    click.echo("Workspace:")
+    if ws is None or not ws.exists():
+        click.secho(f"  {ws}: MISSING", fg="red")
+        errors += 1
+    elif not ws.is_dir():
+        click.secho(f"  {ws}: not a directory", fg="red")
+        errors += 1
+    else:
+        writable = os.access(ws, os.W_OK)
+        try:
+            probe = ws / ".furrow_write_probe"
+            probe.write_text("x")
+            probe.unlink()
+            writable = True
+        except OSError:
+            writable = False
+        if not writable:
+            click.secho(f"  {ws}: not writable", fg="red")
+            errors += 1
+        else:
+            click.echo(f"  {ws}: ok")
+
+    click.echo("State:")
+    if ws is not None and ws.is_dir():
+        if run_settings is None:
+            state_file = ws / ".furrow" / "state.json"
+        else:
+            state_file = run_settings.state_path(ws)
+        store = StateStore(state_file)
+        if store.exists():
+            state = store.load()
+            if state is None:
+                click.secho(
+                    "  state file present but could not be read (warning: corrupt or unreadable)",
+                    fg="yellow",
+                )
+            else:
+                click.echo(f"  cycles: {state.cycles}")
+                click.echo(f"  original goal: {str(state.original_goal)[:80]}")
+                click.echo(f"  current goal: {str(state.goal)[:80]}")
+                click.echo(f"  tests_run: {state.tests_run}")
+                click.echo(f"  last_passed: {state.last_passed}")
+                click.echo(f"  last_skipped: {state.last_skipped}")
+                click.echo(f"  stopped_reason: {state.stopped_reason}")
+        else:
+            click.echo("  no state file (informational)")
+    elif ws is not None:
+        click.echo("  no state directory (workspace is not a directory)")
+
+    click.echo("Test runner:")
+    if run_settings is not None and ws is not None and ws.is_dir():
+        try:
+            from furrow.agents.tester import TesterAgent
+
+            tester = TesterAgent(settings=run_settings, workspace=ws)
+            command = asyncio.run(tester.detect_command())
+            if command:
+                click.echo(f"  detected: {' '.join(command)}")
+            else:
+                click.echo("  no test runner detected")
+        except Exception as exc:
+            click.secho(f"  detection failed: {exc}", fg="red")
+            errors += 1
+
+    click.echo("API keys:")
+    anthropic_key = None
+    openai_key = None
+    if run_settings is not None:
+        anthropic_key = run_settings.anthropic_api_key
+        openai_key = run_settings.openai_api_key
+    anthropic_key = anthropic_key or os.getenv("FURROW_ANTHROPIC_API_KEY")
+    openai_key = openai_key or os.getenv("FURROW_OPENAI_API_KEY")
+    click.echo(f"  FURROW_ANTHROPIC_API_KEY: {'set' if anthropic_key else 'unset'}")
+    click.echo(f"  FURROW_OPENAI_API_KEY: {'set' if openai_key else 'unset'}")
+
+    if errors == 0:
+        click.secho("Furrow is healthy.", fg="green")
+    else:
+        click.secho(f"{errors} error(s) found.", fg="red")
+    raise SystemExit(0 if errors == 0 else 1)
 
 
 if __name__ == "__main__":
