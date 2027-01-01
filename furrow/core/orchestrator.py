@@ -424,6 +424,9 @@ class Orchestrator:
                 self.goal = (f"{self.original_goal}\n\n"
                              "The previous cycle left failing tests. Fix them:\n"
                              f"{self._feedback}")
+            else:
+                self._feedback = ""
+                self.goal = self.original_goal
             self._cycle_complete = True
             cycle_usage = self._accumulate_usage()
             self.history.append(HistoryEntry(
@@ -438,6 +441,7 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
+            prev_sig = self._prev_sig
             # A skipped run (no test runner) reports passed=True but gives the
             # loop no verification signal, so it must trip the no-progress
             # guard as well - otherwise the loop never stops.
@@ -483,6 +487,23 @@ class Orchestrator:
                 self._persisted_last_skipped = skipped
                 self._persisted_last_summary = test_result.summary
             if guard_tripped:
+                break
+            if self._budget_exceeded():
+                # The spend cap is a hard stop and takes precedence over a
+                # completion signal, even if the plan is already stable.
+                self._stopped_reason = "cost budget exceeded"
+                self._persist_budget_stop()
+                break
+            if (test_result.passed and not skipped
+                    and sig == prev_sig
+                    and not any(t.status in ("pending", "blocked", "in_progress")
+                                for t in self.tasks)):
+                # The plan is stable (the planner added no new tasks) and every
+                # task is done with a green test run. Requiring a stable plan
+                # avoids stopping on the first cycle, where the planner may add
+                # work in a later plan; the loop then confirms completion once
+                # the plan repeats.
+                self._stopped_reason = "goal complete"
                 break
 
         if not self._stopped_reason:

@@ -76,11 +76,6 @@ MAX_SEARCH_LINE_CHARS = 300
 # Files larger than this are skipped by the ``search`` tool.
 MAX_SEARCH_FILE_BYTES = 2_000_000
 
-# Shell separators a command is split on. A lone ``&`` backgrounds a command,
-# so the command on each side is checked as its own segment. The ``&`` in
-# ``>&`` (combined stdout+stderr redirect) is not a separator.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||;|(?<!>)&|(?<!>)\||\n|\r)+")
-
 # Every spelling of the HOME variable. The look-ahead keeps "$HOME_DIR" and
 # friends untouched.
 _HOME_VAR = r"\$\{?home\}?(?![A-Za-z0-9_])"
@@ -128,6 +123,39 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Targets that discard output rather than write a real file.
 _SPECIAL_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
+# Options that consume the following word, per wrapper program.  Shared by
+# the effective-command resolver and ``_program_and_args`` so both agree on
+# where the real command starts.
+VALUE_OPTS = {
+    "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
+    "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "exec": {"-a"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "xargs": {
+        "-I",
+        "--replace",
+        "-L",
+        "--max-lines",
+        "-l",
+        "-P",
+        "--max-procs",
+        "-s",
+        "--max-chars",
+        "-n",
+        "--max-args",
+        "-d",
+        "--delimiter",
+        "-E",
+        "--eof",
+        "-a",
+        "--arg-file",
+    },
+}
+
 
 def _normalize_command(command: str) -> str:
     """Normalize a command so that it can be matched.
@@ -152,33 +180,468 @@ def _normalize_command(command: str) -> str:
     return cmd
 
 
-def _split_command_segments(command: str) -> list[str]:
-    """Split a command into segments on the shell separators ``;``, ``&&``,
-    ``||``, ``|``, ``&`` (background) and newlines."""
-    if not command:
-        return []
-    segments = _SEGMENT_SPLIT_RE.split(command)
-    return [s for s in segments if s.strip()]  # Remove empty segments
+def _skip_backtick(segment: str, start: int) -> int:
+    """Return the index just past the backtick pair starting at ``start``."""
+    n = len(segment)
+    i = start + 1
+    while i < n:
+        if segment[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if segment[i] == "`":
+            return i + 1
+        i += 1
+    return n
+
+
+# Characters that immediately follow ``$`` and introduce a simple parameter
+# expansion (``$?``, ``$#``, ``$``/``$$``, ``$!``, ``$@``, ``$*``, ``$-``).
+_SIMPLE_EXPANSION_SPECIALS = frozenset("?*#-$!@")
+
+
+def _skip_paren_group(segment: str, open_index: int) -> int:
+    """Return the index just past the ``(...)`` group starting at ``open_index``.
+
+    Nested parentheses, quotes and nested expansions are skipped so that
+    whitespace or separators inside the group are not treated as syntax.
+    """
+    n = len(segment)
+    depth = 0
+    i = open_index
+    while i < n:
+        c = segment[i]
+        if c == "'":
+            end = segment.find("'", i + 1)
+            i = n if end == -1 else end + 1
+            continue
+        if c == '"':
+            i = _scan_double_quoted(segment, i)[0]
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == "$" and i + 1 < n and segment[i + 1] == "(":
+            i = _skip_shell_expansion(segment, i)
+            continue
+        if c == "`":
+            i = _skip_backtick(segment, i)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _skip_brace_group(segment: str, open_index: int) -> int:
+    """Return the index just past the ``${...}`` group starting at ``open_index``."""
+    n = len(segment)
+    depth = 0
+    i = open_index
+    while i < n:
+        c = segment[i]
+        if c == "'":
+            end = segment.find("'", i + 1)
+            i = n if end == -1 else end + 1
+            continue
+        if c == '"':
+            i = _scan_double_quoted(segment, i)[0]
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == "$" and i + 1 < n and segment[i + 1] in "({":
+            i = _skip_shell_expansion(segment, i)
+            continue
+        if c == "`":
+            i = _skip_backtick(segment, i)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _skip_shell_expansion(segment: str, start: int) -> int:
+    """Return the index just past the expansion starting at ``start`` (a ``$``).
+
+    Handles ``$(...)``/``$((...))``, ``${...}`` and simple parameters
+    (``$name``, ``$1``, ``$?``, ...).  A ``$`` that does not start an
+    expansion returns ``start + 1``.
+    """
+    n = len(segment)
+    j = start + 1
+    if j >= n:
+        return start + 1
+    c = segment[j]
+    if c == "(":
+        return _skip_paren_group(segment, j)
+    if c == "{":
+        return _skip_brace_group(segment, j)
+    if c.isdigit() or c.isalpha() or c == "_" or c in _SIMPLE_EXPANSION_SPECIALS:
+        k = j + 1
+        if c.isdigit():
+            while k < n and segment[k].isdigit():
+                k += 1
+        elif c.isalpha() or c == "_":
+            while k < n and (segment[k].isalnum() or segment[k] == "_"):
+                k += 1
+        else:
+            k = j + 1
+        return k
+    return start + 1
+
+
+def _scan_double_quoted(segment: str, start: int) -> tuple[int, str, bool]:
+    """Scan a double-quoted string starting at the opening quote.
+
+    Returns ``(index_after_closing_quote, text_without_quotes, expands)``.
+    Expansions inside double quotes still count as expansions, but their text
+    (including whitespace) is preserved so callers can inspect it.
+    """
+    n = len(segment)
+    i = start + 1
+    buf: list[str] = []
+    expands = False
+    while i < n:
+        c = segment[i]
+        if c == "\\" and i + 1 < n:
+            nxt = segment[i + 1]
+            if nxt in '$`"\\\n':
+                if nxt != "\n":
+                    buf.append(nxt)
+                i += 2
+                continue
+            buf.append(c)
+            i += 1
+            continue
+        if c == '"':
+            return i + 1, "".join(buf), expands
+        if c == "$":
+            end = _skip_shell_expansion(segment, i)
+            if end > i + 1:
+                buf.append(segment[i:end])
+                expands = True
+                i = end
+                continue
+            buf.append(c)
+            i += 1
+            continue
+        if c == "`":
+            end = _skip_backtick(segment, i)
+            buf.append(segment[i:end])
+            expands = True
+            i = end
+            continue
+        buf.append(c)
+        i += 1
+    return n, "".join(buf), expands
+
+
+def _shell_word_objects(segment: str) -> list[tuple[str, bool]]:
+    """Split a command segment into ``(word, expands)`` shell words.
+
+    Quotes are removed from the word text (as ``shlex.split`` does) while
+    expansions are preserved.  Unlike ``shlex.split``, whitespace inside
+    ``$(...)``, backticks, ``${...}`` and ``$((...))`` does not split the
+    word, because those constructs are a single shell word.  ``expands`` is
+    True when the word contains a command substitution, backtick, parameter
+    expansion or ``$((...))`` that can alter its value at execution time.
+    """
+    words: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    expands = False
+
+    def flush() -> None:
+        nonlocal buf, expands
+        if buf or expands:
+            words.append(("".join(buf), expands))
+            buf = []
+            expands = False
+
+    i = 0
+    n = len(segment)
+    while i < n:
+        c = segment[i]
+        if c.isspace():
+            flush()
+            i += 1
+            continue
+        if c == "'":
+            end = segment.find("'", i + 1)
+            if end == -1:
+                buf.append(c)
+                i += 1
+                continue
+            buf.append(segment[i + 1 : end])
+            i = end + 1
+            continue
+        if c == '"':
+            end, text, word_expands = _scan_double_quoted(segment, i)
+            buf.append(text)
+            expands = expands or word_expands
+            i = end
+            continue
+        if c == "`":
+            end = _skip_backtick(segment, i)
+            buf.append(segment[i:end])
+            expands = True
+            i = end
+            continue
+        if c == "$":
+            end = _skip_shell_expansion(segment, i)
+            if end > i + 1:
+                buf.append(segment[i:end])
+                expands = True
+                i = end
+                continue
+            buf.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            # A backslash escapes the next character, so it does not separate
+            # words and does not introduce an expansion.  A backslash-newline
+            # is a line continuation and contributes nothing to the word.
+            if segment[i + 1] == "\n":
+                i += 2
+                continue
+            buf.append(segment[i + 1])
+            i += 2
+            continue
+        buf.append(c)
+        i += 1
+    flush()
+    return words
 
 
 def _shell_tokens(segment: str) -> list[str]:
-    """Split a segment into shell tokens.
+    """Split a segment into shell words.
 
-    A segment that cannot be parsed (unbalanced quotes, for example) falls
-    back to a plain whitespace split.
+    Unlike ``shlex.split`` this keeps ``$(...)``, backticks, ``${...}`` and
+    ``$((...))`` together, so whitespace inside an expansion is not treated
+    as a word separator.  Quotes are removed from the returned words.
     """
-    try:
-        return shlex.split(segment)
-    except ValueError:
-        return segment.split()
+    return [text for text, _ in _shell_word_objects(segment)]
+
+
+def _skip_wrapper_options(words: list[str], i: int) -> int:
+    """Return the index of the first word after a wrapper's options.
+
+    ``i`` points at the wrapper program itself; the returned index points at
+    the first non-option word (the command or the next wrapper).
+    """
+    base = os.path.basename(words[i]).lower()
+    i += 1
+    value_opts = VALUE_OPTS.get(base, set())
+    short_value_opts = {
+        opt[1]
+        for opt in value_opts
+        if opt.startswith("-") and not opt.startswith("--") and len(opt) == 2
+    }
+    duration_skipped = False
+    while i < len(words):
+        token = words[i]
+        if token == "--":
+            i += 1
+            if base == "timeout" and i < len(words):
+                # ``timeout -- 10 <command>``: -- ends the options, but the
+                # DURATION operand still follows it.
+                i += 1
+                duration_skipped = True
+            break
+        if base == "env" and _ASSIGNMENT_RE.match(token):
+            i += 1
+            continue
+        if token.startswith("--"):
+            if token in value_opts:
+                i += 2
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            if token in value_opts:
+                i += 2
+                continue
+            consumed_next = False
+            for pos, ch in enumerate(token[1:]):
+                if ch in short_value_opts:
+                    # Value-taking letter: at the end of the cluster its value
+                    # is the next token, otherwise the rest of this token is
+                    # the attached value.
+                    consumed_next = pos == len(token) - 2
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        break
+    if base == "timeout" and not duration_skipped and i < len(words):
+        # The first non-option token of ``timeout`` is its DURATION operand
+        # (``10``, ``5s``, ...); the command follows it.
+        i += 1
+    return i
+
+
+# Builtins that take assignments/options but do not execute the words that
+# follow them.  They are still skipped conservatively so that a command word
+# hidden after them (e.g. ``export FOO=bar rm -rf /``) is not mistaken for
+# the arguments of the builtin.
+_PREFIX_ASSIGNMENT_KEYWORDS = frozenset(
+    {"export", "local", "declare", "readonly", "alias"}
+)
+
+
+def _skip_prefix_keyword(words: list[str], i: int) -> int:
+    """Return the index of the first command-like word after a prefix builtin."""
+    i += 1
+    while i < len(words):
+        token = words[i]
+        if token == "--":
+            i += 1
+            continue
+        if token.startswith("-"):
+            i += 1
+            continue
+        if _ASSIGNMENT_RE.match(token):
+            i += 1
+            continue
+        break
+    return i
+
+
+def _effective_command_index(words: list[str]) -> int | None:
+    """Return the index of the word that is executed as the command.
+
+    Leading variable assignments (``FOO=bar``) and wrapper/prefix builtins
+    (``sudo``, ``env``, ``command``, ``export``, ...) are skipped so that the
+    real program is reported.  Returns None when the segment contains no
+    command word (only assignments/prefix builtins).
+    """
+    i = 0
+    last_keyword: int | None = None
+    while i < len(words):
+        word = words[i]
+        if _ASSIGNMENT_RE.match(word):
+            i += 1
+            continue
+        base = os.path.basename(word).lower()
+        if base in _WRAPPER_PROGRAMS:
+            last_keyword = i
+            i = _skip_wrapper_options(words, i)
+            continue
+        if base in _PREFIX_ASSIGNMENT_KEYWORDS:
+            last_keyword = i
+            i = _skip_prefix_keyword(words, i)
+            continue
+        break
+    if i < len(words):
+        return i
+    return last_keyword
+
+
+def _skip_shell_construct(segment: str, start: int) -> int:
+    """Return the index just past the shell construct starting at ``start``.
+
+    Handles a quoted string, a backtick substitution, a ``$(...)``/``${...}``
+    expansion or a ``<(...)``/``>(...)`` process substitution.
+    """
+    c = segment[start]
+    if c == "'":
+        end = segment.find("'", start + 1)
+        return len(segment) if end == -1 else end + 1
+    if c == '"':
+        return _scan_double_quoted(segment, start)[0]
+    if c == "`":
+        return _skip_backtick(segment, start)
+    if c == "$" and start + 1 < len(segment) and segment[start + 1] in "({":
+        return _skip_shell_expansion(segment, start)
+    return start + 1
+
+
+def _split_command_segments(command: str) -> list[str]:
+    """Split a command into segments on the shell separators ``;``, ``&&``,
+    ``||``, ``|``, ``&`` (background) and newlines.
+
+    Separators inside quotes, ``$(...)``, backticks, ``${...}`` and process
+    substitutions are not separators: the shell treats those as part of a
+    single word/command, and the substitution text is inspected separately.
+    Splitting there would hide a dangerous command behind an unrelated token.
+    """
+    if not command:
+        return []
+    segments: list[str] = []
+    start = 0
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c in ("'", '"', "`", "$"):
+            if c == "$" and i + 1 < n and command[i + 1] not in "({":
+                i += 1
+                continue
+            if c == "$" and i + 1 < n and command[i + 1] == "(":
+                i = _skip_paren_group(command, i + 1)
+                continue
+            if c == "$" and i + 1 < n and command[i + 1] == "{":
+                i = _skip_brace_group(command, i + 1)
+                continue
+            i = _skip_shell_construct(command, i)
+            continue
+        if c in "<>" and i + 1 < n and command[i + 1] == "(":
+            i = _skip_paren_group(command, i + 1)
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if command.startswith("&&", i) or command.startswith("||", i):
+            segments.append(command[start:i])
+            i += 2
+            start = i
+            continue
+        if c == ";":
+            segments.append(command[start:i])
+            i += 1
+            start = i
+            continue
+        if c == "&" and not (i > 0 and command[i - 1] == ">"):
+            segments.append(command[start:i])
+            i += 1
+            start = i
+            continue
+        if c == "|" and not (i > 0 and command[i - 1] == ">"):
+            segments.append(command[start:i])
+            i += 1
+            start = i
+            continue
+        if c in ("\n", "\r"):
+            segments.append(command[start:i])
+            i += 1
+            start = i
+            continue
+        i += 1
+    segments.append(command[start:])
+    return [s for s in segments if s.strip()]
 
 
 def _get_program_basename(segment: str) -> str | None:
-    """Get basename of first token in segment."""
-    tokens = _shell_tokens(segment.strip())
-    if not tokens:
+    """Get basename of the effective command in a segment.
+
+    Leading assignments and wrapper/prefix builtins are skipped so that the
+    real program that runs is reported (e.g. ``x=1 sudo rm ...`` -> ``rm``).
+    Returns None when the segment has no command word.
+    """
+    words = _shell_tokens(segment.strip())
+    if not words:
         return None
-    return os.path.basename(tokens[0])
+    index = _effective_command_index(words)
+    if index is None:
+        return None
+    return os.path.basename(words[index])
 
 
 def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
@@ -195,101 +658,20 @@ def _program_and_args(segment: str) -> tuple[str, list[str]] | None:
     value-taking letter at the end of a cluster (``xargs -rn 1 ...``)
     consumes the next token, while one followed by more characters
     (``xargs -n1 ...``) carries its value attached in the same token.
+
+    Assignments/prefix builtins such as ``export``/``local``/``declare``/
+    ``readonly``/``alias`` are skipped as well, so ``export FOO=bar rm -rf /``
+    is inspected as ``rm -rf /``.  The tokenizer keeps ``$(...)``, backticks,
+    ``${...}`` and quotes intact, so an assignment value containing spaces
+    (e.g. ``x=$(echo rm) rm -rf /``) is not split into fake words.
     """
-    tokens = _shell_tokens(segment.strip())
-    if not tokens:
+    words = _shell_tokens(segment.strip())
+    if not words:
         return None
-    VALUE_OPTS = {
-        "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
-        "doas": {"-u", "--user", "-g", "--group", "-p", "--prompt"},
-        "env": {"-u", "--unset", "-C", "--chdir"},
-        "exec": {"-a"},
-        "timeout": {"-s", "--signal", "-k", "--kill-after"},
-        "nice": {"-n", "--adjustment"},
-        "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
-        "time": {"-f", "--format", "-o", "--output"},
-        "xargs": {
-            "-I",
-            "--replace",
-            "-L",
-            "--max-lines",
-            "-l",
-            "-P",
-            "--max-procs",
-            "-s",
-            "--max-chars",
-            "-n",
-            "--max-args",
-            "-d",
-            "--delimiter",
-            "-E",
-            "--eof",
-            "-a",
-            "--arg-file",
-        },
-    }
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        if _ASSIGNMENT_RE.match(token):
-            i += 1
-            continue
-        base = os.path.basename(token).lower()
-        if base in _WRAPPER_PROGRAMS:
-            i += 1
-            value_opts = VALUE_OPTS.get(base, set())
-            short_value_opts = {
-                opt[1]
-                for opt in value_opts
-                if opt.startswith("-") and not opt.startswith("--") and len(opt) == 2
-            }
-            duration_skipped = False
-            while i < len(tokens):
-                t = tokens[i]
-                if t == "--":
-                    i += 1
-                    if base == "timeout" and i < len(tokens):
-                        # ``timeout -- 10 <command>``: -- ends the options,
-                        # but the DURATION operand still follows it.
-                        i += 1
-                        duration_skipped = True
-                    break
-                if base == "env" and _ASSIGNMENT_RE.match(t):
-                    i += 1
-                    continue
-                if t.startswith("--"):
-                    if "=" in t:
-                        i += 1
-                        continue
-                    if t in value_opts:
-                        i += 2
-                        continue
-                    i += 1
-                    continue
-                if t.startswith("-") and t != "-":
-                    if t in value_opts:
-                        i += 2
-                        continue
-                    consumed_next = False
-                    for pos, ch in enumerate(t[1:]):
-                        if ch in short_value_opts:
-                            # Value-taking letter: at the end of the cluster
-                            # its value is the next token, otherwise the rest
-                            # of this token is the attached value.
-                            consumed_next = pos == len(t) - 2
-                            break
-                    i += 2 if consumed_next else 1
-                    continue
-                break
-            if base == "timeout" and not duration_skipped and i < len(tokens):
-                # The first non-option token of ``timeout`` is its DURATION
-                # operand (``10``, ``5s``, ...); the command follows it.
-                i += 1
-            continue
-        break
-    if i >= len(tokens):
+    index = _effective_command_index(words)
+    if index is None:
         return None
-    return os.path.basename(tokens[i]).lower(), tokens[i + 1 :]
+    return os.path.basename(words[index]).lower(), words[index + 1 :]
 
 
 def _is_short_flag_cluster(token: str) -> bool:
@@ -558,66 +940,85 @@ def _has_inline_code_flag(name: str, args: list[str]) -> bool:
     return False
 
 
+def _append_substitution(substitutions: list[str], text: str) -> None:
+    if text.strip():
+        substitutions.append(text)
+
+
+def _extract_double_quoted_substitutions(
+    command: str, start: int, substitutions: list[str]
+) -> int:
+    """Extract substitutions inside a double-quoted string starting at ``start``.
+
+    Returns the index just past the closing quote.  Substitutions inside
+    double quotes execute, so they are collected; single quotes are skipped
+    wholesale by the caller because their text is literal.
+    """
+    i = start + 1
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == '"':
+            return i + 1
+        if c == "$" and i + 1 < n and command[i + 1] == "(":
+            end = _skip_paren_group(command, i + 1)
+            _append_substitution(substitutions, command[i + 2 : end - 1])
+            i = end
+            continue
+        if c == "`":
+            end = _skip_backtick(command, i)
+            _append_substitution(substitutions, command[i + 1 : end - 1])
+            i = end
+            continue
+        if c in "<>" and i + 1 < n and command[i + 1] == "(":
+            end = _skip_paren_group(command, i + 1)
+            _append_substitution(substitutions, command[i + 2 : end - 1])
+            i = end
+            continue
+        i += 1
+    return n
+
+
 def _extract_command_substitutions(command: str) -> list[str]:
-    """Return the text of every ``$(...)``, `` `...` `` and ``<(...)/>(...)`` substitution.
+    """Return the text of every ``$(...)``, backtick and ``<(...)/>(...)`` substitution.
 
     The shell runs the substituted text, so it has to be checked with the
-    very same rules as the command itself.
+    very same rules as the command itself.  Quotes are respected: text inside
+    single quotes is literal and contains no substitution, while double
+    quoted and unquoted substitutions are collected.  Matching parens nest
+    and skip quotes, so a ``)`` inside a quoted string does not end the
+    substitution early.
     """
     substitutions: list[str] = []
     index = 0
     length = len(command)
     while index < length:
         char = command[index]
+        if char == "'":
+            index = _skip_shell_construct(command, index)
+            continue
+        if char == '"':
+            index = _extract_double_quoted_substitutions(
+                command, index, substitutions
+            )
+            continue
         if char == "`":
-            end = command.find("`", index + 1)
-            if end == -1:
-                break
-            text = command[index + 1 : end]
-            if text.strip():
-                substitutions.append(text)
-            index = end + 1
+            end = _skip_backtick(command, index)
+            _append_substitution(substitutions, command[index + 1 : end - 1])
+            index = end
             continue
-        if char == "$" and command[index + 1 : index + 2] == "(":
-            # Walk to the matching closing parenthesis, nested ones included.
-            depth = 0
-            cursor = index + 1
-            while cursor < length:
-                if command[cursor] == "(":
-                    depth += 1
-                elif command[cursor] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                cursor += 1
-            if cursor >= length:
-                break  # unbalanced parentheses
-            text = command[index + 2 : cursor]
-            if text.strip():
-                substitutions.append(text)
-            index = cursor + 1
+        if char == "$" and index + 1 < length and command[index + 1] == "(":
+            end = _skip_paren_group(command, index + 1)
+            _append_substitution(substitutions, command[index + 2 : end - 1])
+            index = end
             continue
-        if char in "<>" and command[index + 1 : index + 2] == "(":
-            # Walk to the matching closing parenthesis of a process
-            # substitution <(...) or >(...), nested ones included. The
-            # `(` of `$(...)` is handled by the `$(` branch above, so it is
-            # never mistaken for a process substitution here.
-            depth = 0
-            cursor = index + 1
-            while cursor < length:
-                if command[cursor] == "(":
-                    depth += 1
-                elif command[cursor] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                cursor += 1
-            if cursor >= length:
-                break  # unbalanced parentheses
-            text = command[index + 2 : cursor]
-            if text.strip():
-                substitutions.append(text)
-            index = cursor + 1
+        if char in "<>" and index + 1 < length and command[index + 1] == "(":
+            end = _skip_paren_group(command, index + 1)
+            _append_substitution(substitutions, command[index + 2 : end - 1])
+            index = end
             continue
         index += 1
     return substitutions
@@ -883,8 +1284,71 @@ def _writes_outside_workspace(segment: str, workspace: Path) -> bool:
     return False
 
 
+def _command_position_has_expansion(segment: str) -> bool:
+    """Report whether the effective command can be altered by shell expansion.
+
+    The command word is found by skipping leading variable assignments and
+    wrapper/prefix builtins (with their options).  If that word contains an
+    unquoted command substitution, backtick or parameter expansion it can be
+    replaced by another program, so the segment is rejected outright.
+
+    Note that an assignment value may contain expansion (``x=$(echo ok) ls``)
+    without changing which program runs: only the effective command word is
+    inspected here.  Assignments whose value contains expansion are still
+    skipped as a whole by the tokenizer, so they cannot fake the command word.
+    """
+    stripped = segment.strip()
+    if not stripped:
+        return False
+    # IFS-based word splitting can reassemble a command name from fragments.
+    if re.search(r"\$\{?ifs\}?", stripped, re.IGNORECASE):
+        return True
+    words = _shell_word_objects(stripped)
+    if not words:
+        return False
+    index = _effective_command_index([text for text, _ in words])
+    if index is None:
+        return False
+    return words[index][1]
+
+
+def _xargs_target(segment: str) -> tuple[str, list[str]] | None:
+    """Return the command that an ``xargs`` in the prefix would execute.
+
+    ``xargs`` runs a command read from stdin, so the visible command line
+    carries no targets.  Deny when that command is destructive or
+    ``mkfs.*`` even when xargs has no visible operands.  Returns None when
+    there is no xargs in the prefix chain or xargs has no command word.
+    """
+    words = _shell_tokens(segment.strip())
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if _ASSIGNMENT_RE.match(word):
+            i += 1
+            continue
+        base = os.path.basename(word).lower()
+        if base == "xargs":
+            command_index = _skip_wrapper_options(words, i)
+            if command_index >= len(words):
+                return None
+            return os.path.basename(words[command_index]).lower(), words[
+                command_index + 1 :
+            ]
+        if base in _WRAPPER_PROGRAMS:
+            i = _skip_wrapper_options(words, i)
+            continue
+        if base in _PREFIX_ASSIGNMENT_KEYWORDS:
+            i = _skip_prefix_keyword(words, i)
+            continue
+        return None
+    return None
+
+
 def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
     """Report whether a single command segment violates the command policy."""
+    if _command_position_has_expansion(segment):
+        return True
     normalized = _normalize_command(segment)
     if not normalized:
         return False
@@ -923,10 +1387,13 @@ def _is_dangerous_segment(segment: str, workspace: Path) -> bool:
         # xargs: it runs an effective command read from stdin, so the visible
         # command line carries no targets. Deny when that command is
         # destructive or path-writing, even when xargs has no visible operands.
-        if program == "xargs" and (
-            name in _XARGS_DESTRUCTIVE_PROGRAMS or name.startswith("mkfs.")
-        ):
-            return True
+        xargs_target = _xargs_target(segment)
+        if xargs_target is not None:
+            xargs_name, _xargs_args = xargs_target
+            if xargs_name in _XARGS_DESTRUCTIVE_PROGRAMS or xargs_name.startswith(
+                "mkfs."
+            ):
+                return True
 
     # DENY a force push
     if _is_force_push(segment, normalized):

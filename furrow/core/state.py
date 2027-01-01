@@ -200,6 +200,12 @@ class StateStore:
             )
             return None
         migrated = migrate_state(raw_data)
+        if not isinstance(migrated, dict):
+            logger.warning(
+                "Ignoring state file %s: migrated payload is not an object",
+                self.path,
+            )
+            return None
         try:
             state = RunState.model_validate(migrated)
         except (ValidationError, ValueError, RecursionError) as exc:

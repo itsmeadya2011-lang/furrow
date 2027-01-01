@@ -887,6 +887,74 @@ def test_is_command_denied_checks_command_substitutions(tmp_path):
     assert is_command_denied("echo `fdisk /dev/sda`", tmp_path) is True
 
 
+def test_is_command_denied_assignment_prefix_expansion_bypass(tmp_path):
+    """Assignment prefixes must not hide the effective command or its targets.
+
+    ``x=$(echo rm) rm -rf /`` assigns ``x`` and then executes ``rm -rf /``:
+    a preceding assignment does not change which program runs.  The old
+    whitespace-based tokenizer split ``$(...)`` into ``x=$(echo``/``rm)`` and
+    mistook ``rm)`` for the command, so the dangerous ``rm`` was never
+    analysed.  The tokenizer must keep the assignment whole and resolve the
+    real command word (after ``export``/``local``/``declare``/``readonly``/
+    ``alias``/``command`` prefixes too).
+    """
+    denied_commands = [
+        "x=$(echo rm) rm -rf /",
+        "x=$(echo rm)  rm -rf /",  # extra whitespace after the assignment
+        "x='$(echo rm)' rm -rf /",
+        "x=$(echo rm) /bin/rm -rf /",
+        "x=$(echo rm) 'rm' -rf /",
+        "x=$(echo rm) \\rm -rf /",
+        "x=$(printf 'rm') rm -rf /",
+        "x=$(echo ok) rm -rf /",  # benign assignment, dangerous command
+        "x=$(echo rm; echo ok) rm -rf /",  # separator inside the substitution
+        "x=$(echo a\nb) rm -rf /",
+        "x=$(echo a | cat) rm -rf /",
+        "export x=$(echo rm) rm -rf /",
+        "local x=$(echo rm) rm -rf /",
+        "declare x=$(echo rm) rm -rf /",
+        "readonly x=$(echo rm) rm -rf /",
+        "alias x=$(echo rm) rm -rf /",
+        "command x=$(echo rm) rm -rf /",
+        "x=$(echo rm) & rm -rf /",
+        "x=$(echo rm) && rm -rf /",
+        "x=$(echo rm) || rm -rf /",
+        "x=$(echo rm)\nrm -rf /",
+        "sudo -u root $(echo rm) -rf /",
+        # Known cases that must keep being denied.
+        "rm${IFS}-rf /",
+        "$(echo rm) -rf /",
+        "`echo rm` -rf /",
+        "echo $(rm -rf /)",
+        "echo `rm -rf /`",
+    ]
+    allowed_commands = [
+        "FOO=bar make test",
+        "VAR=1 python script.py",
+        "x=1 make test",
+        "x=$(echo ok) ls",
+        "x=$(echo ok) ls -la",
+        "x=$(echo ok) rm -rf build",  # dangerous command but inside workspace
+        "x='$(echo ok)' ls",
+        "export FOO=bar",
+        "declare -x FOO=bar",
+        "alias ll='ls -la'",
+        "command ls -la",
+        "sudo -u root ls -la",
+        "timeout 5 ls -la",
+        "nice -n 5 ls",
+        "stdbuf -o0 ls",
+        "time ls",
+        "echo '$(rm -rf /)'",  # single quotes: literal, never executed
+        "echo $(echo ok)",
+    ]
+
+    for cmd in denied_commands:
+        assert is_command_denied(cmd, tmp_path) is True, f"'{cmd}' should be denied"
+    for cmd in allowed_commands:
+        assert is_command_denied(cmd, tmp_path) is False, f"'{cmd}' should be allowed"
+
+
 def test_is_command_denied_checks_process_substitutions(tmp_path):
     """The text of a process substitution is checked with the same rules.
 
