@@ -208,13 +208,19 @@ class Orchestrator:
                                      data={"path": str(self.state_store.path)}))
 
     def _is_goal_complete(self, plan: Plan) -> bool:
+        """Return True when the plan is entirely completed/unchanged and tests passed."""
         if not plan.tasks:
             return False
-        if not (self._last_test_passed is True and not self._tests_skipped):
+        if self._last_test_passed is not True or self._tests_skipped:
             return False
         return all(t.id in self._skip_ids for t in plan.tasks)
 
     def _persist_goal_complete_stop(self) -> None:
+        """Persist the current state with the ``goal complete`` stop reason.
+
+        A failed write is reported as an ERROR event and never raises, matching
+        the other stop paths; the run still stops.
+        """
         state = RunState(
             goal=self.goal,
             original_goal=self.original_goal,
