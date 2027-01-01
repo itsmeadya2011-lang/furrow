@@ -141,7 +141,7 @@ button calls this endpoint.
 
 The page also renders the persisted cycle history (newest first, last 10 by default) under the task panels, refreshes when a run finishes, and clears when a new run starts; `GET /api/history?limit=N` returns `history` (newest first, capped 1-100, default 10), `count` (total cycles) and `exists`.
 
-The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0) even though the current UI has no control for it.
+The Start/Resume bar also has three tuning inputs: Max cycles (0 = unlimited, a whole number >= 0), Max parallel tasks (a whole number >= 1), and Max cost USD (empty = unlimited, a number > 0). Leaving any empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks` / `max_cost_usd`. A non-integer, negative, zero, or otherwise out-of-range value (including a decimal for the counts or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send all three overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0).
 ### Plugins
 
 Workers can be extended with custom tools without forking Furrow. A plugin is a Python file (or a dotted module attribute) that defines one or more `furrow.plugins.ToolPlugin` objects. The handler receives the tool arguments and the workspace path and returns a string that is sent back to the model as the tool result:
@@ -180,6 +180,8 @@ furrow resume --plugin ./my_plugin.py
 ```
 
 Plugins run inside the Furrow process with the user's privileges, outside the shell-command sandbox, so only load plugins you wrote or otherwise trust. A plugin tool name cannot collide with a built-in tool or another plugin; duplicates are rejected at load time.
+
+`POST /api/start` and the first `WS /ws` message accept a `plugins` array of the same spec forms as `--plugin`, e.g. `{"goal": "g", "plugins": ["./my_plugin.py"]}`. Plugin code runs in the Furrow process with the user's privileges, so only trusted plugins should be loaded. The web UI itself does not expose a plugin field (API only).
 
 ## Configuration
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import uvicorn
@@ -30,6 +31,7 @@ from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
 from furrow.core.state import StateStore
 from furrow.llm import release_client
+from furrow.plugins import ToolPlugin, load_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +160,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <input id="goal" placeholder="What should Furrow build?" autofocus />
   <input id="max-cycles" type="number" min="0" placeholder="Max cycles (0 = unlimited)" />
   <input id="max-parallel-tasks" type="number" min="1" placeholder="Max parallel tasks" />
+  <input id="max-cost" type="number" min="0.000001" step="any"
+         placeholder="Max cost USD (empty = unlimited)" />
   <button id="start">Start</button>
   <button id="resume">Resume</button>
   <button id="stop">Stop</button>
@@ -208,7 +212,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return s.length > max ? s.slice(0, max) + '\u2026' : s;
   }
 
-  // Both tuning inputs are optional: an empty box means "use the default".
+  // All tuning inputs are optional: an empty box means "use the default".
   // Invalid input returns null so the handler can refuse to start instead of
   // sending a value the server would reject (or silently ignore).
   function readTuning() {
@@ -233,7 +237,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!Number.isInteger(parsed) || parsed < 1) { return null; }
       maxParallelTasks = parsed;
     }
-    return { max_cycles: maxCycles, max_parallel_tasks: maxParallelTasks };
+    const maxCostEl = document.getElementById('max-cost');
+    let maxCost = null;
+    if (maxCostEl && maxCostEl.value.trim() !== '') {
+      const parsed = Number(maxCostEl.value);
+      if (!Number.isFinite(parsed) || parsed <= 0) return null;
+      maxCost = parsed;
+    }
+    return {
+        max_cycles: maxCycles,
+        max_parallel_tasks: maxParallelTasks,
+        max_cost_usd: maxCost,
+    };
   }
   // The task status is planned by the LLM, so it is untrusted input: it is
   // mapped to a known token before it is used to build a class name.
@@ -558,28 +573,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById('start').onclick = function () {
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, cost > 0');
       return;
     }
     connect({
       goal: goalEl.value,
       resume: false,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd
     });
   };
   document.getElementById('resume').onclick = function () {
     // Resume continues the last saved run; the server resolves its goal.
     const tuning = readTuning();
     if (tuning === null) {
-      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1');
+      append('! invalid tuning: cycles must be an integer >= 0, parallel tasks >= 1, cost > 0');
       return;
     }
     connect({
       goal: '',
       resume: true,
       max_cycles: tuning.max_cycles,
-      max_parallel_tasks: tuning.max_parallel_tasks
+      max_parallel_tasks: tuning.max_parallel_tasks,
+      max_cost_usd: tuning.max_cost_usd
     });
   };
   document.getElementById('stop').onclick = function () {
@@ -624,6 +641,7 @@ class StartRequest(BaseModel):
     worker_provider: Provider | None = None
     tester_provider: Provider | None = None
     test_command: str | None = None
+    plugins: list[str] = Field(default_factory=list)  # plugin specs (same forms as --plugin)
     resume: bool = False
 
 
@@ -653,6 +671,7 @@ class SocketRequest(BaseModel):
     worker_provider: Provider | None = None
     tester_provider: Provider | None = None
     test_command: str | None = None
+    plugins: list[str] = Field(default_factory=list)  # plugin specs (same forms as --plugin)
     resume: bool = False
 
 
@@ -911,6 +930,7 @@ def _build_orchestrator(
     worker_provider: Provider | None = None,
     tester_provider: Provider | None = None,
     test_command: str | None = None,
+    plugins: Sequence[ToolPlugin] = (),
 ) -> Orchestrator:
     """Create an orchestrator wired to the event bus and the state store.
 
@@ -944,6 +964,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        plugins=plugins,
     )
 
 
@@ -1016,6 +1037,10 @@ async def api_start(request: StartRequest) -> JSONResponse:
     # A None goal only ever comes together with an error; this keeps the
     # narrowed type for the orchestrator call below.
     assert goal is not None
+    try:
+        run_plugins = load_plugins(request.plugins)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"started": False, "error": str(exc)})
     bus = EventBus()
     try:
         orchestrator = _build_orchestrator(
@@ -1040,6 +1065,7 @@ async def api_start(request: StartRequest) -> JSONResponse:
             worker_provider=request.worker_provider,
             tester_provider=request.tester_provider,
             test_command=request.test_command,
+            plugins=run_plugins,
         )
     except ValidationError as validation_error:
         # Defence in depth: the request model already bounds the overrides,
@@ -1114,6 +1140,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # narrowed type for the orchestrator call below.
         assert goal is not None
         try:
+            run_plugins = load_plugins(request.plugins)
+        except ValueError as exc:
+            await _send_error(websocket, str(exc))
+            return
+        try:
             orchestrator = _build_orchestrator(
                 goal,
                 request.resume,
@@ -1136,6 +1167,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 worker_provider=request.worker_provider,
                 tester_provider=request.tester_provider,
                 test_command=request.test_command,
+                plugins=run_plugins,
             )
         except ValidationError as validation_error:
             # Defence in depth: the run settings are validated, so an invalid
@@ -1169,10 +1201,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         _clear_running_flag(run_task)
         if run_task.cancelled():
             return
-        exc = run_task.exception()
-        if exc is not None:
-            logger.error("Furrow run failed: %s", exc)
-            await _send_error(websocket, f"run failed: {exc}")
+        run_exc = run_task.exception()
+        if run_exc is not None:
+            logger.error("Furrow run failed: %s", run_exc)
+            await _send_error(websocket, f"run failed: {run_exc}")
             return
         result = run_task.result()
         await websocket.send_json(

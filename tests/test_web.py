@@ -40,6 +40,7 @@ class FakeOrchestrator:
         state_store: Any = None,
         event_bus: Any = None,
         resume: bool = False,
+        plugins: Any = (),
     ) -> None:
         FakeOrchestrator.instances.append(self)
         FakeOrchestrator.init_kwargs = {
@@ -49,6 +50,7 @@ class FakeOrchestrator:
             "state_store": state_store,
             "event_bus": event_bus,
             "resume": resume,
+            "plugins": plugins,
         }
         self.goal = goal
         self.event_bus = event_bus
@@ -1476,3 +1478,111 @@ def test_index_script_tuning_defaults_to_null_when_empty(client: TestClient) -> 
     assert "let maxParallelTasks = null;" in script
     assert "parsed < 0" in script, "max cycles has no lower bound"
     assert "parsed < 1" in script, "max parallel tasks has no lower bound"
+
+
+def _write_plugin(tmp_path: Path) -> Path:
+    """Write a minimal plugin module exporting one tool spec."""
+    plugin_file = tmp_path / "echo_plugin.py"
+    plugin_file.write_text(
+        "def echo(args, workspace):\n"
+        '    return "plugin-ok"\n'
+        "\n"
+        "PLUGINS = [\n"
+        "    {\n"
+        '        "name": "echo_plugin",\n'
+        '        "description": "Echo test",\n'
+        '        "parameters": {"type": "object", "properties": {}, "required": []},\n'
+        '        "handler": echo,\n'
+        "    },\n"
+        "]\n",
+        encoding="utf-8",
+    )
+    return plugin_file
+
+
+def test_api_start_passes_plugins_to_the_orchestrator(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    plugin_file = _write_plugin(tmp_path)
+
+    response = client.post(
+        "/api/start", json={"goal": "build it", "plugins": [str(plugin_file)]}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["started"] is True
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert [plugin.name for plugin in plugins] == ["echo_plugin"]
+
+
+def test_websocket_passes_plugins_to_the_orchestrator(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator], tmp_path: Path
+) -> None:
+    plugin_file = _write_plugin(tmp_path)
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugins": [str(plugin_file)]})
+        for _ in range(20):
+            try:
+                message = ws.receive_json()
+            except WebSocketDisconnect:
+                break
+            if message.get("type") == "done":
+                break
+
+    assert fake_orchestrator.instances, "the run must have started"
+    plugins = fake_orchestrator.init_kwargs["plugins"]
+    assert [plugin.name for plugin in plugins] == ["echo_plugin"]
+
+
+def test_api_start_rejects_an_invalid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    response = client.post(
+        "/api/start", json={"goal": "g", "plugins": ["definitely_not_a_module_xyz"]}
+    )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["started"] is False
+    assert body["error"]
+    assert fake_orchestrator.instances == []
+    assert server._CURRENT.get("running") is False
+
+
+def test_websocket_rejects_an_invalid_plugin(
+    client: TestClient, fake_orchestrator: type[FakeOrchestrator]
+) -> None:
+    messages: list[dict[str, Any]] = []
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"goal": "g", "plugins": ["definitely_not_a_module_xyz"]})
+        try:
+            messages.append(ws.receive_json())
+        except WebSocketDisconnect:
+            messages.append({"type": "closed"})
+
+    assert messages, "the server must answer instead of hanging"
+    assert messages[0]["type"] == "error"
+    assert "definitely_not_a_module_xyz" in messages[0]["message"]
+    assert fake_orchestrator.instances == []
+    assert server._CURRENT.get("running") is False
+
+
+def test_index_contains_max_cost_input(client: TestClient) -> None:
+    html = client.get("/").text
+    assert 'id="max-cost"' in html
+
+
+def test_index_script_start_and_resume_send_max_cost(client: TestClient) -> None:
+    script = _inline_script(client)
+    for button_id in ("start", "resume"):
+        handler = _handler_for(script, button_id)
+        assert "max_cost_usd" in handler
+        assert "tuning.max_cost_usd" in handler
+
+
+def test_index_script_max_cost_is_validated(client: TestClient) -> None:
+    script = _inline_script(client)
+    assert "Number.isFinite(parsed)" in script
+    assert "parsed <= 0" in script
+    assert "max_cost_usd: maxCost" in script
