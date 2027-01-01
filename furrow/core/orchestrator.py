@@ -207,6 +207,43 @@ class Orchestrator:
             self.event_bus.emit(Event(type=EventType.STATE_SAVED,
                                      data={"path": str(self.state_store.path)}))
 
+    def _is_goal_complete(self, plan: Plan) -> bool:
+        if not plan.tasks:
+            return False
+        if not (self._last_test_passed is True and not self._tests_skipped):
+            return False
+        return all(t.id in self._skip_ids for t in plan.tasks)
+
+    def _persist_goal_complete_stop(self) -> None:
+        state = RunState(
+            goal=self.goal,
+            original_goal=self.original_goal,
+            cycles=self.cycles,
+            tasks=self.tasks,
+            history=self.history,
+            usage=self._usage,
+            no_progress=self._no_progress,
+            prev_sig=self._prev_sig,
+            tests_run=self._tests_run,
+            last_passed=self._last_test_passed,
+            last_skipped=self._tests_skipped,
+            last_summary=self._last_summary,
+            stopped_reason="goal complete",
+            error=self._run_error or None,
+        )
+        try:
+            self.state_store.save(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.event_bus.emit(
+                Event(type=EventType.ERROR,
+                      message=f"could not save state to {self.state_store.path}: {e}")
+            )
+        else:
+            self.event_bus.emit(Event(type=EventType.STATE_SAVED,
+                                     data={"path": str(self.state_store.path)}))
+
     def status(self) -> dict[str, Any]:
         """Return a snapshot of the current run."""
         return {
@@ -352,6 +389,11 @@ class Orchestrator:
                 self._reject_plan(plan_error)
                 break
             self._merge_plan(plan)
+            if self._is_goal_complete(plan):
+                self.event_bus.emit(Event(type=EventType.LOG, message="all planned work is already complete - stopping"))
+                self._stopped_reason = "goal complete"
+                self._persist_goal_complete_stop()
+                break
             waves = self._plan_waves(plan.tasks)
             if plan_error is None and sum(len(wave) for wave in waves) < len(plan.tasks):
                 plan_error = "dependency cycle"
