@@ -8,6 +8,7 @@ Furrow is an autonomous coding agent that plans, implements, and tests changes t
 - Worker actually implements code using file and command tools
 - Project-aware test detection (pytest, npm/pnpm/yarn, cargo, go)
 - Event-driven progress with a console UI and FastAPI web interface (readable event log with timestamps, status header, and per-task panels)
+- Append-only JSONL event log (`.furrow/events.jsonl`) with auto-trim, readable via `furrow log` and `GET /api/log?limit=N`
 - Finished work is not redone: a task that already completed is skipped when the next plan describes the same work
 - Retried tasks report the union of files changed across attempts, so files touched by an earlier failed attempt are not lost when a retry succeeds
 - Bounded event queues: a subscriber that stops draining loses its oldest events, never the newest ones
@@ -38,7 +39,7 @@ pip install -e ".[dev]"
 
 ## Usage
 
-- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow reset`, `furrow doctor`, `furrow resume`, `furrow web` — each is documented below.
+- **CLI**: `furrow --version` prints the package version (`0.1.0`). Commands: `furrow start "<goal>"`, `furrow status`, `furrow history`, `furrow log`, `furrow reset`, `furrow doctor`, `furrow resume`, `furrow web` — each is documented below.
 
 ### `furrow start "<goal>"`
 Start (or resume) a run for the specified goal.
@@ -154,6 +155,25 @@ button calls this endpoint.
 The page also renders the persisted cycle history (newest first, last 10 by default) under the task panels, refreshes when a run finishes, and clears when a new run starts; `GET /api/history?limit=N` returns `history` (newest first, capped 1-100, default 10), `count` (total cycles) and `exists`.
 
 The Start/Resume bar also has two tuning inputs: Max cycles (0 = unlimited, a whole number >= 0) and Max parallel tasks (a whole number >= 1). Leaving either empty means "use the configured defaults"; empty values are sent to the API as `null` tuning overrides, which the API maps to `max_cycles` / `max_parallel_tasks`. A non-integer or out-of-range value (including a decimal or a parallel-task count below 1) is refused in the browser: an error line is appended to the event log and neither Start nor Resume connects, so a typo never launches a run with silently ignored settings. Both Start and Resume send both overrides; Resume keeps sending an empty goal so the server resolves the saved goal. The `POST /api/start` body and the websocket message also accept `max_cost_usd` (a per-run spend budget, > 0) even though the current UI has no control for it.
+
+### `furrow log`
+Show the persisted Furrow event log (append-only JSONL at `.furrow/events.jsonl`, next to `state.json`).
+
+```bash
+furrow log
+furrow log --workspace /path/to/project
+furrow log --limit 50
+furrow log --json
+```
+
+Options: `--workspace PATH`, `--limit N` (default 20, >= 1), `--json`.
+
+Text output is newest-first, prefixed by a header: `Furrow event log: <path> (showing all M)` when all events fit, or `Furrow event log: <path> (showing newest N of M)` otherwise. When no log file exists it prints `No furrow run log found at <path>.` and exits 0 (the file is NOT created). When the file exists but is empty it prints `No events recorded in <path>.`. Each event is printed as `  <timestamp>  <TYPE>  <message>` plus a compact JSON line of its data when present.
+
+With `--json`, prints a single JSON object `{"log": <path>, "exists": bool, "count": <total>, "events": [<event>, ...]}` with events newest-first (capped at `--limit`). Web runs also write the same log; `GET /api/log?limit=N` returns the same JSON shape, newest-first.
+
+The log is append-only JSONL written to `<state dir>/events.jsonl` (normally `.furrow/events.jsonl`), auto-trimmed (default 5 MiB / keep newest 2000 lines). Read-only commands never create the file.
+
 ### Plugins
 
 Workers can be extended with custom tools without forking Furrow. A plugin is a Python file (or a dotted module attribute) that defines one or more `furrow.plugins.ToolPlugin` objects. The handler receives the tool arguments and the workspace path and returns a string that is sent back to the model as the tool result:
