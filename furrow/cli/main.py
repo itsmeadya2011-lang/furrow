@@ -343,7 +343,7 @@ def _collect_doctor_report(settings: Settings) -> dict[str, Any]:
         "path": str(workspace),
         "exists": workspace.is_dir(),
     }
-    if not workspace_info["exists"]:
+    if not workspace.exists():
         problems.append(f"workspace does not exist: {workspace}")
     elif not workspace.is_dir():
         workspace_info["exists"] = False
@@ -866,7 +866,7 @@ def reset(workspace: Path | None) -> None:
 @main.command()
 @click.option(
     "--workspace",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=click.Path(path_type=Path),
     default=None,
     help=WORKSPACE_HELP,
 )

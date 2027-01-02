@@ -222,3 +222,18 @@ def test_doctor_json_stdout_stays_pure_with_corrupt_state(tmp_path: Path) -> Non
     report = json.loads(result.stdout)
     assert report["ok"] is False
     assert report["state"]["corrupt"] is True
+
+
+def test_doctor_json_regular_file_workspace_is_not_a_directory(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    afile = tmp_path / "afile"
+    afile.write_text("hello", encoding="utf-8")
+    _settings(monkeypatch, tmp_path)
+
+    result = runner.invoke(main, ["doctor", "--json", "--workspace", str(afile)])
+
+    assert result.exit_code == 1
+    report = json.loads(result.output)
+    assert report["ok"] is False
+    assert any("not a directory" in problem for problem in report["problems"])
