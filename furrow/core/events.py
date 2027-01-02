@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -87,22 +86,35 @@ class EventBus:
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
         """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
+        try:
             queue.put_nowait(event)
             return
+        except asyncio.QueueFull:
+            pass
+        except Exception:  # pragma: no cover - defensive, one bad subscriber
+            return
+
         # The subscriber is not draining: drop the oldest queued event so that
         # the newest event is always delivered.
         try:
             queue.get_nowait()
         except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
+            try:
+                queue.put_nowait(event)
+            except Exception:  # pragma: no cover - defensive, one bad subscriber
+                return
+            return
+        except Exception:  # pragma: no cover - defensive, one bad subscriber
+            return
+
+        self._dropped += 1
+        self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:  # pragma: no cover - defensive
             pass
         except Exception:  # pragma: no cover - defensive, one bad subscriber
             return
-        else:
-            self._dropped += 1
-            self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
-            queue.put_nowait(event)
 
     async def emit_async(self, event: Event) -> None:
         """Async variant of :meth:`emit`."""
