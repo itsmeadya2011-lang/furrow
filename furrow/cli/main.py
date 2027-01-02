@@ -20,7 +20,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 from pydantic import ValidationError
@@ -124,6 +124,15 @@ def _run_settings(
         updates["test_command"] = test_command
     merged = {**settings.model_dump(), **updates}
     return Settings.model_validate(merged)
+
+
+def _fail(message: str, as_json: bool) -> NoReturn:
+    """Abort with exit 1; in --json mode emit one JSON object on stdout."""
+    if as_json:
+        click.echo(json.dumps({"error": message}, sort_keys=True))
+    else:
+        click.secho(message, fg="red")
+    sys.exit(1)
 
 
 def _result_line(
@@ -493,8 +502,7 @@ def _execute(
             click.echo("Furrow stopped: run cancelled.")
             sys.exit(1)
         except Exception as exc:
-            click.secho(f"Furrow failed: {exc}", fg="red")
-            sys.exit(1)
+            _fail(f"Furrow failed: {exc}", as_json)
         if as_json:
             # Machine-readable output: pure JSON on stdout, no human-readable summary.
             click.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
@@ -687,13 +695,11 @@ def start(
             tester_provider=tester_provider,
         )
     except ValidationError as exc:
-        click.secho(f"Invalid settings: {exc}", fg="red")
-        sys.exit(1)
+        _fail(f"Invalid settings: {exc}", as_json)
     try:
         plugins = load_plugins(plugin_specs)
     except ValueError as exc:
-        click.secho(f"Invalid plugin: {exc}", fg="red")
-        sys.exit(1)
+        _fail(f"Invalid plugin: {exc}", as_json)
 
     if resume:
         # --resume takes no goal: the persisted goal is authoritative, matching
@@ -703,14 +709,12 @@ def start(
         store = StateStore(run_settings.state_path())
         state = store.load()
         if state is None:
-            click.secho("No furrow run state found to resume.", fg="red")
-            sys.exit(1)
+            _fail("No furrow run state found to resume.", as_json)
         goal = state.original_goal or state.goal
     elif goal is None:
         goal = click.prompt("Enter your goal for Furrow")
     elif goal.strip() == "":
-        click.secho("Goal cannot be empty.", fg="red")
-        raise SystemExit(1)
+        _fail("Goal cannot be empty.", as_json)
 
     _execute(
         goal=goal,
@@ -887,8 +891,7 @@ def doctor(ctx: click.Context, workspace: Path | None, as_json: bool) -> None:
     try:
         run_settings = _run_settings(workspace=workspace)
     except ValidationError as exc:
-        click.secho(f"Invalid settings: {exc}", fg="red")
-        ctx.exit(1)
+        _fail(f"Invalid settings: {exc}", as_json)
     if as_json:
         with _suppress_logging():
             report = _collect_doctor_report(run_settings)
@@ -1073,18 +1076,15 @@ def resume(
             tester_provider=tester_provider,
         )
     except ValidationError as exc:
-        click.secho(f"Invalid settings: {exc}", fg="red")
-        sys.exit(1)
+        _fail(f"Invalid settings: {exc}", as_json)
     try:
         plugins = load_plugins(plugin_specs)
     except ValueError as exc:
-        click.secho(f"Invalid plugin: {exc}", fg="red")
-        sys.exit(1)
+        _fail(f"Invalid plugin: {exc}", as_json)
     store = StateStore(run_settings.state_path())
     state = store.load()
     if state is None:
-        click.secho("No furrow run state found to resume.", fg="red")
-        sys.exit(1)
+        _fail("No furrow run state found to resume.", as_json)
     goal = state.original_goal or state.goal
     _execute(
         goal=goal,

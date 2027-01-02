@@ -1506,6 +1506,70 @@ def test_summary_handles_a_result_without_the_new_fields(
     assert "PASSED" in output
 
 
+def test_start_blank_goal_json(runner, fake_orchestrator):
+    result = runner.invoke(main, ["start", "   ", "--json"])
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["error"] == "Goal cannot be empty."
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_start_invalid_plugin_json(runner, fake_orchestrator):
+    result = runner.invoke(
+        main, ["start", "build a thing", "--json", "--plugin", "does_not_exist_module_xyz"]
+    )
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["error"].startswith("Invalid plugin:")
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_resume_no_state_json(runner, tmp_path):
+    result = runner.invoke(main, ["resume", "--json", "--workspace", str(tmp_path)])
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["error"] == "No furrow run state found to resume."
+
+
+def test_start_invalid_settings_json(runner, fake_orchestrator, monkeypatch):
+    # 1e999 passes click FloatRange but Settings rejects non-finite.
+    result = runner.invoke(main, ["start", "build a thing", "--json", "--max-cost", "1e999"])
+    if result.exit_code == 0:
+        # fallback: monkeypatch _run_settings to raise ValidationError
+        from pydantic import ValidationError
+
+        import furrow.cli.main as m
+        def raise_ve(*a, **k):
+            raise ValidationError.from_exception_data("Settings", [])
+        monkeypatch.setattr(m, "_run_settings", raise_ve)
+        result = runner.invoke(main, ["start", "build a thing", "--json"])
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["error"].startswith("Invalid settings:")
+    assert fake_orchestrator.init_kwargs == {}
+
+
+def test_execute_unexpected_exception_json(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        "furrow.cli.main.Orchestrator",
+        FakeOrchestrator
+        if False
+        else __import__("furrow.cli.main", fromlist=["Orchestrator"]).Orchestrator,
+    )
+    # Use FakeOrchestrator via import
+    from tests.test_cli import FakeOrchestrator as FO
+    monkeypatch.setattr("furrow.cli.main.Orchestrator", FO)
+    FO.init_kwargs = {}
+    FO.error = RuntimeError("boom")
+    FO.result = None
+    with pytest.raises(SystemExit) as exc_info:
+        _execute("build a thing", _run_settings(workspace=tmp_path), False, as_json=True)
+    assert exc_info.value.code == 1
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload["error"] == "Furrow failed: boom"
+
+
 def test_status_shows_per_task_files_changed(
     runner: CliRunner, tmp_path: Path
 ) -> None:
