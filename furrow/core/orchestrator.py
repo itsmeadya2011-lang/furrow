@@ -62,6 +62,7 @@ class Orchestrator:
         self._skip_ids: set[str] = set()
         self._cycle_complete = False
         self._last_summary = ""
+        self._cycle_executed_ids: set[str] = set()
         # Metadata of the last cycle that was actually persisted, used when a
         # cancellation arrives before the current cycle finished.
         self._persisted_no_progress = 0
@@ -309,6 +310,7 @@ class Orchestrator:
 
         while not self._resume_rejected:
             self._cycle_complete = False
+            self._cycle_executed_ids.clear()
             # Sync the client's usage before the budget check so a cycle that
             # ended (or a resume with a pre-spent budget) is evaluated on the
             # full cost, not just the usage accumulated at the last cycle end.
@@ -438,18 +440,30 @@ class Orchestrator:
             ))
             self.event_bus.emit(Event(type=EventType.CYCLE_FINISHED, data={"cycle": self.cycles}))
             sig = "|".join(f"{t.id}:{t.description}" for t in plan.tasks)
-            # A skipped run (no test runner) reports passed=True but gives the
-            # loop no verification signal, so it must trip the no-progress
-            # guard as well - otherwise the loop never stops.
+            executed = bool(self._cycle_executed_ids)
             no_signal = (not test_result.passed) or skipped
             guard_tripped = False
-            if no_signal and sig == self._prev_sig:
+            unresolved = any(t.status in {"failed", "blocked"} for t in plan.tasks)
+            if (not executed and test_result.passed and not skipped
+                    and sig == self._prev_sig and not unresolved):
+                # Every task in the plan was already completed (or otherwise
+                # skipped), so the cycle only re-ran the tests. Stop instead of
+                # re-planning and re-testing the same finished work forever
+                # when max_cycles is unlimited.
+                self._stopped_reason = "goal complete: no new work"
+                guard_tripped = True
+            elif not executed or (no_signal and sig == self._prev_sig):
+                # Nothing executed this cycle (all tasks were already
+                # completed/failed/skipped), or the tests failed/skipped on an
+                # unchanged plan: count it as no progress so a planner that
+                # keeps returning finished work cannot spin forever.
                 self._no_progress += 1
                 if self._no_progress >= 2:
                     self._stopped_reason = (
                         "no test runner detected" if skipped else "no progress"
                     )
                     guard_tripped = True
+                self._prev_sig = sig
             else:
                 if sig != self._prev_sig or (test_result.passed and not skipped):
                     self._no_progress = 0
@@ -776,6 +790,10 @@ class Orchestrator:
                 self.event_bus.emit(Event(type=EventType.LOG,
                                         message=f"task {task.id} already completed - skipping"))
                 return
+            # Count the task as executed for this cycle so the orchestrator can
+            # tell "no new work" apart from a cycle that is actually making
+            # progress, even when every task in the plan is already completed.
+            self._cycle_executed_ids.add(task.id)
             async with sem:
                 task.status = "running"
                 task.started_at = datetime.now(timezone.utc).isoformat()

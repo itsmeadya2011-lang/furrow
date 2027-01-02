@@ -330,6 +330,64 @@ async def test_max_parallel(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_stops_when_a_passing_cycle_executes_no_new_work(tmp_path, monkeypatch):
+    """A cycle that only re-tests already completed work must not spin forever.
+
+    With ``max_cycles=0`` (unlimited) the old loop kept re-planning the same
+    plan, skipping every completed task and re-running the tests. The orchestrator
+    now stops as soon such a cycle passes.
+    """
+
+    class CountingWorker(FakeWorker):
+        instances: ClassVar[list[str]] = []
+
+        async def run(self):
+            CountingWorker.instances.append(self.task.id)
+            return await super().run()
+
+    class CountingTester(FakeTester):
+        def __init__(self) -> None:
+            super().__init__(passed=True)
+            self.runs = 0
+
+        async def run(self, goal, tasks):
+            self.runs += 1
+            return await super().run(goal, tasks)
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", CountingWorker)
+    settings = make_settings(tmp_path, max_cycles=0)  # unlimited
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    tester = CountingTester()
+    orch.tester = tester
+    result = await orch.run()
+    assert result.stopped_reason == "goal complete: no new work"
+    assert result.cycles == 2
+    assert CountingWorker.instances == ["t1"]  # executed once, skipped the 2nd cycle
+    assert tester.runs == 2
+
+
+@pytest.mark.asyncio
+async def test_stops_when_nothing_executes_and_tests_keep_failing(tmp_path, monkeypatch):
+    """A failing plan that cannot execute any task must stop, not spin."""
+
+    class FailingWorker(FakeWorker):
+        async def run(self):
+            return WorkerResult(summary="nope", success=False, error="boom")
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FailingWorker)
+    settings = make_settings(tmp_path, max_cycles=10, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store)
+    orch.planner = FakePlanner()
+    orch.tester = FakeTester(passed=False)
+    result = await orch.run()
+    assert result.stopped_reason == "no progress"
+    assert result.cycles == 3
+
+
+@pytest.mark.asyncio
 async def test_no_progress_guard(tmp_path, monkeypatch):
     monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FakeWorker)
     settings = make_settings(tmp_path, max_cycles=10)
