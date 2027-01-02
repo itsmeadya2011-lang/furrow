@@ -134,6 +134,11 @@ def state_path_for(
     return Path(workspace) / Path(relative)
 
 
+def event_log_path_for(state_path: str | Path) -> Path:
+    """Return the default event log path next to a state file."""
+    return Path(state_path).parent / "events.jsonl"
+
+
 def _fsync_directory(directory: Path) -> None:
     """fsync the parent directory so a rename landing in it is durable.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from furrow.agents.planner import PlannerAgent
@@ -10,6 +11,7 @@ from furrow.agents.tester import TesterAgent
 from furrow.agents.worker import WorkerAgent
 from furrow.config import Plan, RunResult, Settings, TaskModel, Usage
 from furrow.config import settings as global_settings
+from furrow.core.eventlog import EventLog
 from furrow.core.events import Event, EventBus, EventType
 from furrow.core.state import HistoryEntry, RunState, StateStore
 from furrow.llm import LLMClient
@@ -28,7 +30,8 @@ class Orchestrator:
     def __init__(self, goal: str, client: LLMClient | None = None,
                  settings: Settings | None = None, state_store: StateStore | None = None,
                  event_bus: EventBus | None = None, resume: bool = False, *,
-                 quiet: bool = False, plugins: Sequence[ToolPlugin] = ()) -> None:
+                 quiet: bool = False, plugins: Sequence[ToolPlugin] = (),
+                  event_log: Path | None = None) -> None:
         self.settings = settings if settings is not None else global_settings
         self.client = client if client is not None else LLMClient(settings=self.settings)
         self.goal = goal
@@ -37,6 +40,13 @@ class Orchestrator:
         self.cycles = 0
         self.tasks: list[TaskModel] = []
         self.event_bus = event_bus if event_bus is not None else EventBus()
+        # If an event_log path is given, attach it as the bus sink so every
+        # emitted event is persisted. Replaces any sink already on the bus
+        # (CLI/web create fresh buses).
+        self._event_log = None
+        if event_log is not None:
+            self._event_log = EventLog(event_log)
+            self.event_bus.set_sink(self._event_log.record)
         self.state_store = (
             state_store if state_store is not None else StateStore(self.settings.state_path())
         )
@@ -280,6 +290,9 @@ class Orchestrator:
         except asyncio.CancelledError:
             self._persist_on_cancel()
             raise
+        finally:
+            if self._event_log is not None:
+                self._event_log.close()
 
     async def _run(self) -> RunResult:
         if self._resume and self._resume_state_missing:

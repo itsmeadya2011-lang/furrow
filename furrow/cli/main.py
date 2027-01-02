@@ -28,8 +28,9 @@ from pydantic import ValidationError
 from furrow import __version__
 from furrow.agents.tester import TesterAgent
 from furrow.config import Provider, RunResult, Settings, settings
+from furrow.core.eventlog import EventLog
 from furrow.core.orchestrator import Orchestrator
-from furrow.core.state import RunState, StateStore
+from furrow.core.state import RunState, StateStore, event_log_path_for
 from furrow.llm import release_client
 from furrow.logging import configure_logging
 from furrow.plugins import ToolPlugin, load_plugins
@@ -483,6 +484,7 @@ def _execute(
             resume=resume,
             quiet=as_json,
             plugins=plugins,
+            event_log=event_log_path_for(run_settings.state_path()),
         )
         try:
             result = asyncio.run(_run_and_release(orchestrator))
@@ -843,6 +845,53 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
             click.echo(f"    ${cost:.6f}")
         for task_summary in entry.task_summaries:
             click.echo(f"      - {' '.join(str(task_summary).split())}")
+
+
+
+
+@main.command()
+@click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), default=None, help=WORKSPACE_HELP)
+@click.option("--limit", type=click.IntRange(min=1), default=20, help="Number of most recent events to show (default: 20).")
+@click.option("--json", "as_json", is_flag=True, help="Print the event log as JSON.")
+def log(workspace, limit, as_json):
+    run_settings = _run_settings(workspace=workspace)
+    log_path = event_log_path_for(run_settings.state_path())
+    elog = EventLog(log_path)
+    try:
+        count = elog.count()
+        events = elog.read(limit)
+        exists = log_path.is_file()
+        if as_json:
+            newest = list(reversed(events))
+            click.echo(json.dumps({"log": str(log_path), "exists": exists, "count": count, "events": [e.to_dict() for e in newest]}))
+            return
+        if not exists:
+            click.echo(f"No furrow run log found at {log_path}.")
+            return
+        if count == 0:
+            click.echo(f"No events recorded in {log_path}.")
+            return
+        shown = len(events)
+        if shown == count:
+            header = f"Furrow event log: {log_path} (showing all {count})"
+        else:
+            header = f"Furrow event log: {log_path} (showing newest {shown} of {count})"
+        click.echo(header)
+        for e in reversed(events):
+            ts = e.timestamp
+            tval = e.type.value if hasattr(e.type, "value") else str(e.type)
+            msg = " ".join(str(e.message).split())
+            if len(msg) > 200:
+                msg = msg[:199] + "\u2026"
+            click.echo(f"  {ts}  {tval.ljust(16)}  {msg}")
+            if e.data:
+                import json as _json
+                compact = _json.dumps(e.data, sort_keys=True, separators=(",", ":"))
+                if len(compact) > 500:
+                    compact = compact[:499] + "\u2026"
+                click.echo(f"      {compact}")
+    finally:
+        elog.close()
 
 
 @main.command()

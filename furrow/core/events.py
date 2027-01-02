@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from collections.abc import Callable
 from typing import Any
 
 #: Maximum number of events buffered for a single subscriber. A subscriber that
@@ -63,10 +64,14 @@ class EventBus:
     for the newest one, so a slow consumer still sees the most recent events.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, sink: Callable[[Event], None] | None = None) -> None:
         self._subscribers: list[asyncio.Queue[Event]] = []
         self._dropped = 0
         self._dropped_by_queue: dict[asyncio.Queue[Event], int] = {}
+        self._sink = sink
+
+    def set_sink(self, sink: Callable[[Event], None] | None) -> None:
+        self._sink = sink
 
     def subscribe(self) -> asyncio.Queue[Event]:
         """Register and return a new bounded queue that receives every emitted event."""
@@ -82,6 +87,10 @@ class EventBus:
 
     def emit(self, event: Event) -> None:
         """Publish an event to every subscriber. Never blocks and never raises."""
+        sink = self._sink
+        if sink is not None:
+            with contextlib.suppress(Exception):
+                sink(event)
         for queue in list(self._subscribers):
             self._deliver(queue, event)
 

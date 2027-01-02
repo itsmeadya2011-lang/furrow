@@ -26,9 +26,10 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from furrow.config import Provider, RunResult, Settings, settings
+from furrow.core.eventlog import EventLog
 from furrow.core.events import Event, EventBus
 from furrow.core.orchestrator import Orchestrator
-from furrow.core.state import StateStore
+from furrow.core.state import StateStore, event_log_path_for
 from furrow.llm import release_client
 
 logger = logging.getLogger(__name__)
@@ -944,6 +945,7 @@ def _build_orchestrator(
         state_store=StateStore(run_settings.state_path()),
         event_bus=bus,
         resume=resume,
+        event_log=event_log_path_for(run_settings.state_path()),
     )
 
 
@@ -988,6 +990,21 @@ async def api_history(
     entries = [entry.model_dump(mode="json") for entry in reversed(state.history)]
     return {"history": entries[:limit], "count": len(state.history), "exists": True}
 
+
+@app.get("/api/log")
+async def api_log(
+    limit: int = Query(default=50, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Return persisted event log entries, newest first."""
+    path = event_log_path_for(settings.state_path())
+    log = EventLog(path)
+    try:
+        exists = path.is_file()
+        count = log.count()
+        events = [e.to_dict() for e in reversed(log.read(limit))]
+        return {"log": str(path), "exists": exists, "count": count, "events": events}
+    finally:
+        log.close()
 
 @app.get("/api/status")
 async def api_status() -> dict[str, Any]:

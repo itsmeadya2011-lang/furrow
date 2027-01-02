@@ -48,6 +48,7 @@ class FakeOrchestrator:
         resume: bool = False,
         quiet: bool = False,
         plugins: Any = (),
+        event_log: Any = None,
     ) -> None:
         FakeOrchestrator.init_kwargs = {
             "goal": goal,
@@ -58,6 +59,7 @@ class FakeOrchestrator:
             "resume": resume,
             "quiet": quiet,
             "plugins": plugins,
+            "event_log": event_log,
         }
         self.goal = goal
         self.quiet = quiet
@@ -1616,6 +1618,7 @@ class ClientReleasingOrchestrator:
         resume: bool = False,
         quiet: bool = False,
         plugins: Any = (),
+        event_log: Any = None,
     ) -> None:
         ClientReleasingOrchestrator.instances.append(self)
         self.goal = goal
