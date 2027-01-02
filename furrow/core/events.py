@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from collections.abc import Callable
 from typing import Any
 
 #: Maximum number of events buffered for a single subscriber. A subscriber that

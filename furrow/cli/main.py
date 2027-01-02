@@ -848,12 +848,22 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
 
 
 
-
 @main.command()
-@click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), default=None, help=WORKSPACE_HELP)
-@click.option("--limit", type=click.IntRange(min=1), default=20, help="Number of most recent events to show (default: 20).")
+@click.option(
+    "--workspace",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help=WORKSPACE_HELP,
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=20,
+    help="Number of most recent events to show (default: 20).",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the event log as JSON.")
-def log(workspace, limit, as_json):
+def log(workspace: Path | None, limit: int, as_json: bool) -> None:
+    """Show the Furrow event log."""
     run_settings = _run_settings(workspace=workspace)
     log_path = event_log_path_for(run_settings.state_path())
     elog = EventLog(log_path)
@@ -863,7 +873,16 @@ def log(workspace, limit, as_json):
         exists = log_path.is_file()
         if as_json:
             newest = list(reversed(events))
-            click.echo(json.dumps({"log": str(log_path), "exists": exists, "count": count, "events": [e.to_dict() for e in newest]}))
+            click.echo(
+                json.dumps(
+                    {
+                        "log": str(log_path),
+                        "exists": exists,
+                        "count": count,
+                        "events": [e.to_dict() for e in newest],
+                    }
+                )
+            )
             return
         if not exists:
             click.echo(f"No furrow run log found at {log_path}.")
@@ -885,8 +904,7 @@ def log(workspace, limit, as_json):
                 msg = msg[:199] + "\u2026"
             click.echo(f"  {ts}  {tval.ljust(16)}  {msg}")
             if e.data:
-                import json as _json
-                compact = _json.dumps(e.data, sort_keys=True, separators=(",", ":"))
+                compact = json.dumps(e.data, sort_keys=True, separators=(",", ":"))
                 if len(compact) > 500:
                     compact = compact[:499] + "\u2026"
                 click.echo(f"      {compact}")

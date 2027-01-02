@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import IO
 
 from furrow.core.events import Event, EventType
 from furrow.logging import get_logger
@@ -15,19 +16,24 @@ logger = get_logger(__name__)
 
 
 class EventLog:
-    def __init__(self, path, *, max_bytes=5 * 1024 * 1024, keep_lines=2000):
+    def __init__(
+        self,
+        path: Path | str,
+        *,
+        max_bytes: int = 5 * 1024 * 1024,
+        keep_lines: int = 2000,
+    ) -> None:
         self._path = Path(path)
         self._max_bytes = max_bytes
         self._keep_lines = keep_lines
         self._enabled = True
-        self._last_error = None
-        self._file = None
-        self._open()
+        self._last_error: str | None = None
+        self._file: IO[str] | None = None
 
-    def _open(self):
+    def _open(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._file = open(self._path, "a", encoding="utf-8")
+            self._file = open(self._path, "a", encoding="utf-8")  # noqa: SIM115
         except OSError as exc:
             self._enabled = False
             self._last_error = str(exc)
@@ -35,18 +41,18 @@ class EventLog:
             self._file = None
 
     @property
-    def path(self):
+    def path(self) -> Path:
         return self._path
 
     @property
-    def enabled(self):
+    def enabled(self) -> bool:
         return self._enabled
 
     @property
-    def last_error(self):
+    def last_error(self) -> str | None:
         return self._last_error
 
-    def record(self, event):
+    def record(self, event: Event) -> None:
         if not self._enabled:
             return
         try:
@@ -56,6 +62,8 @@ class EventLog:
                         f.seek(-1, 2)
                         last = f.read(1)
                     if last != b"\n":
+                        if self._file is None:
+                            self._open()
                         if self._file is not None:
                             self._file.write("\n")
                             self._file.flush()
@@ -85,9 +93,9 @@ class EventLog:
                 pass
             self._file = None
 
-    def _trim(self):
+    def _trim(self) -> None:
         try:
-            with open(self._path, "r", encoding="utf-8") as f:
+            with open(self._path, encoding="utf-8") as f:
                 lines = f.readlines()
             keep = lines[-self._keep_lines:] if self._keep_lines > 0 else []
             parent = self._path.parent
@@ -99,31 +107,25 @@ class EventLog:
                     os.fsync(f.fileno())
                 os.replace(tmp, self._path)
             except Exception:
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(tmp)
-                except OSError:
-                    pass
                 raise
             if self._file is not None:
-                try:
+                with contextlib.suppress(Exception):
                     self._file.close()
-                except Exception:
-                    pass
-            self._file = open(self._path, "a", encoding="utf-8")
+            self._file = open(self._path, "a", encoding="utf-8")  # noqa: SIM115
         except Exception as exc:
             logger.warning("Event log trim failed for %s: %s", self._path, exc)
             if self._file is None:
-                try:
-                    self._file = open(self._path, "a", encoding="utf-8")
-                except OSError:
-                    pass
+                with contextlib.suppress(OSError):
+                    self._file = open(self._path, "a", encoding="utf-8")  # noqa: SIM115
 
-    def read(self, limit=None):
+    def read(self, limit: int | None = None) -> list[Event]:
         events = []
         try:
             if not self._path.exists():
                 return []
-            with open(self._path, "r", encoding="utf-8") as f:
+            with open(self._path, encoding="utf-8") as f:
                 for raw in f:
                     raw = raw.strip()
                     if not raw:
@@ -146,7 +148,7 @@ class EventLog:
         return events
 
     @staticmethod
-    def _parse(obj):
+    def _parse(obj: dict) -> Event | None:
         try:
             et = EventType(obj["type"])
         except (KeyError, ValueError, TypeError):
@@ -157,15 +159,20 @@ class EventLog:
             if not isinstance(data, dict):
                 data = {}
             timestamp = obj.get("timestamp", "")
-            ev = Event(type=et, message=message, data=data, timestamp=timestamp if timestamp else "")
+            ev = Event(
+                type=et,
+                message=message,
+                data=data,
+                timestamp=timestamp if timestamp else "",
+            )
             return ev
         except Exception:
             return None
 
-    def count(self):
+    def count(self) -> int:
         return len(self.read())
 
-    def close(self):
+    def close(self) -> None:
         if self._file is not None:
             try:
                 self._file.flush()
@@ -174,8 +181,8 @@ class EventLog:
                 pass
             self._file = None
 
-    def __enter__(self):
+    def __enter__(self) -> EventLog:
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc) -> None:
         self.close()
