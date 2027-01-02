@@ -494,7 +494,9 @@ class Orchestrator:
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
-                             usage=self._usage, task_usage=self._task_usage, no_progress=self._no_progress,
+                             usage=self._usage,
+                             task_usage=self._task_usage,
+                             no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary,
@@ -771,7 +773,9 @@ class Orchestrator:
 
         state = RunState(goal=self.goal, original_goal=self.original_goal,
                          cycles=self.cycles, tasks=self.tasks, history=self.history,
-                         usage=self._usage, task_usage=self._task_usage, no_progress=self._no_progress,
+                         usage=self._usage,
+                         task_usage=self._task_usage,
+                         no_progress=self._no_progress,
                          prev_sig=self._prev_sig, tests_run=self._tests_run,
                          last_passed=None, last_skipped=False, last_summary="",
                          stopped_reason=self._stopped_reason,
