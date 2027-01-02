@@ -125,12 +125,15 @@ class Orchestrator:
         raw = getattr(self.client, "total_usage", None)
         if raw is None:
             return Usage()
-        return Usage(
-            input_tokens=getattr(raw, "input_tokens", 0),
-            output_tokens=getattr(raw, "output_tokens", 0),
-            calls=getattr(raw, "calls", 0),
-            cost_usd=getattr(raw, "cost_usd", 0.0),
-        )
+        try:
+            return Usage(
+                input_tokens=getattr(raw, "input_tokens", 0),
+                output_tokens=getattr(raw, "output_tokens", 0),
+                calls=getattr(raw, "calls", 0),
+                cost_usd=getattr(raw, "cost_usd", 0.0),
+            )
+        except Exception:
+            return Usage()
 
     def _accumulate_usage(self) -> Usage:
         cumulative = self._client_usage()
@@ -662,7 +665,8 @@ class Orchestrator:
             waves.append(wave)
             for t in wave:
                 done.add(t.id)
-            remaining = [t for t in remaining if t not in wave]
+            wave_ids = {t.id for t in wave}
+            remaining = [t for t in remaining if t.id not in wave_ids]
         return waves
 
     @staticmethod

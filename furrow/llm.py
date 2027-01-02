@@ -371,7 +371,7 @@ class LLMClient:
                     close = getattr(client, "close", None)
                 if close is not None:
                     result = close()
-                    if asyncio.iscoroutine(result):
+                    if inspect.isawaitable(result):
                         await result
             except Exception as exc:
                 logger.warning("Failed to close client %s: %s", attr, exc)

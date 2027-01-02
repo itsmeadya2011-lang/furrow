@@ -39,7 +39,7 @@ MAX_CYCLES_HELP = "Maximum number of cycles (0 = unlimited)."
 
 MAX_PARALLEL_TASKS_HELP = "Maximum number of tasks executed in parallel (>= 1)."
 MAX_WORKER_ITERATIONS_HELP = "Maximum worker iterations per task (>= 1)."
-MAX_RETRIES_HELP = "Maximum retries for transient LLM errors (>= 0)."
+MAX_RETRIES_HELP = "Maximum attempts for transient LLM errors, including the first call (>= 0)."
 MAX_TASK_RETRIES_HELP = "Maximum times a failed task is retried before it is marked failed (>= 0)."
 REQUEST_TIMEOUT_HELP = "LLM request timeout in seconds (> 0)."
 COMMAND_TIMEOUT_HELP = "Worker command timeout in seconds (> 0)."

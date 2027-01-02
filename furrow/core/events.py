@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -86,23 +85,32 @@ class EventBus:
             self._deliver(queue, event)
 
     def _deliver(self, queue: asyncio.Queue[Event], event: Event) -> None:
-        """Put ``event`` on ``queue``, dropping the oldest event if it is full."""
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
-            queue.put_nowait(event)
-            return
-        # The subscriber is not draining: drop the oldest queued event so that
-        # the newest event is always delivered.
-        try:
-            queue.get_nowait()
-        except asyncio.QueueEmpty:  # pragma: no cover - raced with a consumer
-            pass
-        except Exception:  # pragma: no cover - defensive, one bad subscriber
-            return
-        else:
+        """Put ``event`` on ``queue``, dropping the oldest event if it is full.
+
+        The loop guarantees that the newest event is delivered even if a
+        concurrent consumer changes the queue state between the drop and the
+        insert: if the queue is still full after dropping one event, another
+        event is dropped (and counted) and the insert is retried. A genuinely
+        empty queue (a racing consumer drained it) simply retries the insert.
+        """
+        while True:
+            try:
+                queue.put_nowait(event)
+                return
+            except asyncio.QueueFull:
+                pass
+            except Exception:  # pragma: no cover - defensive
+                return
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                # A racing consumer made room (or the queue was empty to
+                # begin with); retry the insert instead of dropping an event.
+                continue
+            except Exception:  # pragma: no cover - defensive
+                return
             self._dropped += 1
             self._dropped_by_queue[queue] = self._dropped_by_queue.get(queue, 0) + 1
-        with contextlib.suppress(Exception):  # pragma: no cover - defensive
-            queue.put_nowait(event)
 
     async def emit_async(self, event: Event) -> None:
         """Async variant of :meth:`emit`."""

@@ -68,7 +68,10 @@ def migrate_state(data: dict) -> dict:
     """
     data = dict(data)
     version = data.get("version")
-    if not isinstance(version, int):
+    # ``bool`` is a subclass of ``int`` in Python, but a boolean is not a
+    # meaningful state version: reject it so a corrupted/typo'd version does not
+    # get migrated or accepted as a valid version number.
+    if not isinstance(version, int) or isinstance(version, bool):
         return data
     current = STATE_VERSION
     step = version

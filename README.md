@@ -213,7 +213,7 @@ Furrow reads environment variables with the `FURROW_` prefix (and a `.env` file 
 | `FURROW_MAX_PARALLEL_TASKS` | `5` | Maximum concurrent worker tasks per wave |
 | `FURROW_MAX_CYCLES` | `0` | Maximum cycles to run (0 = unlimited) |
 | `FURROW_MAX_WORKER_ITERATIONS` | `12` | Maximum tool-call iterations per worker task |
-| `FURROW_MAX_RETRIES` | `3` | Retry attempts for transient LLM errors |
+| `FURROW_MAX_RETRIES` | `3` | Maximum attempts for transient LLM errors, including the first call (3 attempts = 2 retries) |
 | `FURROW_MAX_TASK_RETRIES` | `1` | Times a failed task is retried before it is marked failed |
 | `FURROW_LOG_LEVEL` | `INFO` | Logging level used by the CLI (honoured at startup) |
 | `FURROW_REQUEST_TIMEOUT` | `120.0` | Request timeout in seconds |
