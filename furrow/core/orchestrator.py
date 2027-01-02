@@ -939,6 +939,15 @@ class Orchestrator:
             retry_queue = [t for t in tasks
                            if t.status == "pending" and t.retry_attempts <= max_retries]
             while retry_queue:
+                # Keep the accumulated usage current and enforce the cap before
+                # every retry attempt, not only once per wave. A wave check
+                # happens before the first attempt, so a task that fails and
+                # still has retries left could otherwise spend past the budget:
+                # the retry is a new attempt and must not start once the cap
+                # has been reached.
+                self._accumulate_usage()
+                if self._budget_exceeded():
+                    raise _BudgetExceeded
                 batch = retry_queue
                 retry_queue = []
                 await run_tasks(batch)

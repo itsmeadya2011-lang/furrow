@@ -2244,3 +2244,46 @@ async def test_resume_stops_immediately_when_persisted_cost_equals_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.4)
+
+
+@pytest.mark.asyncio
+async def test_cost_budget_stops_before_a_retry(tmp_path, monkeypatch):
+    """A retry must not start once the budget is already spent.
+
+    The first attempt costs exactly the cap; the retry would double-spend it.
+    The per-retry budget check must stop the run before the retry instead of
+    overshooting the cap.
+    """
+
+    class FlakySpendingWorker(SpendingWorker):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.failures_remaining = 1
+
+        async def run(self):
+            self.client.spend(SpendingWorker.cost_per_task)
+            if self.failures_remaining > 0:
+                self.failures_remaining -= 1
+                return WorkerResult(summary="still broken", success=False,
+                                    files_changed=[])
+            return WorkerResult(summary="fixed", success=True, files_changed=[])
+
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", FlakySpendingWorker)
+    SpendingWorker.instances = []
+    settings = _budget_settings(tmp_path, 0.4, max_cycles=5, max_task_retries=1)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        client=FakeClient())
+    orch.planner = FakePlanner(tasks=[TaskModel(id="t1", description="flaky")])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "cost budget exceeded"
+    # Only the first attempt ran; the retry was blocked by the budget.
+    assert len(SpendingWorker.instances) == 1
+    assert result.usage.cost_usd == pytest.approx(0.4)
+    # The partial cycle is not counted as a completed cycle.
+    assert result.cycles == 0
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.tasks[0].status == "pending"
