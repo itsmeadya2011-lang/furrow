@@ -445,6 +445,22 @@ def _print_doctor_report(report: dict[str, Any]) -> None:
         click.secho("Furrow doctor: OK - no problems found.", fg="green")
 
 
+def _exit_for_result(result: RunResult) -> None:
+    """Exit with the documented status for *result*.
+
+    A hard error always exits 1; otherwise the run is successful when it
+    passed, was skipped, or never executed a test. Only a run that executed
+    tests and did not pass exits 1.
+    """
+    if getattr(result, "error", None):
+        sys.exit(1)
+    skipped = bool(getattr(result, "skipped", False))
+    tests_run = getattr(result, "tests_run", 0) or 0
+    if skipped or result.passed or tests_run == 0:
+        sys.exit(0)
+    sys.exit(1)
+
+
 def _execute(
     goal: str,
     run_settings: Settings,
@@ -453,39 +469,38 @@ def _execute(
     plugins: Sequence[ToolPlugin] = (),
 ) -> None:
     """Run the orchestrator and print the summary of the result."""
-    store = StateStore(run_settings.state_path())
-    orchestrator = Orchestrator(
-        goal=goal,
-        settings=run_settings,
-        state_store=store,
-        resume=resume,
-        quiet=as_json,
-        plugins=plugins,
-    )
-    try:
-        result = asyncio.run(_run_and_release(orchestrator))
-    except KeyboardInterrupt:
-        click.echo("Furrow stopped by user.")
-        sys.exit(0)
-    except asyncio.CancelledError:
-        click.echo("Furrow stopped: run cancelled.")
-        sys.exit(1)
-    except Exception as exc:
-        click.secho(f"Furrow failed: {exc}", fg="red")
-        sys.exit(1)
-    if as_json:
-        # Machine-readable output: pure JSON on stdout, no human-readable summary.
-        click.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
-    else:
-        _print_summary(result)
-    if getattr(result, "error", None):
-        sys.exit(1)
-    skipped = bool(getattr(result, "skipped", False))
-    tests_run = getattr(result, "tests_run", 0) or 0
-    if skipped or result.passed or tests_run == 0:
-        sys.exit(0)
-    else:
-        sys.exit(1)
+    # Logging is configured to write to stdout, so in JSON mode it must be
+    # suppressed for the whole run: loading a corrupted state file or a provider
+    # warning would otherwise emit log lines before/after the JSON payload and
+    # make stdout invalid JSON. The report itself carries every problem found.
+    suppress = _suppress_logging() if as_json else contextlib.nullcontext()
+    with suppress:
+        store = StateStore(run_settings.state_path())
+        orchestrator = Orchestrator(
+            goal=goal,
+            settings=run_settings,
+            state_store=store,
+            resume=resume,
+            quiet=as_json,
+            plugins=plugins,
+        )
+        try:
+            result = asyncio.run(_run_and_release(orchestrator))
+        except KeyboardInterrupt:
+            click.echo("Furrow stopped by user.")
+            sys.exit(0)
+        except asyncio.CancelledError:
+            click.echo("Furrow stopped: run cancelled.")
+            sys.exit(1)
+        except Exception as exc:
+            click.secho(f"Furrow failed: {exc}", fg="red")
+            sys.exit(1)
+        if as_json:
+            # Machine-readable output: pure JSON on stdout, no human-readable summary.
+            click.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+        else:
+            _print_summary(result)
+        _exit_for_result(result)
 
 
 @click.group()
@@ -723,12 +738,15 @@ def status(workspace: Path | None, as_json: bool) -> None:
     """Show the state of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
     if as_json:
         # Machine-readable output for scripts and CI: always a single JSON
         # object with a ``state`` key. ``state`` is null both when there is no
         # saved file and when the saved file exists but could not be read (the
         # schema is intentionally unchanged so existing consumers keep working).
+        # Loading can emit warnings through the stdout logging handler, so
+        # suppress logging while reading to keep stdout pure JSON.
+        with _suppress_logging():
+            state = store.load()
         click.echo(
             json.dumps(
                 {"state": state.model_dump(mode="json") if state is not None else None},
@@ -737,6 +755,7 @@ def status(workspace: Path | None, as_json: bool) -> None:
             )
         )
         return
+    state = store.load()
     if state is None:
         if store.exists():
             # The file is on disk but StateStore.load() returned None: it is
@@ -773,8 +792,12 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
     """Show the cycle history of the persisted Furrow run."""
     run_settings = _run_settings(workspace=workspace)
     store = StateStore(run_settings.state_path())
-    state = store.load()
     if as_json:
+        # Same JSON purity guarantee as ``status``: a corrupt or unreadable
+        # state file would otherwise log a warning on stdout before the JSON
+        # object, breaking machine-readable output.
+        with _suppress_logging():
+            state = store.load()
         click.echo(
             json.dumps(
                 {"state": state.model_dump(mode="json") if state is not None else None},
@@ -783,6 +806,7 @@ def history(workspace: Path | None, limit: int, as_json: bool) -> None:
             )
         )
         return
+    state = store.load()
     if state is None:
         if store.exists():
             click.echo("Saved state file exists but could not be read; it may be corrupt.")

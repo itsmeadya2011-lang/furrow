@@ -7,7 +7,9 @@ always replaced by :class:`FakeOrchestrator`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,9 +18,17 @@ from typing import Any, ClassVar, cast
 import pytest
 from click.testing import CliRunner
 
-from furrow.cli.main import _execute, _run_settings, main
+from furrow.cli.main import (
+    _execute,
+    _run_settings,
+    _suppress_logging,
+    history,
+    main,
+    status,
+)
 from furrow.config import RunResult, TaskModel, Usage
 from furrow.core.state import HistoryEntry, RunState, StateStore
+from furrow.logging import configure_logging
 
 
 class FakeOrchestrator:
@@ -113,6 +123,110 @@ def _make_result(**kwargs: Any) -> RunResult:
     for name, value in kwargs.items():
         object.__setattr__(result, name, value)
     return result
+
+
+class LoggingNoiseOrchestrator(FakeOrchestrator):
+    """Fake orchestrator that emits a log line while a JSON run is active."""
+
+    async def run(self) -> RunResult:
+        logging.getLogger("furrow.test").warning("noisy log line")
+        return await super().run()
+
+
+class CorruptStateStore:
+    """StateStore double whose load emits a warning and reports no state."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def exists(self) -> bool:
+        return True
+
+    def load(self) -> RunState | None:
+        logging.getLogger("furrow.test").warning(
+            "Ignoring corrupt state file %s", self.path
+        )
+        return None
+
+
+@contextlib.contextmanager
+def _captured_logging():
+    """Route root logging to the current stdout and restore it afterwards."""
+    root = logging.getLogger()
+    saved_handlers = list(root.handlers)
+    saved_level = root.level
+    saved_disable = logging.root.manager.disable
+    root.handlers.clear()
+    root.setLevel(logging.NOTSET)
+    logging.disable(logging.NOTSET)
+    configure_logging("INFO")
+    try:
+        yield
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        logging.disable(saved_disable)
+
+
+def test_suppress_logging_drops_records(caplog: pytest.LogCaptureFixture) -> None:
+    """The JSON helper prevents log records from reaching handlers."""
+    with _suppress_logging():
+        logging.getLogger("furrow.test").warning("dropped warning")
+    assert "dropped warning" not in caplog.text
+
+
+def test_start_json_suppresses_logging_output(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``start --json`` keeps stdout limited to the JSON object.
+
+    Logging writes to stdout; a warning emitted during the run must not be
+    prepended to the JSON payload.
+    """
+    monkeypatch.setattr("furrow.cli.main.Orchestrator", LoggingNoiseOrchestrator)
+    with _captured_logging():
+        with pytest.raises(SystemExit) as exc_info:
+            _execute(
+                "build a thing",
+                _run_settings(workspace=tmp_path),
+                False,
+                as_json=True,
+            )
+        assert exc_info.value.code == 0
+        output = capsys.readouterr().out
+    assert "noisy log line" not in output
+    payload = json.loads(output)
+    assert payload["passed"] is True
+
+
+def test_status_json_suppresses_corrupt_state_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``status --json`` stays pure JSON even when the state file is corrupt."""
+    monkeypatch.setattr("furrow.cli.main.StateStore", CorruptStateStore)
+    with _captured_logging():
+        status.callback(workspace=tmp_path, as_json=True)
+        output = capsys.readouterr().out
+    assert "Ignoring corrupt state file" not in output
+    assert json.loads(output) == {"state": None}
+
+
+def test_history_json_suppresses_corrupt_state_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``history --json`` stays pure JSON even when the state file is corrupt."""
+    monkeypatch.setattr("furrow.cli.main.StateStore", CorruptStateStore)
+    with _captured_logging():
+        history.callback(workspace=tmp_path, limit=10, as_json=True)
+        output = capsys.readouterr().out
+    assert "Ignoring corrupt state file" not in output
+    assert json.loads(output) == {"state": None}
 
 
 def test_start_requires_goal_prompt(
@@ -299,6 +413,19 @@ def test_reset_with_state_removes_the_file(runner: CliRunner, tmp_path: Path) ->
     assert result.exit_code == 0
     assert not state_path.is_file()
     assert "Cleared" in result.output
+
+
+def test_reset_is_idempotent(runner: CliRunner, tmp_path: Path) -> None:
+    """Resetting twice succeeds: the second call simply reports no state."""
+    _write_state(tmp_path)
+
+    first = runner.invoke(main, ["reset", "--workspace", str(tmp_path)])
+    assert first.exit_code == 0
+    assert "Cleared" in first.output
+
+    second = runner.invoke(main, ["reset", "--workspace", str(tmp_path)])
+    assert second.exit_code == 0
+    assert "No furrow run state found." in second.output
 
 
 def test_resume_without_state(runner: CliRunner, tmp_path: Path) -> None:

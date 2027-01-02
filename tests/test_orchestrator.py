@@ -2185,3 +2185,62 @@ async def test_resume_stops_immediately_when_persisted_cost_exceeds_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.7)
+
+
+@pytest.mark.asyncio
+async def test_fresh_run_stops_before_cycle_one_when_cost_equals_budget(
+    tmp_path, monkeypatch
+):
+    """A fresh run whose client already spent the full budget stops before cycle 1."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 0.4, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        client=FakeClient(cost_usd=0.4))
+    planner = FakePlanner(tasks=[TaskModel(id="t1", description="one")])
+    orch.planner = planner
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "cost budget exceeded"
+    assert result.cycles == 0
+    assert planner.calls == 0
+    assert SpendingWorker.instances == []
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.cycles == 0
+
+
+@pytest.mark.asyncio
+async def test_resume_stops_immediately_when_persisted_cost_equals_budget(
+    tmp_path, monkeypatch
+):
+    """Resuming a run whose persisted cost exactly equals the budget does no work."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", SpendingWorker)
+    SpendingWorker.instances = []
+    SpendingWorker.cost_per_task = 0.4
+    settings = _budget_settings(tmp_path, 0.4, max_cycles=3, max_task_retries=0)
+    store = StateStore(tmp_path / "state.json")
+    store.save(RunState(
+        goal="g",
+        original_goal="g",
+        cycles=2,
+        tasks=[TaskModel(id="t1", description="done", status="completed")],
+        usage=Usage(cost_usd=0.4, calls=3),
+    ))
+    orch = Orchestrator(goal="g", settings=settings, state_store=store,
+                        resume=True, client=FakeClient())
+    planner = FakePlanner(tasks=[TaskModel(id="t2", description="new")])
+    orch.planner = planner
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+    assert result.stopped_reason == "cost budget exceeded"
+    assert planner.calls == 0
+    assert SpendingWorker.instances == []
+    assert result.cycles == 2
+    saved = store.load()
+    assert saved is not None
+    assert saved.stopped_reason == "cost budget exceeded"
+    assert saved.usage.cost_usd == pytest.approx(0.4)
