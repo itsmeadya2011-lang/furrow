@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 from furrow.agents.planner import PlannerAgent
 from furrow.agents.tester import TesterAgent
@@ -22,6 +22,31 @@ _MAX_TEXT = 120
 
 class _BudgetExceeded(Exception):
     """Internal signal: the run's cost budget was exhausted before a wave started."""
+
+
+class _TaskUsageClient:
+    """Delegate to an LLM client while recording each response's usage per task.
+
+    Workers in one wave run concurrently and share a single client, so the
+    client's running total cannot be attributed to an individual task. Wrapping
+    the client per task captures the ``usage`` of every response that worker
+    receives, which is exact even when tasks overlap. File helpers are
+    delegated untouched; only ``chat`` observes the usage of an LLM call.
+    """
+
+    def __init__(self, client: Any, sink: Usage) -> None:
+        self._client = client
+        self._sink = sink
+
+    async def chat(self, *args: Any, **kwargs: Any) -> Any:
+        response = await self._client.chat(*args, **kwargs)
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self._sink.add(usage)
+        return response
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
 
 
 class Orchestrator:
@@ -58,6 +83,9 @@ class Orchestrator:
         self._resume_state_missing = False
         self._usage: Usage = Usage()
         self._usage_seen: Usage = Usage()
+        # Per-task usage attributed by the task client wrapper (see
+        # _TaskUsageClient); restored from the state file on resume.
+        self._task_usage: dict[str, Usage] = {}
         self._tests_run: int = 0
         self._skip_ids: set[str] = set()
         self._cycle_complete = False
@@ -83,6 +111,12 @@ class Orchestrator:
                 self.tasks = list(st.tasks)
                 self.history = list(st.history)
                 self._usage = st.usage.model_copy()
+                # Restore per-task usage so a resumed run does not lose the
+                # cost already spent on individual tasks.
+                self._task_usage = {
+                    str(task_id): usage.model_copy()
+                    for task_id, usage in (getattr(st, "task_usage", None) or {}).items()
+                }
                 # A resumed run starts a fresh client whose counter starts at
                 # zero, so the baseline for the per-cycle delta is the client's
                 # CURRENT usage, not the persisted total.
@@ -182,6 +216,7 @@ class Orchestrator:
             tasks=self.tasks,
             history=self.history,
             usage=self._usage,
+            task_usage=self._task_usage,
             no_progress=self._no_progress,
             prev_sig=self._prev_sig,
             tests_run=self._tests_run,
@@ -216,6 +251,8 @@ class Orchestrator:
             "stopped_reason": self._stopped_reason,
             "tasks": [t.model_dump() for t in self.tasks],
             "usage": self._usage.model_dump(),
+            "task_usage": {task_id: usage.model_dump()
+                           for task_id, usage in self._task_usage.items()},
             "tests_run": self._tests_run,
             "error": self._run_error or None,
             "no_progress": self._no_progress,
@@ -457,7 +494,7 @@ class Orchestrator:
 
             state = RunState(goal=self.goal, original_goal=self.original_goal,
                              cycles=self.cycles, tasks=self.tasks, history=self.history,
-                             usage=self._usage, no_progress=self._no_progress,
+                             usage=self._usage, task_usage=self._task_usage, no_progress=self._no_progress,
                              prev_sig=self._prev_sig, tests_run=self._tests_run,
                              last_passed=test_result.passed, last_skipped=skipped,
                              last_summary=test_result.summary,
@@ -548,6 +585,7 @@ class Orchestrator:
             tasks=self.tasks,
             history=self.history,
             usage=self._usage,
+            task_usage=self._task_usage,
             no_progress=no_progress,
             prev_sig=prev_sig,
             tests_run=self._tests_run,
@@ -733,7 +771,7 @@ class Orchestrator:
 
         state = RunState(goal=self.goal, original_goal=self.original_goal,
                          cycles=self.cycles, tasks=self.tasks, history=self.history,
-                         usage=self._usage, no_progress=self._no_progress,
+                         usage=self._usage, task_usage=self._task_usage, no_progress=self._no_progress,
                          prev_sig=self._prev_sig, tests_run=self._tests_run,
                          last_passed=None, last_skipped=False, last_summary="",
                          stopped_reason=self._stopped_reason,
@@ -762,12 +800,20 @@ class Orchestrator:
         workers: dict[str, WorkerAgent] = {}
 
         def worker_for(task: TaskModel) -> WorkerAgent:
-            """Return the worker for *task*, creating it once so retries reuse it."""
+            """Return the worker for *task*, creating it once so retries reuse it.
+
+            The worker gets a per-task view of the shared client so every LLM
+            response it receives is charged to this task's usage sink. The sink
+            is created on first use and accumulates across retries/re-cycles.
+            """
             worker = workers.get(task.id)
             if worker is None:
-                worker = WorkerAgent(task=task, client=self.client, settings=self.settings,
-                                     workspace=self.settings.workspace, goal=self.original_goal,
-                                     plugins=self.plugins)
+                sink = self._task_usage.setdefault(task.id, Usage())
+                client: LLMClient = cast(LLMClient, _TaskUsageClient(self.client, sink))
+                worker = WorkerAgent(task=task, client=client,
+                                     settings=self.settings,
+                                     workspace=self.settings.workspace,
+                                     goal=self.original_goal, plugins=self.plugins)
                 workers[task.id] = worker
             return worker
 

@@ -251,6 +251,18 @@ def _print_state(state: RunState) -> None:
             click.echo(line)
     else:
         click.echo("Tasks:  (none)")
+    task_usage = getattr(state, "task_usage", None) or {}
+    if task_usage:
+        click.echo("Task usage:")
+        for task in state.tasks:
+            per_task_usage = task_usage.get(task.id)
+            if per_task_usage is None or (getattr(per_task_usage, "calls", 0) or 0) == 0:
+                continue
+            click.echo(
+                f"  {task.id}: {per_task_usage.calls} calls, "
+                f"{per_task_usage.total_tokens} tokens "
+                f"(${per_task_usage.cost_usd:.6f})"
+            )
 
 
 async def _run_and_release(orchestrator: Orchestrator) -> RunResult:

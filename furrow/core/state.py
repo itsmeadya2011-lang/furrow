@@ -125,6 +125,13 @@ class RunState(BaseModel):
     # prefix. Older state files omit it and default to None; the CLI still
     # falls back to inspecting ``stopped_reason``.
     error: str | None = None
+    # Per-task LLM usage (calls/tokens/cost) attributed while the task ran.
+    # Tasks run concurrently and share one LLM client, so the orchestrator
+    # wraps each worker's client to capture the usage of the responses that
+    # worker received; this dict makes that attribution survive a restart.
+    # Defaults to an empty mapping, so state files written before this field
+    # existed load unchanged.
+    task_usage: dict[str, Usage] = Field(default_factory=dict)
 
 
 def state_path_for(

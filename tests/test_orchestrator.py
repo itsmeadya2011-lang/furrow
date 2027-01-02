@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -185,6 +186,20 @@ class SpendingWorker:
 
     async def run(self):
         self.client.spend(SpendingWorker.cost_per_task)
+        return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
+
+
+class ChattingWorker(FakeWorker):
+    """Worker stub that spends a fixed amount on the shared client per run."""
+
+    def __init__(self, task, client=None, settings=None, workspace=None, goal="", plugins=()):
+        super().__init__(task, client=client, settings=settings, workspace=workspace,
+                         goal=goal, plugins=plugins)
+        self.client = client
+
+    async def run(self):
+        response = await self.client.chat([], system="", model=None)
+        assert response.usage is not None
         return WorkerResult(summary=f"did {self.task.id}", success=True, files_changed=[])
 
 
@@ -2244,3 +2259,103 @@ async def test_resume_stops_immediately_when_persisted_cost_equals_budget(
     assert saved is not None
     assert saved.stopped_reason == "cost budget exceeded"
     assert saved.usage.cost_usd == pytest.approx(0.4)
+
+
+class UsageClient:
+    """Minimal LLM client whose chat responses carry a fixed usage per call."""
+
+    def __init__(self, cost_per_call: float = 0.4) -> None:
+        self.cost_per_call = cost_per_call
+        self.total_usage = Usage()
+
+    async def chat(self, messages, tools=None, system="", model=None, **kwargs):
+        usage = Usage(input_tokens=10, output_tokens=5, calls=1,
+                      cost_usd=self.cost_per_call)
+        self.total_usage.add(usage)
+        return SimpleNamespace(text="done", tool_calls=[], stop_reason=None,
+                               usage=usage)
+
+    async def complete(self, prompt, system="", model=None, **kwargs):
+        return "done"
+
+    async def read_file(self, path):
+        return ""
+
+    async def write_file(self, path, content):
+        return None
+
+    def list_files(self, directory):
+        return []
+
+
+class MixedClient(UsageClient):
+    """A usage client that can also be charged directly (e.g. by a planner)."""
+
+    def spend(self, cost_usd: float) -> None:
+        self.total_usage = Usage(
+            input_tokens=self.total_usage.input_tokens + 10,
+            output_tokens=self.total_usage.output_tokens + 10,
+            calls=self.total_usage.calls + 1,
+            cost_usd=round(self.total_usage.cost_usd + cost_usd, 6),
+        )
+
+
+class SpendingPlanner(FakePlanner):
+    """A planner that also spends on the shared client before planning."""
+
+    def __init__(self, tasks, client):
+        super().__init__(tasks)
+        self.client = client
+
+    async def plan(self, goal, context=""):
+        self.client.spend(1.0)
+        return await super().plan(goal, context)
+
+
+@pytest.mark.asyncio
+async def test_task_usage_is_attributed_per_task_and_persisted(tmp_path, monkeypatch):
+    """Each task's LLM usage is attributed to it and restored on resume."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", ChattingWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    client = UsageClient()
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, client=client)
+    orch.planner = FakePlanner([
+        TaskModel(id="t1", description="one"),
+        TaskModel(id="t2", description="two"),
+    ])
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+
+    assert result.usage.cost_usd == pytest.approx(0.8)
+    saved = store.load()
+    assert saved is not None
+    assert saved.task_usage["t1"].cost_usd == pytest.approx(0.4)
+    assert saved.task_usage["t2"].cost_usd == pytest.approx(0.4)
+    assert saved.task_usage["t1"].calls == 1
+    assert orch._task_usage["t1"].calls == 1
+
+    # The attribution survives a restart: a resumed orchestrator restores the
+    # per-task usage from the state file before doing any work.
+    resumed = Orchestrator(goal="g", settings=settings, state_store=store,
+                           resume=True, client=UsageClient())
+    assert resumed._task_usage["t1"].cost_usd == pytest.approx(0.4)
+    assert resumed._task_usage["t2"].cost_usd == pytest.approx(0.4)
+
+
+@pytest.mark.asyncio
+async def test_task_usage_excludes_planner_usage(tmp_path, monkeypatch):
+    """Planner spend is charged to the run but not to any individual task."""
+    monkeypatch.setattr("furrow.core.orchestrator.WorkerAgent", ChattingWorker)
+    settings = make_settings(tmp_path, max_cycles=1)
+    store = StateStore(tmp_path / "state.json")
+    client = MixedClient()
+    orch = Orchestrator(goal="g", settings=settings, state_store=store, client=client)
+    orch.planner = SpendingPlanner([TaskModel(id="t1", description="one")], client)
+    orch.tester = FakeTester(passed=True)
+    result = await orch.run()
+
+    assert result.usage.cost_usd == pytest.approx(1.4)  # 1.0 planner + 0.4 worker
+    saved = store.load()
+    assert saved is not None
+    assert saved.task_usage["t1"].cost_usd == pytest.approx(0.4)
